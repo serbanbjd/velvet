@@ -50,7 +50,7 @@ struct Tab {
 
 
 fn resolve_variables(text: &str) -> String {
-    static RE: once_cell::sync::Lazy<regex::Regex> = once_cell::sync::Lazy::new(|| regex::Regex::new(r"\{\{([^}]+)\}\}").unwrap());
+    static RE: once_cell::sync::Lazy<regex::Regex> = once_cell::sync::Lazy::new(|| regex::Regex::new(r"\{\{([^}]+)}}").unwrap());
     RE.replace_all(text, |caps: &regex::Captures| {
         // In a real app, we'd look up the env variable.
         // For now, we mock some standard variables.
@@ -134,6 +134,7 @@ fn App() -> Element {
     let mut next_id = use_signal(|| 2usize);
 
     rsx! {
+        Stylesheet { href: asset!("/assets/tailwind.css") }
         div { class: "h-screen w-screen flex bg-slate-900 text-slate-100 font-sans",
             Sidebar {}
             div { class: "flex-1 flex flex-col min-w-0",

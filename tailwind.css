@@ -1,0 +1,12 @@
+@import "tailwindcss";
+@source "./src/**/*.{rs,html,css,ttf}";
+
+@theme {
+    --color-primary: #2b8cee;
+    --color-teacher-primary: #ea2a33;
+    --color-student-primary: #4f46e5;
+    --color-parent-primary: #10b981;
+    --color-background-light: #f6f7f8;
+    --color-background-dark: #101922;
+    --font-display: "Lexend", sans-serif;
+}
