@@ -1,0 +1,60 @@
+[application]
+
+# App (Project) Name
+name = "dioxus-post"
+
+# Dioxus App Default Platform
+# desktop, web
+default_platform = "desktop"
+
+# `build` & `serve` dist path
+out_dir = "dist"
+
+# Resource (public) file folder
+asset_dir = "public"
+
+[web.app]
+
+# HTML title tag content
+title = "Dioxus Post"
+
+[web.watcher]
+
+# when watcher trigger, regenerate the `index.html`
+reload_html = true
+
+# which files or dirs will be watcher monitoring
+watch_path = ["src", "public"]
+
+[web.resource]
+
+# CSS style file
+style = []
+
+# Javascript code file
+script = []
+
+[web.resource.dev]
+
+# CSS style file
+style = []
+
+# Javascript code file
+script = []
+
+[desktop]
+# desktop app window settings
+# include some standard setting, etc ...
+[desktop.app.window]
+title = "Dioxus-Post"
+
+[desktop.env]
+
+[bundle]
+# include some standard setting, etc ...
+[bundle.app]
+
+[bundle.env]
+
+[env]
+# add env vars here
