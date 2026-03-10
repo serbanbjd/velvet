@@ -495,24 +495,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "dioxus-post"
-version = "0.1.0"
-dependencies = [
- "dioxus",
- "getrandom 0.2.17",
- "html-escape",
- "lucide-rust",
- "once_cell",
- "regex",
- "reqwest",
- "serde",
- "serde_json",
- "tokio",
- "uuid",
- "web-time",
-]
-
-[[package]]
 name = "dioxus-rsx"
 version = "0.7.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2351,6 +2333,24 @@ dependencies = [
  "getrandom 0.4.2",
  "js-sys",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "velvet"
+version = "0.1.0"
+dependencies = [
+ "dioxus",
+ "getrandom 0.2.17",
+ "html-escape",
+ "lucide-rust",
+ "once_cell",
+ "regex",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+ "uuid",
+ "web-time",
 ]
 
 [[package]]

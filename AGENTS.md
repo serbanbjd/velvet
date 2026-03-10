@@ -6,6 +6,8 @@ please do
 dx bundle 
 ```
 
+# The name of the app is "Velvet". Please use this name in all documentation and UI elements.
+
 1. Framework Version & Constraints
    Version: Strictly Dioxus 0.7.
 

@@ -1,7 +1,7 @@
 [application]
 
 # App (Project) Name
-name = "dioxus-post"
+name = "Velvet"
 
 # Dioxus App Default Platform
 # desktop, web
@@ -13,7 +13,7 @@ out_dir = "dist"
 [web.app]
 
 # HTML title tag content
-title = "Dioxus Post"
+title = "Velvet"
 
 [web.watcher]
 
@@ -27,12 +27,12 @@ watch_path = ["src", "public"]
 # desktop app window settings
 # include some standard setting, etc ...
 [desktop.app.window]
-title = "Dioxus-Post"
+title = "Velvet"
 
 [desktop.env]
 
 [bundle]
-identifier = "com.velvet.dioxus-post"
+identifier = "com.serban.velvet"
 publisher = "Velvet"
 # include some standard setting, etc ...
 [bundle.app]

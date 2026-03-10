@@ -162,7 +162,7 @@ fn App() -> Element {
 fn Sidebar() -> Element {
     rsx! {
         div { class: "w-64 border-r border-slate-700 bg-slate-800 flex flex-col",
-            div { class: "p-4 border-b border-slate-700 font-bold text-lg", "Dioxus-Post" }
+            div { class: "p-4 border-b border-slate-700 font-bold text-lg", "Velvet" }
             div { class: "flex-1 overflow-y-auto p-2",
                 div { class: "text-slate-400 text-xs uppercase font-bold mb-2 tracking-wider mt-4", "Collections" }
                 // Placeholder for recursive tree
