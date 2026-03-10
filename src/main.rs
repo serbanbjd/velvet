@@ -1,6 +1,7 @@
 use dioxus::prelude::*;
+use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 enum HttpMethod {
     GET,
     POST,
@@ -9,7 +10,7 @@ enum HttpMethod {
     PATCH,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct ResponseData {
     status: u16,
     status_text: String,
@@ -18,13 +19,14 @@ struct ResponseData {
     size_bytes: usize,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct RequestState {
     method: HttpMethod,
     url: String,
     headers: Vec<(String, String)>,
     body: Option<String>,
     response: Option<ResponseData>,
+    #[serde(skip)]
     is_loading: bool,
 }
 
@@ -45,6 +47,19 @@ impl RequestState {
 struct Tab {
     id: usize,
     request: RequestState,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+enum CollectionItem {
+    Folder(String, Vec<CollectionItem>),
+    Request(String, RequestState),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct Workspace {
+    tabs: Vec<Tab>,
+    active_tab_id: usize,
+    next_tab_id: usize,
 }
 
 
@@ -121,17 +136,59 @@ async fn send_request(req: RequestState) -> ResponseData {
     }
 }
 
+fn get_collections_file_path() -> Option<std::path::PathBuf> {
+    directories::ProjectDirs::from("com", "jules", "dioxus-post")
+        .map(|dirs| {
+            let data_dir = dirs.data_dir();
+            if !data_dir.exists() {
+                let _ = std::fs::create_dir_all(data_dir);
+            }
+            data_dir.join("collections.json")
+        })
+}
+
+fn load_collections() -> Vec<CollectionItem> {
+    if let Some(path) = get_collections_file_path() {
+        if let Ok(data) = std::fs::read_to_string(path) {
+            if let Ok(collections) = serde_json::from_str(&data) {
+                return collections;
+            }
+        }
+    }
+    vec![]
+}
+
+fn save_collections(items: &Vec<CollectionItem>) {
+    if let Some(path) = get_collections_file_path() {
+        if let Ok(data) = serde_json::to_string_pretty(items) {
+            let _ = std::fs::write(path, data);
+        }
+    }
+}
+
 fn main() {
     dioxus::launch(App);
 }
 
 #[component]
 fn App() -> Element {
-    let mut tabs = use_signal(|| vec![
-        Tab { id: 1, request: RequestState::new(HttpMethod::GET) }
-    ]);
-    let mut selected_tab_id = use_signal(|| 1usize);
-    let mut next_id = use_signal(|| 2usize);
+    let mut workspace = use_signal(|| Workspace {
+        tabs: vec![Tab { id: 1, request: RequestState::new(HttpMethod::GET) }],
+        active_tab_id: 1,
+        next_tab_id: 2,
+    });
+    use_context_provider(|| workspace);
+
+    let collections = use_signal(|| load_collections());
+    use_context_provider(|| collections);
+
+    use_effect(move || {
+        let cols = collections.read().clone();
+        spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            save_collections(&cols);
+        });
+    });
 
     rsx! {
         Stylesheet { href: asset!("/assets/tailwind.css") }
@@ -139,20 +196,16 @@ fn App() -> Element {
             Sidebar {}
             div { class: "flex-1 flex flex-col min-w-0",
                 TabList {
-                    tabs: tabs,
-                    selected_tab_id: selected_tab_id,
                     on_new_tab: move |_| {
-                        let next = *next_id.read();
-                        tabs.write().push(Tab { id: next, request: RequestState::new(HttpMethod::GET) });
-                        selected_tab_id.set(next);
-                        next_id.set(next + 1);
+                        let mut ws = workspace.write();
+                        let next = ws.next_tab_id;
+                        ws.tabs.push(Tab { id: next, request: RequestState::new(HttpMethod::GET) });
+                        ws.active_tab_id = next;
+                        ws.next_tab_id += 1;
                     }
                 }
-                Workbench {
-                    tabs: tabs,
-                    selected_tab_id: selected_tab_id
-                }
-                ResponseViewer { tabs, selected_tab_id }
+                Workbench {}
+                ResponseViewer {}
             }
         }
     }
@@ -160,14 +213,54 @@ fn App() -> Element {
 
 #[component]
 fn Sidebar() -> Element {
+    let collections = use_context::<Signal<Vec<CollectionItem>>>();
+    let mut workspace = use_context::<Signal<Workspace>>();
+
     rsx! {
         div { class: "w-64 border-r border-slate-700 bg-slate-800 flex flex-col",
             div { class: "p-4 border-b border-slate-700 font-bold text-lg", "Velvet" }
             div { class: "flex-1 overflow-y-auto p-2",
                 div { class: "text-slate-400 text-xs uppercase font-bold mb-2 tracking-wider mt-4", "Collections" }
-                // Placeholder for recursive tree
-                div { class: "pl-2 text-sm text-slate-300 py-1 hover:bg-slate-700 rounded cursor-pointer", "Folder 1" }
-                div { class: "pl-6 text-sm text-slate-400 py-1 hover:bg-slate-700 rounded cursor-pointer", "GET /users" }
+                for item in collections.read().iter().cloned() {
+                    match item {
+                        CollectionItem::Folder(name, _items) => {
+                            rsx! {
+                                div { class: "pl-2 text-sm text-slate-300 py-1 hover:bg-slate-700 rounded cursor-pointer", "{name}" }
+                            }
+                        },
+                        CollectionItem::Request(name, req) => {
+                            let method_str = match req.method {
+                                HttpMethod::GET => "GET",
+                                HttpMethod::POST => "POST",
+                                HttpMethod::PUT => "PUT",
+                                HttpMethod::DELETE => "DEL",
+                                HttpMethod::PATCH => "PTC",
+                            };
+                            let method_class = match req.method {
+                                HttpMethod::GET => "text-blue-400",
+                                HttpMethod::POST => "text-green-400",
+                                HttpMethod::PUT => "text-orange-400",
+                                HttpMethod::DELETE => "text-red-400",
+                                HttpMethod::PATCH => "text-purple-400",
+                            };
+
+                            rsx! {
+                                div {
+                                    class: "pl-2 text-sm text-slate-400 py-1 hover:bg-slate-700 rounded cursor-pointer flex items-center space-x-2",
+                                    onclick: move |_| {
+                                        let mut ws = workspace.write();
+                                        let next_id = ws.next_tab_id;
+                                        ws.tabs.push(Tab { id: next_id, request: req.clone() });
+                                        ws.active_tab_id = next_id;
+                                        ws.next_tab_id += 1;
+                                    },
+                                    span { class: "font-bold text-xs {method_class}", "{method_str}" }
+                                    span { "{name}" }
+                                }
+                            }
+                        }
+                    }
+                }
                 div { class: "mt-4 text-slate-400 text-xs uppercase font-bold mb-2 tracking-wider", "History" }
             }
         }
@@ -175,12 +268,13 @@ fn Sidebar() -> Element {
 }
 
 #[component]
-fn TabList(tabs: Signal<Vec<Tab>>, selected_tab_id: Signal<usize>, on_new_tab: EventHandler<()>) -> Element {
+fn TabList(on_new_tab: EventHandler<()>) -> Element {
+    let mut workspace = use_context::<Signal<Workspace>>();
     rsx! {
         div { class: "flex border-b border-slate-700 bg-slate-800 overflow-x-auto",
-            for tab in tabs.read().iter().cloned() {
+            for tab in workspace.read().tabs.iter().cloned() {
                 {
-                    let is_selected = selected_tab_id() == tab.id;
+                    let is_selected = workspace.read().active_tab_id == tab.id;
                     let bg_class = if is_selected {
                         "bg-slate-900 text-blue-400 border-t-2 border-t-blue-500"
                     } else {
@@ -193,14 +287,24 @@ fn TabList(tabs: Signal<Vec<Tab>>, selected_tab_id: Signal<usize>, on_new_tab: E
                         HttpMethod::DELETE => "DEL",
                         HttpMethod::PATCH => "PTC",
                     };
+                    let method_class = match tab.request.method {
+                        HttpMethod::GET => "text-blue-400",
+                        HttpMethod::POST => "text-green-400",
+                        HttpMethod::PUT => "text-orange-400",
+                        HttpMethod::DELETE => "text-red-400",
+                        HttpMethod::PATCH => "text-purple-400",
+                    };
                     let url_str = if tab.request.url.is_empty() { "Untitled Request" } else { tab.request.url.as_str() };
 
                     rsx! {
                         div {
                             key: "{tab.id}",
                             class: "px-4 py-2 border-r border-slate-700 cursor-pointer flex items-center space-x-2 {bg_class}",
-                            onclick: move |_| selected_tab_id.set(tab.id),
-                            span { class: "text-xs font-bold", "{method_str}" }
+                            onclick: move |_| {
+                                let mut ws = workspace.write();
+                                ws.active_tab_id = tab.id;
+                            },
+                            span { class: "text-xs font-bold {method_class}", "{method_str}" }
                             span { class: "truncate max-w-xs", "{url_str}" }
                         }
                     }
@@ -216,9 +320,12 @@ fn TabList(tabs: Signal<Vec<Tab>>, selected_tab_id: Signal<usize>, on_new_tab: E
 }
 
 #[component]
-fn Workbench(tabs: Signal<Vec<Tab>>, selected_tab_id: Signal<usize>) -> Element {
-    let tabs_read = tabs.read();
-    let selected_tab = tabs_read.iter().find(|t| t.id == selected_tab_id()).cloned();
+fn Workbench() -> Element {
+    let mut workspace = use_context::<Signal<Workspace>>();
+    let mut collections = use_context::<Signal<Vec<CollectionItem>>>();
+    let mut save_name = use_signal(|| String::new());
+    let ws_read = workspace.read();
+    let selected_tab = ws_read.tabs.iter().find(|t| t.id == ws_read.active_tab_id).cloned();
 
     if let Some(tab) = selected_tab {
         rsx! {
@@ -234,8 +341,9 @@ fn Workbench(tabs: Signal<Vec<Tab>>, selected_tab_id: Signal<usize>) -> Element 
                             HttpMethod::PATCH => "PATCH",
                         },
                         onchange: move |evt| {
-                            let mut tabs_write = tabs.write();
-                            if let Some(t) = tabs_write.iter_mut().find(|t| t.id == selected_tab_id()) {
+                            let mut ws = workspace.write();
+                            let active_id = ws.active_tab_id;
+                            if let Some(t) = ws.tabs.iter_mut().find(|t| t.id == active_id) {
                                 t.request.method = match evt.value().as_str() {
                                     "GET" => HttpMethod::GET,
                                     "POST" => HttpMethod::POST,
@@ -257,8 +365,9 @@ fn Workbench(tabs: Signal<Vec<Tab>>, selected_tab_id: Signal<usize>) -> Element 
                         placeholder: "Enter URL or paste text",
                         value: "{tab.request.url}",
                         oninput: move |evt| {
-                            let mut tabs_write = tabs.write();
-                            if let Some(t) = tabs_write.iter_mut().find(|t| t.id == selected_tab_id()) {
+                            let mut ws = workspace.write();
+                            let active_id = ws.active_tab_id;
+                            if let Some(t) = ws.tabs.iter_mut().find(|t| t.id == active_id) {
                                 t.request.url = evt.value();
                             }
                         }
@@ -268,8 +377,9 @@ fn Workbench(tabs: Signal<Vec<Tab>>, selected_tab_id: Signal<usize>) -> Element 
                         class: "bg-blue-600 hover:bg-blue-500 text-white px-6 py-2 rounded font-bold transition-colors",
                         onclick: move |_| {
                             let req = {
-                                let mut tabs_write = tabs.write();
-                                if let Some(t) = tabs_write.iter_mut().find(|t| t.id == selected_tab_id()) {
+                                let mut ws = workspace.write();
+                                let active_id = ws.active_tab_id;
+                                if let Some(t) = ws.tabs.iter_mut().find(|t| t.id == active_id) {
                                     t.request.is_loading = true;
                                     Some(t.request.clone())
                                 } else {
@@ -277,12 +387,12 @@ fn Workbench(tabs: Signal<Vec<Tab>>, selected_tab_id: Signal<usize>) -> Element 
                                 }
                             };
                             if let Some(req) = req {
-                                let mut tabs_clone = tabs.clone();
-                                let tab_id = selected_tab_id();
+                                let mut ws_clone = workspace.clone();
+                                let tab_id = workspace.read().active_tab_id;
                                 spawn(async move {
                                     let response = send_request(req).await;
-                                    let mut tabs_write = tabs_clone.write();
-                                    if let Some(t) = tabs_write.iter_mut().find(|t| t.id == tab_id) {
+                                    let mut ws = ws_clone.write();
+                                    if let Some(t) = ws.tabs.iter_mut().find(|t| t.id == tab_id) {
                                         t.request.response = Some(response);
                                         t.request.is_loading = false;
                                     }
@@ -291,7 +401,30 @@ fn Workbench(tabs: Signal<Vec<Tab>>, selected_tab_id: Signal<usize>) -> Element 
                         },
                         if tab.request.is_loading { "Loading..." } else { "Send" }
                     }
-
+                    input {
+                        class: "bg-slate-800 border border-slate-700 text-slate-200 px-3 py-2 rounded focus:outline-none focus:border-blue-500 w-32",
+                        placeholder: "Save as...",
+                        value: "{save_name}",
+                        oninput: move |evt| {
+                            save_name.set(evt.value());
+                        }
+                    }
+                    button {
+                        class: "bg-slate-700 hover:bg-slate-600 text-slate-200 px-4 py-2 rounded font-bold transition-colors border border-slate-600",
+                        onclick: move |_| {
+                            let name = save_name.read().clone();
+                            if !name.is_empty() {
+                                let ws_read = workspace.read();
+                                if let Some(t) = ws_read.tabs.iter().find(|t| t.id == ws_read.active_tab_id) {
+                                    let req_clone = t.request.clone();
+                                    let mut cols = collections.write();
+                                    cols.push(CollectionItem::Request(name.clone(), req_clone));
+                                    save_name.set(String::new());
+                                }
+                            }
+                        },
+                        "Save"
+                    }
                 }
                 div { class: "flex space-x-4 border-b border-slate-700 mb-4 text-sm",
                     div { class: "pb-2 border-b-2 border-blue-500 text-blue-400 cursor-pointer", "Params" }
@@ -328,9 +461,10 @@ fn highlight_json(json: &str) -> String {
 }
 
 #[component]
-fn ResponseViewer(tabs: Signal<Vec<Tab>>, selected_tab_id: Signal<usize>) -> Element {
-    let tabs_read = tabs.read();
-    let selected_tab = tabs_read.iter().find(|t| t.id == selected_tab_id());
+fn ResponseViewer() -> Element {
+    let workspace = use_context::<Signal<Workspace>>();
+    let ws_read = workspace.read();
+    let selected_tab = ws_read.tabs.iter().find(|t| t.id == ws_read.active_tab_id);
 
     let response = selected_tab.and_then(|t| t.request.response.clone());
 
@@ -353,12 +487,21 @@ fn ResponseViewer(tabs: Signal<Vec<Tab>>, selected_tab_id: Signal<usize>) -> Ele
                 }
             }
             div { class: "flex-1 p-4 font-mono text-sm overflow-auto text-slate-300",
-                if let Some(res) = &response {
-                    pre {
-                        dangerous_inner_html: highlight_json(&res.body)
+                if let Some(tab) = selected_tab {
+                    if tab.request.is_loading {
+                        div { class: "flex items-center justify-center h-full text-slate-400 space-x-2",
+                            div { class: "animate-spin rounded-full h-8 w-8 border-b-2 border-blue-500" }
+                            span { "Loading..." }
+                        }
+                    } else if let Some(res) = &response {
+                        pre {
+                            dangerous_inner_html: highlight_json(&res.body)
+                        }
+                    } else {
+                        div { class: "text-slate-500 flex items-center justify-center h-full", "Send a request to see the response here." }
                     }
                 } else {
-                    div { class: "text-slate-500 flex items-center justify-center h-full", "Send a request to see the response here." }
+                    div { class: "text-slate-500 flex items-center justify-center h-full", "No tab selected." }
                 }
             }
         }
