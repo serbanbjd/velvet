@@ -88,7 +88,7 @@ async fn send_request(req: RequestState) -> ResponseData {
         request_builder = request_builder.body(resolve_variables(body));
     }
 
-    let start_time = std::time::Instant::now();
+    let start_time = web_time::Instant::now();
     let response = request_builder.send().await;
     let time_ms = start_time.elapsed().as_millis() as u64;
 
