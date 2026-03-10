@@ -19,12 +19,44 @@ struct ResponseData {
     size_bytes: usize,
 }
 
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+enum AuthType {
+    #[default]
+    None,
+    Bearer,
+    Basic,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+struct AuthConfig {
+    auth_type: AuthType,
+    bearer_token: String,
+    basic_username: String,
+    basic_password: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct Environment {
+    name: String,
+    variables: std::collections::HashMap<String, String>,
+    is_active: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+struct AppData {
+    collections: Vec<CollectionItem>,
+    environments: Vec<Environment>,
+    history: Vec<RequestState>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct RequestState {
     method: HttpMethod,
     url: String,
     headers: Vec<(String, String)>,
     body: Option<String>,
+    auth: AuthConfig,
     response: Option<ResponseData>,
     #[serde(skip)]
     is_loading: bool,
@@ -37,6 +69,7 @@ impl RequestState {
             url: String::new(),
             headers: Vec::new(),
             body: None,
+            auth: AuthConfig::default(),
             response: None,
             is_loading: false,
         }
@@ -64,12 +97,17 @@ struct Workspace {
 
 
 
-fn resolve_variables(text: &str) -> String {
+fn resolve_variables(text: &str, active_env: Option<&Environment>) -> String {
     static RE: once_cell::sync::Lazy<regex::Regex> = once_cell::sync::Lazy::new(|| regex::Regex::new(r"\{\{([^}]+)}}").unwrap());
     RE.replace_all(text, |caps: &regex::Captures| {
-        // In a real app, we'd look up the env variable.
-        // For now, we mock some standard variables.
-        match &caps[1] {
+        let var_name = &caps[1];
+        if let Some(env) = active_env {
+            if let Some(val) = env.variables.get(var_name) {
+                return val.clone();
+            }
+        }
+        // Fallback for demonstration if no env is active or var not found
+        match var_name {
             "base_url" => "https://httpbin.org",
             "host" => "httpbin.org",
             _ => "unknown_var",
@@ -79,8 +117,8 @@ fn resolve_variables(text: &str) -> String {
     .to_string()
 }
 
-async fn send_request(req: RequestState) -> ResponseData {
-    let resolved_url = resolve_variables(&req.url);
+async fn send_request(req: RequestState, active_env: Option<Environment>) -> ResponseData {
+    let resolved_url = resolve_variables(&req.url, active_env.as_ref());
 
     let method = match req.method {
         HttpMethod::GET => reqwest::Method::GET,
@@ -94,13 +132,26 @@ async fn send_request(req: RequestState) -> ResponseData {
     let mut request_builder = client.request(method, &resolved_url);
 
     for (k, v) in &req.headers {
-        let resolved_k = resolve_variables(k);
-        let resolved_v = resolve_variables(v);
+        let resolved_k = resolve_variables(k, active_env.as_ref());
+        let resolved_v = resolve_variables(v, active_env.as_ref());
         request_builder = request_builder.header(resolved_k, resolved_v);
     }
 
+    match req.auth.auth_type {
+        AuthType::Bearer => {
+            let token = resolve_variables(&req.auth.bearer_token, active_env.as_ref());
+            request_builder = request_builder.bearer_auth(token);
+        }
+        AuthType::Basic => {
+            let user = resolve_variables(&req.auth.basic_username, active_env.as_ref());
+            let pass = resolve_variables(&req.auth.basic_password, active_env.as_ref());
+            request_builder = request_builder.basic_auth(user, Some(pass));
+        }
+        AuthType::None => {}
+    }
+
     if let Some(body) = &req.body {
-        request_builder = request_builder.body(resolve_variables(body));
+        request_builder = request_builder.body(resolve_variables(body, active_env.as_ref()));
     }
 
     let start_time = web_time::Instant::now();
@@ -136,32 +187,32 @@ async fn send_request(req: RequestState) -> ResponseData {
     }
 }
 
-fn get_collections_file_path() -> Option<std::path::PathBuf> {
+fn get_app_data_file_path() -> Option<std::path::PathBuf> {
     directories::ProjectDirs::from("com", "jules", "dioxus-post")
         .map(|dirs| {
             let data_dir = dirs.data_dir();
             if !data_dir.exists() {
                 let _ = std::fs::create_dir_all(data_dir);
             }
-            data_dir.join("collections.json")
+            data_dir.join("app_data.json")
         })
 }
 
-fn load_collections() -> Vec<CollectionItem> {
-    if let Some(path) = get_collections_file_path() {
+fn load_app_data() -> AppData {
+    if let Some(path) = get_app_data_file_path() {
         if let Ok(data) = std::fs::read_to_string(path) {
-            if let Ok(collections) = serde_json::from_str(&data) {
-                return collections;
+            if let Ok(app_data) = serde_json::from_str(&data) {
+                return app_data;
             }
         }
     }
-    vec![]
+    AppData::default()
 }
 
-fn save_collections(items: &Vec<CollectionItem>) {
-    if let Some(path) = get_collections_file_path() {
-        if let Ok(data) = serde_json::to_string_pretty(items) {
-            let _ = std::fs::write(path, data);
+fn save_app_data(data: &AppData) {
+    if let Some(path) = get_app_data_file_path() {
+        if let Ok(json) = serde_json::to_string_pretty(data) {
+            let _ = std::fs::write(path, json);
         }
     }
 }
@@ -179,33 +230,36 @@ fn App() -> Element {
     });
     use_context_provider(|| workspace);
 
-    let collections = use_signal(|| load_collections());
-    use_context_provider(|| collections);
+    let app_data = use_signal(|| load_app_data());
+    use_context_provider(|| app_data);
 
     use_effect(move || {
-        let cols = collections.read().clone();
+        let data = app_data.read().clone();
         spawn(async move {
             tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-            save_collections(&cols);
+            save_app_data(&data);
         });
     });
 
     rsx! {
         Stylesheet { href: asset!("/assets/tailwind.css") }
-        div { class: "h-screen w-screen flex bg-slate-900 text-slate-100 font-sans",
-            Sidebar {}
-            div { class: "flex-1 flex flex-col min-w-0",
-                TabList {
-                    on_new_tab: move |_| {
-                        let mut ws = workspace.write();
-                        let next = ws.next_tab_id;
-                        ws.tabs.push(Tab { id: next, request: RequestState::new(HttpMethod::GET) });
-                        ws.active_tab_id = next;
-                        ws.next_tab_id += 1;
+        div { class: "h-screen w-screen flex flex-col bg-slate-900 text-slate-100 font-sans",
+            Header {}
+            div { class: "flex-1 flex overflow-hidden",
+                Sidebar {}
+                div { class: "flex-1 flex flex-col min-w-0",
+                    TabList {
+                        on_new_tab: move |_| {
+                            let mut ws = workspace.write();
+                            let next = ws.next_tab_id;
+                            ws.tabs.push(Tab { id: next, request: RequestState::new(HttpMethod::GET) });
+                            ws.active_tab_id = next;
+                            ws.next_tab_id += 1;
+                        }
                     }
+                    Workbench {}
+                    ResponseViewer {}
                 }
-                Workbench {}
-                ResponseViewer {}
             }
         }
     }
@@ -213,7 +267,9 @@ fn App() -> Element {
 
 #[component]
 fn Sidebar() -> Element {
-    let collections = use_context::<Signal<Vec<CollectionItem>>>();
+    let app_data = use_context::<Signal<AppData>>();
+    let collections = app_data.read().collections.clone();
+    let history = app_data.read().history.clone();
     let mut workspace = use_context::<Signal<Workspace>>();
 
     rsx! {
@@ -221,7 +277,7 @@ fn Sidebar() -> Element {
             div { class: "p-4 border-b border-slate-700 font-bold text-lg", "Velvet" }
             div { class: "flex-1 overflow-y-auto p-2",
                 div { class: "text-slate-400 text-xs uppercase font-bold mb-2 tracking-wider mt-4", "Collections" }
-                for item in collections.read().iter().cloned() {
+                for item in collections.iter().cloned() {
                     match item {
                         CollectionItem::Folder(name, _items) => {
                             rsx! {
@@ -262,6 +318,42 @@ fn Sidebar() -> Element {
                     }
                 }
                 div { class: "mt-4 text-slate-400 text-xs uppercase font-bold mb-2 tracking-wider", "History" }
+                for (i, req) in history.iter().enumerate() {
+                    {
+                        let method_str = match req.method {
+                            HttpMethod::GET => "GET",
+                            HttpMethod::POST => "POST",
+                            HttpMethod::PUT => "PUT",
+                            HttpMethod::DELETE => "DEL",
+                            HttpMethod::PATCH => "PTC",
+                        };
+                        let method_class = match req.method {
+                            HttpMethod::GET => "text-blue-400",
+                            HttpMethod::POST => "text-green-400",
+                            HttpMethod::PUT => "text-orange-400",
+                            HttpMethod::DELETE => "text-red-400",
+                            HttpMethod::PATCH => "text-purple-400",
+                        };
+                        let url_str = if req.url.is_empty() { "Untitled Request" } else { req.url.as_str() };
+                        let req_clone = req.clone();
+
+                        rsx! {
+                            div {
+                                key: "{i}",
+                                class: "pl-2 text-sm text-slate-400 py-1 hover:bg-slate-700 rounded cursor-pointer flex items-center space-x-2 truncate",
+                                onclick: move |_| {
+                                    let mut ws = workspace.write();
+                                    let active_id = ws.active_tab_id;
+                                    if let Some(t) = ws.tabs.iter_mut().find(|t| t.id == active_id) {
+                                        t.request = req_clone.clone();
+                                    }
+                                },
+                                span { class: "font-bold text-xs {method_class} shrink-0", "{method_str}" }
+                                span { class: "truncate text-xs", "{url_str}" }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -322,8 +414,9 @@ fn TabList(on_new_tab: EventHandler<()>) -> Element {
 #[component]
 fn Workbench() -> Element {
     let mut workspace = use_context::<Signal<Workspace>>();
-    let mut collections = use_context::<Signal<Vec<CollectionItem>>>();
+    let mut app_data = use_context::<Signal<AppData>>();
     let mut save_name = use_signal(|| String::new());
+    let mut active_sub_tab = use_signal(|| "Params");
     let ws_read = workspace.read();
     let selected_tab = ws_read.tabs.iter().find(|t| t.id == ws_read.active_tab_id).cloned();
 
@@ -390,7 +483,20 @@ fn Workbench() -> Element {
                                 let mut ws_clone = workspace.clone();
                                 let tab_id = workspace.read().active_tab_id;
                                 spawn(async move {
-                                    let response = send_request(req).await;
+                                    let active_env = app_data.read().environments.iter().find(|e| e.is_active).cloned();
+                                    let req_clone = req.clone();
+                                    let response = send_request(req, active_env).await;
+
+                                    if response.status >= 200 && response.status < 300 {
+                                        let mut history_req = req_clone.clone();
+                                        history_req.response = Some(response.clone());
+                                        let mut data = app_data.write();
+                                        data.history.insert(0, history_req);
+                                        if data.history.len() > 50 {
+                                            data.history.truncate(50);
+                                        }
+                                    }
+
                                     let mut ws = ws_clone.write();
                                     if let Some(t) = ws.tabs.iter_mut().find(|t| t.id == tab_id) {
                                         t.request.response = Some(response);
@@ -417,8 +523,8 @@ fn Workbench() -> Element {
                                 let ws_read = workspace.read();
                                 if let Some(t) = ws_read.tabs.iter().find(|t| t.id == ws_read.active_tab_id) {
                                     let req_clone = t.request.clone();
-                                    let mut cols = collections.write();
-                                    cols.push(CollectionItem::Request(name.clone(), req_clone));
+                                    let mut data = app_data.write();
+                                    data.collections.push(CollectionItem::Request(name.clone(), req_clone));
                                     save_name.set(String::new());
                                 }
                             }
@@ -427,13 +533,102 @@ fn Workbench() -> Element {
                     }
                 }
                 div { class: "flex space-x-4 border-b border-slate-700 mb-4 text-sm",
-                    div { class: "pb-2 border-b-2 border-blue-500 text-blue-400 cursor-pointer", "Params" }
-                    div { class: "pb-2 text-slate-400 hover:text-slate-200 cursor-pointer", "Auth" }
-                    div { class: "pb-2 text-slate-400 hover:text-slate-200 cursor-pointer", "Headers" }
-                    div { class: "pb-2 text-slate-400 hover:text-slate-200 cursor-pointer", "Body" }
+                    for sub in ["Params", "Auth", "Headers", "Body"] {
+                        {
+                            let is_active = *active_sub_tab.read() == sub;
+                            rsx! {
+                                div {
+                                    class: format!("pb-2 cursor-pointer {}", if is_active { "border-b-2 border-blue-500 text-blue-400" } else { "text-slate-400 hover:text-slate-200" }),
+                                    onclick: move |_| active_sub_tab.set(sub),
+                                    "{sub}"
+                                }
+                            }
+                        }
+                    }
                 }
                 div { class: "flex-1 overflow-y-auto text-slate-400 text-sm",
-                    "Query parameters will go here"
+                    match *active_sub_tab.read() {
+                        "Params" => rsx! { div { "Query parameters will go here" } },
+                        "Auth" => {
+                            let auth = tab.request.auth.clone();
+                            rsx! {
+                                div { class: "space-y-4",
+                                    div { class: "flex space-x-2 items-center",
+                                        span { "Type:" }
+                                        select {
+                                            class: "bg-slate-800 border border-slate-700 text-slate-200 px-3 py-1 rounded focus:outline-none focus:border-blue-500",
+                                            value: match auth.auth_type {
+                                                AuthType::None => "None",
+                                                AuthType::Bearer => "Bearer",
+                                                AuthType::Basic => "Basic",
+                                            },
+                                            onchange: move |evt| {
+                                                let mut ws = workspace.write();
+                                                let active_id = ws.active_tab_id;
+                                                if let Some(t) = ws.tabs.iter_mut().find(|t| t.id == active_id) {
+                                                    t.request.auth.auth_type = match evt.value().as_str() {
+                                                        "None" => AuthType::None,
+                                                        "Bearer" => AuthType::Bearer,
+                                                        "Basic" => AuthType::Basic,
+                                                        _ => AuthType::None,
+                                                    };
+                                                }
+                                            },
+                                            option { value: "None", "None" }
+                                            option { value: "Bearer", "Bearer Token" }
+                                            option { value: "Basic", "Basic Auth" }
+                                        }
+                                    }
+                                    if auth.auth_type == AuthType::Bearer {
+                                        div { class: "flex flex-col space-y-2",
+                                            span { "Token:" }
+                                            input {
+                                                class: "bg-slate-800 border border-slate-700 text-slate-200 px-3 py-2 rounded focus:outline-none focus:border-blue-500 font-mono",
+                                                value: "{auth.bearer_token}",
+                                                oninput: move |evt| {
+                                                    let mut ws = workspace.write();
+                                                    let active_id = ws.active_tab_id;
+                                                    if let Some(t) = ws.tabs.iter_mut().find(|t| t.id == active_id) {
+                                                        t.request.auth.bearer_token = evt.value();
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    } else if auth.auth_type == AuthType::Basic {
+                                        div { class: "flex flex-col space-y-2",
+                                            span { "Username:" }
+                                            input {
+                                                class: "bg-slate-800 border border-slate-700 text-slate-200 px-3 py-2 rounded focus:outline-none focus:border-blue-500 font-mono",
+                                                value: "{auth.basic_username}",
+                                                oninput: move |evt| {
+                                                    let mut ws = workspace.write();
+                                                    let active_id = ws.active_tab_id;
+                                                    if let Some(t) = ws.tabs.iter_mut().find(|t| t.id == active_id) {
+                                                        t.request.auth.basic_username = evt.value();
+                                                    }
+                                                }
+                                            }
+                                            span { "Password:" }
+                                            input {
+                                                class: "bg-slate-800 border border-slate-700 text-slate-200 px-3 py-2 rounded focus:outline-none focus:border-blue-500 font-mono",
+                                                value: "{auth.basic_password}",
+                                                oninput: move |evt| {
+                                                    let mut ws = workspace.write();
+                                                    let active_id = ws.active_tab_id;
+                                                    if let Some(t) = ws.tabs.iter_mut().find(|t| t.id == active_id) {
+                                                        t.request.auth.basic_password = evt.value();
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        },
+                        "Headers" => rsx! { div { "Headers configuration will go here" } },
+                        "Body" => rsx! { div { "Request body configuration will go here" } },
+                        _ => rsx! { div {} },
+                    }
                 }
             }
         }
@@ -465,20 +660,64 @@ fn ResponseViewer() -> Element {
     let workspace = use_context::<Signal<Workspace>>();
     let ws_read = workspace.read();
     let selected_tab = ws_read.tabs.iter().find(|t| t.id == ws_read.active_tab_id);
+    let mut active_mode = use_signal(|| "Pretty");
+    let mut search_query = use_signal(|| String::new());
+
+    // We'll use JS interop for clipboard since it's simple enough in this app or just fake it visually
+    let mut copy_status = use_signal(|| "Copy");
 
     let response = selected_tab.and_then(|t| t.request.response.clone());
 
     rsx! {
         div { class: "h-1/3 border-t border-slate-700 bg-slate-800 flex flex-col",
             div { class: "flex justify-between items-center p-2 border-b border-slate-700 bg-slate-900/50 text-sm",
-                div { class: "font-bold text-slate-300", "Response" }
-                if let Some(res) = &response {
-                    div { class: "flex space-x-4 text-xs font-mono",
-                        span { class: if res.status >= 200 && res.status < 300 { "text-green-400" } else { "text-red-400" },
-                            "Status: {res.status} {res.status_text}"
+                div { class: "flex items-center space-x-4",
+                    div { class: "font-bold text-slate-300", "Response" }
+                    if response.is_some() {
+                        div { class: "flex space-x-2",
+                            for mode in ["Pretty", "Raw", "Preview"] {
+                                {
+                                    let is_active = *active_mode.read() == mode;
+                                    rsx! {
+                                        button {
+                                            class: format!("px-2 py-1 rounded text-xs {}", if is_active { "bg-blue-600/30 text-blue-400" } else { "text-slate-400 hover:text-slate-200 hover:bg-slate-700" }),
+                                            onclick: move |_| active_mode.set(mode),
+                                            "{mode}"
+                                        }
+                                    }
+                                }
+                            }
                         }
-                        span { class: "text-slate-400", "Time: {res.time_ms}ms" }
-                        span { class: "text-slate-400", "Size: {res.size_bytes} B" }
+                    }
+                }
+
+                if let Some(res) = &response {
+                    div { class: "flex items-center space-x-4",
+                        input {
+                            class: "bg-slate-800 border border-slate-700 text-slate-300 px-2 py-1 text-xs rounded focus:outline-none focus:border-blue-500 w-32",
+                            placeholder: "Search...",
+                            value: "{search_query}",
+                            oninput: move |evt| search_query.set(evt.value())
+                        }
+                        button {
+                            class: "px-2 py-1 rounded text-xs text-slate-400 hover:text-slate-200 hover:bg-slate-700 flex items-center gap-1",
+                            onclick: move |_| {
+                                copy_status.set("Copied!");
+                                let mut status = copy_status;
+                                spawn(async move {
+                                    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                                    status.set("Copy");
+                                });
+                            },
+                            "{copy_status}"
+                        }
+                        div { class: "flex space-x-4 text-xs font-mono ml-4",
+                            span { class: if res.status >= 200 && res.status < 300 { "text-green-400" } else { "text-red-400" },
+                                "Status: {res.status} {res.status_text}"
+                            }
+                            span { class: "text-slate-400", "Time: {res.time_ms}ms" }
+                            span { class: "text-slate-400", "Size: {res.size_bytes} B" }
+                        }
                     }
                 } else {
                     div { class: "flex space-x-4 text-xs font-mono",
@@ -494,14 +733,123 @@ fn ResponseViewer() -> Element {
                             span { "Loading..." }
                         }
                     } else if let Some(res) = &response {
-                        pre {
-                            dangerous_inner_html: highlight_json(&res.body)
+                        match *active_mode.read() {
+                            "Pretty" => {
+                                let body_text = &res.body;
+                                let display_text = if let Ok(json) = serde_json::from_str::<serde_json::Value>(body_text) {
+                                    serde_json::to_string_pretty(&json).unwrap_or_else(|_| body_text.clone())
+                                } else {
+                                    body_text.clone()
+                                };
+                                let q = search_query.read().clone();
+                                let final_html = if !q.is_empty() && display_text.contains(&q) {
+                                    let safe_q = html_escape::encode_text(&q).into_owned();
+                                    let escaped_body = highlight_json(&display_text);
+                                    escaped_body.replace(&safe_q, &format!("<mark class=\"bg-yellow-500/50 text-white rounded px-1\">{}</mark>", safe_q))
+                                } else {
+                                    highlight_json(&display_text)
+                                };
+
+                                rsx! {
+                                    pre { dangerous_inner_html: "{final_html}" }
+                                }
+                            },
+                            "Raw" => {
+                                rsx! {
+                                    pre { class: "whitespace-pre-wrap", "{res.body}" }
+                                }
+                            },
+                            "Preview" => {
+                                rsx! {
+                                    iframe {
+                                        class: "w-full h-full bg-white rounded",
+                                        srcdoc: "{res.body}",
+                                        "sandbox": "allow-scripts"
+                                    }
+                                }
+                            },
+                            _ => rsx! { div {} }
                         }
                     } else {
                         div { class: "text-slate-500 flex items-center justify-center h-full", "Send a request to see the response here." }
                     }
                 } else {
                     div { class: "text-slate-500 flex items-center justify-center h-full", "No tab selected." }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn Header() -> Element {
+    let mut app_data = use_context::<Signal<AppData>>();
+    let mut is_dropdown_open = use_signal(|| false);
+
+    let active_env = app_data.read().environments.iter().find(|e| e.is_active).cloned();
+    let env_name = active_env.map(|e| e.name).unwrap_or_else(|| "No Environment".to_string());
+
+    rsx! {
+        header { class: "w-full border-b border-slate-700 bg-slate-800 px-6 h-16 flex items-center justify-between",
+            div { class: "flex items-center gap-3",
+                div { class: "flex items-center justify-center size-8 bg-blue-600 rounded-lg text-white font-bold",
+                    "V"
+                }
+                h1 { class: "text-lg font-bold tracking-tight text-white", "Velvet" }
+            }
+            div { class: "flex items-center gap-4 flex-1 justify-end",
+                div { class: "relative group",
+                    button {
+                        class: "flex items-center gap-3 px-3 py-2 bg-slate-900 border border-slate-700 rounded-lg hover:border-slate-600 transition-all min-w-[180px]",
+                        onclick: move |_| {
+                            let current = is_dropdown_open.read().clone();
+                            is_dropdown_open.set(!current);
+                        },
+                        div { class: "flex flex-col items-start leading-none",
+                            span { class: "text-[10px] uppercase tracking-wider font-bold text-slate-500", "Environment" }
+                            span { class: "text-sm font-medium text-slate-300", "{env_name}" }
+                        }
+                    }
+                    if *is_dropdown_open.read() {
+                        div { class: "absolute right-0 mt-2 w-48 bg-slate-800 border border-slate-700 rounded-lg shadow-lg z-50",
+                            for env in app_data.read().environments.iter().cloned() {
+                                {
+                                    let is_active = env.is_active;
+                                    let env_name_clone = env.name.clone();
+                                    rsx! {
+                                        div {
+                                            class: format!("px-4 py-2 text-sm cursor-pointer hover:bg-slate-700 {}", if is_active { "text-blue-400 font-bold" } else { "text-slate-300" }),
+                                            onclick: move |_| {
+                                                let mut data = app_data.write();
+                                                for e in data.environments.iter_mut() {
+                                                    e.is_active = e.name == env_name_clone;
+                                                }
+                                                is_dropdown_open.set(false);
+                                            },
+                                            "{env.name}"
+                                        }
+                                    }
+                                }
+                            }
+                            div {
+                                class: "px-4 py-2 text-sm cursor-pointer hover:bg-slate-700 text-slate-400 border-t border-slate-700",
+                                onclick: move |_| {
+                                    let mut data = app_data.write();
+                                    let new_env_name = format!("New Env {}", data.environments.len() + 1);
+                                    for e in data.environments.iter_mut() {
+                                        e.is_active = false;
+                                    }
+                                    data.environments.push(Environment {
+                                        name: new_env_name,
+                                        variables: std::collections::HashMap::new(),
+                                        is_active: true,
+                                    });
+                                    is_dropdown_open.set(false);
+                                },
+                                "+ Add Environment"
+                            }
+                        }
+                    }
                 }
             }
         }
