@@ -51,6 +51,8 @@ title = "Dioxus-Post"
 [desktop.env]
 
 [bundle]
+identifier = "com.velvet.dioxus-post"
+publisher = "Velvet"
 # include some standard setting, etc ...
 [bundle.app]
 
