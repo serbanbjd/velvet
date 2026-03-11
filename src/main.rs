@@ -88,11 +88,21 @@ enum CollectionItem {
     Request(String, RequestState),
 }
 
+
+#[derive(Debug, Clone, PartialEq, Default)]
+enum AppView {
+    #[default]
+    Collections,
+    Environments,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 struct Workspace {
     tabs: Vec<Tab>,
     active_tab_id: usize,
     next_tab_id: usize,
+    active_view: AppView,
+    selected_env_index: Option<usize>,
 }
 
 
@@ -227,6 +237,8 @@ fn App() -> Element {
         tabs: vec![Tab { id: 1, request: RequestState::new(HttpMethod::GET) }],
         active_tab_id: 1,
         next_tab_id: 2,
+        active_view: AppView::Collections,
+        selected_env_index: None,
     });
     use_context_provider(|| workspace);
 
@@ -241,24 +253,30 @@ fn App() -> Element {
         });
     });
 
+    let active_view = workspace.read().active_view.clone();
+
     rsx! {
         Stylesheet { href: asset!("/assets/tailwind.css") }
         div { class: "h-screen w-screen flex flex-col bg-slate-900 text-slate-100 font-sans",
             Header {}
             div { class: "flex-1 flex overflow-hidden",
                 Sidebar {}
-                div { class: "flex-1 flex flex-col min-w-0",
-                    TabList {
-                        on_new_tab: move |_| {
-                            let mut ws = workspace.write();
-                            let next = ws.next_tab_id;
-                            ws.tabs.push(Tab { id: next, request: RequestState::new(HttpMethod::GET) });
-                            ws.active_tab_id = next;
-                            ws.next_tab_id += 1;
+                div { class: "flex-1 flex flex-col min-w-0 bg-slate-900",
+                    if active_view == AppView::Collections {
+                        TabList {
+                            on_new_tab: move |_| {
+                                let mut ws = workspace.write();
+                                let next = ws.next_tab_id;
+                                ws.tabs.push(Tab { id: next, request: RequestState::new(HttpMethod::GET) });
+                                ws.active_tab_id = next;
+                                ws.next_tab_id += 1;
+                            }
                         }
+                        Workbench {}
+                        ResponseViewer {}
+                    } else if active_view == AppView::Environments {
+                        EnvironmentManager {}
                     }
-                    Workbench {}
-                    ResponseViewer {}
                 }
             }
         }
@@ -267,17 +285,44 @@ fn App() -> Element {
 
 #[component]
 fn Sidebar() -> Element {
-    let app_data = use_context::<Signal<AppData>>();
+    let mut app_data = use_context::<Signal<AppData>>();
     let collections = app_data.read().collections.clone();
     let history = app_data.read().history.clone();
     let mut workspace = use_context::<Signal<Workspace>>();
+    let active_view = workspace.read().active_view.clone();
 
     rsx! {
-        div { class: "w-64 border-r border-slate-700 bg-slate-800 flex flex-col",
-            div { class: "p-4 border-b border-slate-700 font-bold text-lg", "Velvet" }
-            div { class: "flex-1 overflow-y-auto p-2",
-                div { class: "text-slate-400 text-xs uppercase font-bold mb-2 tracking-wider mt-4", "Collections" }
-                for item in collections.iter().cloned() {
+        div { class: "w-64 flex flex-col border-r border-slate-700 bg-slate-800 shrink-0",
+            div { class: "p-4 flex items-center gap-3 border-b border-slate-700",
+                div { class: "bg-blue-600/20 p-2 rounded-lg text-blue-500",
+                    span { class: "material-symbols-outlined", "api" }
+                }
+                div {
+                    h1 { class: "text-sm font-bold tracking-tight text-slate-100", "Velvet" }
+                    p { class: "text-xs text-slate-400", "Workspace: Default" }
+                }
+            }
+            div { class: "p-4 flex flex-col gap-1 overflow-y-auto flex-1",
+                div {
+                    class: format!("flex items-center gap-2 px-3 py-2 cursor-pointer rounded-lg {}", if active_view == AppView::Collections { "bg-blue-600 text-white" } else { "text-slate-400 hover:text-slate-100" }),
+                    onclick: move |_| {
+                        workspace.write().active_view = AppView::Collections;
+                    },
+                    span { class: "material-symbols-outlined text-[18px]", "folder_open" }
+                    span { class: "text-sm font-medium", "Collections" }
+                }
+                div {
+                    class: format!("flex items-center gap-2 px-3 py-2 cursor-pointer rounded-lg mt-2 {}", if active_view == AppView::Environments { "bg-blue-600 text-white" } else { "text-slate-400 hover:text-slate-100" }),
+                    onclick: move |_| {
+                        workspace.write().active_view = AppView::Environments;
+                    },
+                    span { class: "material-symbols-outlined text-[18px]", "layers" }
+                    span { class: "text-sm font-medium", "Environments" }
+                }
+
+                if active_view == AppView::Collections {
+                    div { class: "mt-4 flex flex-col gap-1 ml-4 border-l border-slate-700/50 pl-2",
+                        for item in collections.iter().cloned() {
                     match item {
                         CollectionItem::Folder(name, _items) => {
                             rsx! {
@@ -317,7 +362,46 @@ fn Sidebar() -> Element {
                         }
                     }
                 }
-                div { class: "mt-4 text-slate-400 text-xs uppercase font-bold mb-2 tracking-wider", "History" }
+                    }
+                }
+
+                div {
+                    class: format!("flex items-center gap-2 px-3 py-2 cursor-pointer rounded-lg mt-4 {}", if active_view == AppView::Collections { "text-slate-400 hover:text-slate-100" } else { "text-slate-400 hover:text-slate-100" }),
+                    span { class: "material-symbols-outlined text-[18px]", "history" }
+                    span { class: "text-sm font-medium", "History" }
+                }
+
+                if active_view == AppView::Environments {
+                    div { class: "flex flex-col gap-0.5 ml-4 border-l border-slate-700/50 pl-2 mt-2",
+                        for (i, env) in app_data.read().environments.iter().enumerate() {
+                            {
+                                let is_selected = workspace.read().selected_env_index == Some(i);
+                                let bg_class = if is_selected { "bg-blue-600/20 text-white" } else { "text-slate-400 hover:text-slate-100 hover:bg-slate-800" };
+                                let colors = ["bg-green-500", "bg-yellow-500", "bg-blue-500", "bg-slate-500", "bg-purple-500", "bg-pink-500"];
+                                let hash = env.name.chars().fold(0, |acc, c| acc + c as usize);
+                                let dot_color = colors[hash % colors.len()];
+
+                                rsx! {
+                                    div {
+                                        key: "{i}",
+                                        class: "flex items-center gap-2 px-3 py-1.5 rounded cursor-pointer group {bg_class}",
+                                        onclick: move |_| {
+                                            workspace.write().selected_env_index = Some(i);
+                                        },
+                                        div { class: "w-1.5 h-1.5 rounded-full {dot_color}" }
+                                        span { class: "text-sm flex-1 truncate", "{env.name}" }
+                                        if env.is_active {
+                                            span { class: "material-symbols-outlined text-[14px] text-blue-500", "check_circle" }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if active_view == AppView::Collections {
+                div { class: "mt-2 flex flex-col gap-1 ml-4 border-l border-slate-700/50 pl-2",
                 for (i, req) in history.iter().enumerate() {
                     {
                         let method_str = match req.method {
@@ -352,6 +436,28 @@ fn Sidebar() -> Element {
                                 span { class: "truncate text-xs", "{url_str}" }
                             }
                         }
+                    }
+                }
+                }
+                }
+            }
+            if active_view == AppView::Environments {
+                div { class: "p-4 border-t border-slate-700 mt-auto",
+                    button {
+                        class: "w-full bg-blue-600 hover:bg-blue-500 text-white py-2 px-4 rounded-lg text-sm font-bold flex items-center justify-center gap-2 transition-all",
+                        onclick: move |_| {
+                            let mut data = app_data.write();
+                            let new_env_name = format!("New Environment {}", data.environments.len() + 1);
+                            data.environments.push(Environment {
+                                name: new_env_name,
+                                variables: std::collections::HashMap::new(),
+                                is_active: false,
+                            });
+                            let new_index = data.environments.len() - 1;
+                            workspace.write().selected_env_index = Some(new_index);
+                        },
+                        span { class: "material-symbols-outlined text-[16px]", "add" }
+                        "New Environment"
                     }
                 }
             }
@@ -879,6 +985,181 @@ fn Header() -> Element {
                             }
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn EnvironmentManager() -> Element {
+    let mut app_data = use_context::<Signal<AppData>>();
+    let mut workspace = use_context::<Signal<Workspace>>();
+
+    let selected_index = workspace.read().selected_env_index;
+    let data = app_data.read().clone();
+
+    let (env_name, total_vars, is_active) = if let Some(idx) = selected_index {
+        if let Some(env) = data.environments.get(idx) {
+            (env.name.clone(), env.variables.len(), env.is_active)
+        } else {
+            ("No Environment Selected".to_string(), 0, false)
+        }
+    } else {
+        ("No Environment Selected".to_string(), 0, false)
+    };
+
+    rsx! {
+        div { class: "flex-1 flex flex-col bg-slate-900 overflow-hidden",
+            header { class: "flex items-center justify-between px-6 py-4 border-b border-slate-700 h-16 shrink-0 bg-slate-800/50",
+                div { class: "flex items-center gap-2 text-sm",
+                    span { class: "text-slate-400", "Environments" }
+                    span { class: "material-symbols-outlined text-[16px] text-slate-600", "chevron_right" }
+                    span { class: "font-medium text-slate-100", "{env_name}" }
+                }
+                div { class: "flex items-center gap-3",
+                    button {
+                        class: format!("px-4 py-1.5 rounded-lg text-sm font-bold flex items-center gap-2 transition-all {}", if is_active { "bg-blue-600 text-white" } else { "bg-slate-700 text-slate-300 hover:bg-slate-600" }),
+                        onclick: move |_| {
+                            if let Some(idx) = selected_index {
+                                let mut d = app_data.write();
+                                for (i, e) in d.environments.iter_mut().enumerate() {
+                                    e.is_active = i == idx;
+                                }
+                            }
+                        },
+                        if is_active {
+                            span { class: "material-symbols-outlined text-[16px]", "check_circle" }
+                        } else {
+                            span { class: "material-symbols-outlined text-[16px]", "circle" }
+                        }
+                        if is_active { "Active" } else { "Set Active" }
+                    }
+                }
+            }
+            if selected_index.is_some() {
+                div { class: "flex-1 flex flex-col overflow-hidden",
+                    div { class: "flex-1 overflow-y-auto p-6",
+                        div { class: "mb-6",
+                            input {
+                                class: "text-xl font-bold bg-transparent border-none text-white mb-1 focus:ring-0 p-0 focus:outline-none w-full",
+                                value: "{env_name}",
+                                oninput: move |evt| {
+                                    if let Some(idx) = selected_index {
+                                        let mut d = app_data.write();
+                                        if let Some(env) = d.environments.get_mut(idx) {
+                                            env.name = evt.value().clone();
+                                        }
+                                    }
+                                }
+                            }
+                            p { class: "text-sm text-slate-400", "Manage environment-specific variables and their values." }
+                        }
+                        div { class: "bg-slate-800/30 border border-slate-700 rounded-xl overflow-hidden",
+                            table { class: "w-full text-left text-sm",
+                                thead { class: "bg-slate-800/80 border-b border-slate-700",
+                                    tr {
+                                        th { class: "px-4 py-3 font-semibold text-slate-400", "Variable" }
+                                        th { class: "px-4 py-3 font-semibold text-slate-400", "Value" }
+                                        th { class: "px-4 py-3 font-semibold text-slate-400 w-20", "" }
+                                    }
+                                }
+                                tbody { class: "divide-y divide-slate-700/50",
+                                    if let Some(env) = data.environments.get(selected_index.unwrap()) {
+                                        for (key, value) in env.variables.iter() {
+                                            {
+                                                let key_clone = key.clone();
+                                                let key_clone2 = key.clone();
+                                                let val_clone = value.clone();
+                                                let idx = selected_index.unwrap();
+                                                rsx! {
+                                                    tr { class: "hover:bg-white/5 transition-colors group",
+                                                        td { class: "px-4 py-3",
+                                                            input {
+                                                                class: "w-full bg-transparent border-none p-0 focus:ring-0 text-blue-400 font-mono font-bold",
+                                                                value: "{key_clone}",
+                                                                readonly: true,
+                                                            }
+                                                        }
+                                                        td { class: "px-4 py-3",
+                                                            input {
+                                                                class: "w-full bg-slate-800/50 border border-slate-700 rounded px-3 py-1 text-slate-300 font-mono text-xs focus:border-blue-500 focus:ring-1 focus:ring-blue-500",
+                                                                value: "{val_clone}",
+                                                                oninput: move |evt| {
+                                                                    let mut d = app_data.write();
+                                                                    if let Some(env) = d.environments.get_mut(idx) {
+                                                                        env.variables.insert(key_clone.clone(), evt.value().clone());
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                        td { class: "px-4 py-3 flex justify-end gap-2 opacity-0 group-hover:opacity-100 transition-opacity",
+                                                            button {
+                                                                class: "text-slate-500 hover:text-red-400",
+                                                                onclick: move |_| {
+                                                                    let mut d = app_data.write();
+                                                                    if let Some(env) = d.environments.get_mut(idx) {
+                                                                        env.variables.remove(&key_clone2);
+                                                                    }
+                                                                },
+                                                                span { class: "material-symbols-outlined text-[18px]", "delete" }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    tr {
+                                        td { class: "px-4 py-3",
+                                            input {
+                                                class: "w-full bg-transparent border-none p-0 focus:ring-0 text-slate-500 italic",
+                                                placeholder: "Add variable...",
+                                                onchange: move |evt| {
+                                                    let new_key = evt.value();
+                                                    if !new_key.is_empty() {
+                                                        let mut d = app_data.write();
+                                                        if let Some(idx) = selected_index {
+                                                            if let Some(env) = d.environments.get_mut(idx) {
+                                                                env.variables.insert(new_key, String::new());
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        td { class: "px-4 py-3" }
+                                        td { class: "px-4 py-3" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    div { class: "h-32 border-t border-slate-700 bg-slate-800/50 flex flex-col shrink-0",
+                        div { class: "flex items-center justify-between px-6 py-3 border-b border-slate-700 bg-slate-800",
+                            div { class: "flex items-center gap-6",
+                                div { class: "flex items-center gap-2",
+                                    span { class: "text-xs font-bold text-slate-500 uppercase tracking-wider", "Active Scope:" }
+                                    span { class: "px-2 py-0.5 rounded bg-blue-600/20 text-blue-500 text-xs font-bold border border-blue-600/30",
+                                        "Environment ({env_name})"
+                                    }
+                                }
+                                div { class: "flex items-center gap-2",
+                                    span { class: "text-xs font-bold text-slate-500 uppercase tracking-wider", "Total Variables:" }
+                                    span { class: "text-xs font-mono text-slate-300", "{total_vars} defined" }
+                                }
+                            }
+                        }
+                        div { class: "flex-1 p-4 overflow-y-auto flex items-center justify-center",
+                            div { class: "text-center",
+                                p { class: "text-slate-500 text-sm max-w-md", "Variables are available across all requests using the {{variable_name}} syntax." }
+                            }
+                        }
+                    }
+                }
+            } else {
+                div { class: "flex-1 flex items-center justify-center",
+                    p { class: "text-slate-500", "Select an environment from the sidebar." }
                 }
             }
         }
