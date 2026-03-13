@@ -94,6 +94,7 @@ enum AppView {
     #[default]
     Collections,
     Environments,
+    History,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -311,14 +312,6 @@ fn Sidebar() -> Element {
                     span { class: "material-symbols-outlined text-[18px]", "folder_open" }
                     span { class: "text-sm font-medium", "Collections" }
                 }
-                div {
-                    class: format!("flex items-center gap-2 px-3 py-2 cursor-pointer rounded-lg mt-2 {}", if active_view == AppView::Environments { "bg-blue-600 text-white" } else { "text-slate-400 hover:text-slate-100" }),
-                    onclick: move |_| {
-                        workspace.write().active_view = AppView::Environments;
-                    },
-                    span { class: "material-symbols-outlined text-[18px]", "layers" }
-                    span { class: "text-sm font-medium", "Environments" }
-                }
 
                 if active_view == AppView::Collections {
                     div { class: "mt-4 flex flex-col gap-1 ml-4 border-l border-slate-700/50 pl-2",
@@ -366,9 +359,12 @@ fn Sidebar() -> Element {
                 }
 
                 div {
-                    class: format!("flex items-center gap-2 px-3 py-2 cursor-pointer rounded-lg mt-4 {}", if active_view == AppView::Collections { "text-slate-400 hover:text-slate-100" } else { "text-slate-400 hover:text-slate-100" }),
-                    span { class: "material-symbols-outlined text-[18px]", "history" }
-                    span { class: "text-sm font-medium", "History" }
+                    class: format!("flex items-center gap-2 px-3 py-2 cursor-pointer rounded-lg mt-2 {}", if active_view == AppView::Environments { "bg-blue-600 text-white" } else { "text-slate-400 hover:text-slate-100" }),
+                    onclick: move |_| {
+                        workspace.write().active_view = AppView::Environments;
+                    },
+                    span { class: "material-symbols-outlined text-[18px]", "layers" }
+                    span { class: "text-sm font-medium", "Environments" }
                 }
 
                 if active_view == AppView::Environments {
@@ -400,7 +396,16 @@ fn Sidebar() -> Element {
                     }
                 }
 
-                if active_view == AppView::Collections {
+                div {
+                    class: format!("flex items-center gap-2 px-3 py-2 cursor-pointer rounded-lg mt-4 {}", if active_view == AppView::History { "bg-blue-600 text-white" } else { "text-slate-400 hover:text-slate-100" }),
+                    onclick: move |_| {
+                        workspace.write().active_view = AppView::History;
+                    },
+                    span { class: "material-symbols-outlined text-[18px]", "history" }
+                    span { class: "text-sm font-medium", "History" }
+                }
+
+                if active_view == AppView::History {
                 div { class: "mt-2 flex flex-col gap-1 ml-4 border-l border-slate-700/50 pl-2",
                 for (i, req) in history.iter().enumerate() {
                     {
