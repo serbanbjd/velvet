@@ -1,6 +1,9 @@
 use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
 
+mod icons;
+use icons::*;
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 enum HttpMethod {
     GET,
@@ -296,7 +299,7 @@ fn Sidebar() -> Element {
         div { class: "w-64 flex flex-col border-r border-slate-700 bg-slate-800 shrink-0",
             div { class: "p-4 flex items-center gap-3 border-b border-slate-700",
                 div { class: "bg-blue-600/20 p-2 rounded-lg text-blue-500",
-                    span { class: "material-symbols-outlined", "api" }
+                    Zap { size: 20 }
                 }
                 div {
                     h1 { class: "text-sm font-bold tracking-tight text-slate-100", "Velvet" }
@@ -309,7 +312,7 @@ fn Sidebar() -> Element {
                     onclick: move |_| {
                         workspace.write().active_view = AppView::Collections;
                     },
-                    span { class: "material-symbols-outlined text-[18px]", "folder_open" }
+                    FolderOpen { size: 18 }
                     span { class: "text-sm font-medium", "Collections" }
                 }
 
@@ -363,7 +366,7 @@ fn Sidebar() -> Element {
                     onclick: move |_| {
                         workspace.write().active_view = AppView::Environments;
                     },
-                    span { class: "material-symbols-outlined text-[18px]", "layers" }
+                    Layers { size: 18 }
                     span { class: "text-sm font-medium", "Environments" }
                 }
 
@@ -387,7 +390,7 @@ fn Sidebar() -> Element {
                                         div { class: "w-1.5 h-1.5 rounded-full {dot_color}" }
                                         span { class: "text-sm flex-1 truncate", "{env.name}" }
                                         if env.is_active {
-                                            span { class: "material-symbols-outlined text-[14px] text-blue-500", "check_circle" }
+                                            CircleCheck { size: 14, class: "text-blue-500".to_owned() }
                                         }
                                     }
                                 }
@@ -401,7 +404,7 @@ fn Sidebar() -> Element {
                     onclick: move |_| {
                         workspace.write().active_view = AppView::History;
                     },
-                    span { class: "material-symbols-outlined text-[18px]", "history" }
+                    HistoryIcon { size: 18 }
                     span { class: "text-sm font-medium", "History" }
                 }
 
@@ -461,7 +464,7 @@ fn Sidebar() -> Element {
                             let new_index = data.environments.len() - 1;
                             workspace.write().selected_env_index = Some(new_index);
                         },
-                        span { class: "material-symbols-outlined text-[16px]", "add" }
+                        Plus { size: 16 }
                         "New Environment"
                     }
                 }
@@ -1019,7 +1022,7 @@ fn EnvironmentManager() -> Element {
             header { class: "flex items-center justify-between px-6 py-4 border-b border-slate-700 h-16 shrink-0 bg-slate-800/50",
                 div { class: "flex items-center gap-2 text-sm",
                     span { class: "text-slate-400", "Environments" }
-                    span { class: "material-symbols-outlined text-[16px] text-slate-600", "chevron_right" }
+                    ChevronRight { size: 16, class: "text-slate-600".to_owned() }
                     span { class: "font-medium text-slate-100", "{env_name}" }
                 }
                 div { class: "flex items-center gap-3",
@@ -1034,9 +1037,9 @@ fn EnvironmentManager() -> Element {
                             }
                         },
                         if is_active {
-                            span { class: "material-symbols-outlined text-[16px]", "check_circle" }
+                            CircleCheck { size: 16 }
                         } else {
-                            span { class: "material-symbols-outlined text-[16px]", "circle" }
+                            Circle { size: 16 }
                         }
                         if is_active { "Active" } else { "Set Active" }
                     }
@@ -1107,7 +1110,7 @@ fn EnvironmentManager() -> Element {
                                                                         env.variables.remove(&key_clone2);
                                                                     }
                                                                 },
-                                                                span { class: "material-symbols-outlined text-[18px]", "delete" }
+                                                                Trash2 { size: 18 }
                                                             }
                                                         }
                                                     }
