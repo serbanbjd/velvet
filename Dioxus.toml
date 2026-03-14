@@ -34,7 +34,8 @@ title = "Velvet"
 [bundle]
 identifier = "com.serban.velvet"
 publisher = "Velvet"
-# include some standard setting, etc ...
+icon = ["assets/icon.icns", "assets/icon.png"]
+
 [bundle.app]
 
 [bundle.env]
