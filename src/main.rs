@@ -83,6 +83,7 @@ impl RequestState {
 struct Tab {
     id: usize,
     request: RequestState,
+    collection_name: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -238,7 +239,7 @@ fn main() {
 #[component]
 fn App() -> Element {
     let mut workspace = use_signal(|| Workspace {
-        tabs: vec![Tab { id: 1, request: RequestState::new(HttpMethod::GET) }],
+        tabs: vec![Tab { id: 1, request: RequestState::new(HttpMethod::GET), collection_name: None }],
         active_tab_id: 1,
         next_tab_id: 2,
         active_view: AppView::Collections,
@@ -271,7 +272,7 @@ fn App() -> Element {
                             on_new_tab: move |_| {
                                 let mut ws = workspace.write();
                                 let next = ws.next_tab_id;
-                                ws.tabs.push(Tab { id: next, request: RequestState::new(HttpMethod::GET) });
+                                ws.tabs.push(Tab { id: next, request: RequestState::new(HttpMethod::GET), collection_name: None });
                                 ws.active_tab_id = next;
                                 ws.next_tab_id += 1;
                             }
@@ -349,7 +350,7 @@ fn Sidebar() -> Element {
                                     onclick: move |_| {
                                         let mut ws = workspace.write();
                                         let next_id = ws.next_tab_id;
-                                        ws.tabs.push(Tab { id: next_id, request: req.clone() });
+                                        ws.tabs.push(Tab { id: next_id, request: req.clone(), collection_name: Some(name.clone()) });
                                         ws.active_tab_id = next_id;
                                         ws.next_tab_id += 1;
                                     },
@@ -562,7 +563,9 @@ fn TabList(on_new_tab: EventHandler<()>) -> Element {
                         HttpMethod::DELETE => "text-red-400",
                         HttpMethod::PATCH => "text-purple-400",
                     };
-                    let url_str = if tab.request.url.is_empty() { "Untitled Request" } else { tab.request.url.as_str() };
+                    let label = tab.collection_name.clone().unwrap_or_else(|| {
+                        if tab.request.url.is_empty() { "Untitled Request".to_string() } else { tab.request.url.clone() }
+                    });
 
                     rsx! {
                         div {
@@ -573,7 +576,7 @@ fn TabList(on_new_tab: EventHandler<()>) -> Element {
                                 ws.active_tab_id = tab.id;
                             },
                             span { class: "text-xs font-bold {method_class}", "{method_str}" }
-                            span { class: "truncate max-w-xs", "{url_str}" }
+                            span { class: "truncate max-w-xs", "{label}" }
                         }
                     }
                 }
@@ -683,29 +686,61 @@ fn Workbench() -> Element {
                         },
                         if tab.request.is_loading { "Loading..." } else { "Send" }
                     }
-                    input {
-                        class: "bg-slate-800 border border-slate-700 text-slate-200 px-3 py-2 rounded focus:outline-none focus:border-blue-500 w-32",
-                        placeholder: "Save as...",
-                        value: "{save_name}",
-                        oninput: move |evt| {
-                            save_name.set(evt.value());
-                        }
-                    }
-                    button {
-                        class: "bg-slate-700 hover:bg-slate-600 text-slate-200 px-4 py-2 rounded font-bold transition-colors border border-slate-600",
-                        onclick: move |_| {
-                            let name = save_name.read().clone();
-                            if !name.is_empty() {
+                    if tab.collection_name.is_some() {
+                        button {
+                            class: "bg-slate-700 hover:bg-slate-600 text-slate-200 px-4 py-2 rounded font-bold transition-colors border border-slate-600",
+                            onclick: move |_| {
                                 let ws_read = workspace.read();
                                 if let Some(t) = ws_read.tabs.iter().find(|t| t.id == ws_read.active_tab_id) {
-                                    let req_clone = t.request.clone();
-                                    let mut data = app_data.write();
-                                    data.collections.push(CollectionItem::Request(name.clone(), req_clone));
-                                    save_name.set(String::new());
+                                    if let Some(ref cname) = t.collection_name {
+                                        let req_clone = t.request.clone();
+                                        let cname_clone = cname.clone();
+                                        drop(ws_read);
+                                        let mut data = app_data.write();
+                                        fn update_in(items: &mut Vec<CollectionItem>, name: &str, req: &RequestState) -> bool {
+                                            for item in items.iter_mut() {
+                                                match item {
+                                                    CollectionItem::Request(n, r) if n == name => { *r = req.clone(); return true; }
+                                                    CollectionItem::Folder(_, children) => { if update_in(children, name, req) { return true; } }
+                                                    _ => {}
+                                                }
+                                            }
+                                            false
+                                        }
+                                        update_in(&mut data.collections, &cname_clone, &req_clone);
+                                    }
                                 }
+                            },
+                            "Save"
+                        }
+                    } else {
+                        input {
+                            class: "bg-slate-800 border border-slate-700 text-slate-200 px-3 py-2 rounded focus:outline-none focus:border-blue-500 w-32",
+                            placeholder: "Save as...",
+                            value: "{save_name}",
+                            oninput: move |evt| {
+                                save_name.set(evt.value());
                             }
-                        },
-                        "Save"
+                        }
+                        button {
+                            class: "bg-slate-700 hover:bg-slate-600 text-slate-200 px-4 py-2 rounded font-bold transition-colors border border-slate-600",
+                            onclick: move |_| {
+                                let name = save_name.read().clone();
+                                if !name.is_empty() {
+                                    let active_id = workspace.read().active_tab_id;
+                                    let req_clone = workspace.read().tabs.iter().find(|t| t.id == active_id).map(|t| t.request.clone());
+                                    if let Some(req) = req_clone {
+                                        app_data.write().collections.push(CollectionItem::Request(name.clone(), req));
+                                        let mut ws = workspace.write();
+                                        if let Some(t) = ws.tabs.iter_mut().find(|t| t.id == active_id) {
+                                            t.collection_name = Some(name.clone());
+                                        }
+                                        save_name.set(String::new());
+                                    }
+                                }
+                            },
+                            "Save"
+                        }
                     }
                 }
                 div { class: "flex space-x-4 border-b border-slate-700 mb-4 text-sm",
