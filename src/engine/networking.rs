@@ -1,0 +1,72 @@
+use crate::engine::models::{RequestState, ResponseData, Environment, HttpMethod, AuthType};
+use crate::engine::resolver::resolve_variables;
+
+pub async fn send_request(req: RequestState, active_env: Option<Environment>) -> ResponseData {
+    let resolved_url = resolve_variables(&req.url, active_env.as_ref());
+
+    let method = match req.method {
+        HttpMethod::GET => reqwest::Method::GET,
+        HttpMethod::POST => reqwest::Method::POST,
+        HttpMethod::PUT => reqwest::Method::PUT,
+        HttpMethod::DELETE => reqwest::Method::DELETE,
+        HttpMethod::PATCH => reqwest::Method::PATCH,
+    };
+
+    let client = reqwest::Client::new();
+    let mut request_builder = client.request(method, &resolved_url);
+
+    for (k, v) in &req.headers {
+        let resolved_k = resolve_variables(k, active_env.as_ref());
+        let resolved_v = resolve_variables(v, active_env.as_ref());
+        request_builder = request_builder.header(resolved_k, resolved_v);
+    }
+
+    match req.auth.auth_type {
+        AuthType::Bearer => {
+            let token = resolve_variables(&req.auth.bearer_token, active_env.as_ref());
+            request_builder = request_builder.bearer_auth(token);
+        }
+        AuthType::Basic => {
+            let user = resolve_variables(&req.auth.basic_username, active_env.as_ref());
+            let pass = resolve_variables(&req.auth.basic_password, active_env.as_ref());
+            request_builder = request_builder.basic_auth(user, Some(pass));
+        }
+        AuthType::None => {}
+    }
+
+    if let Some(body) = &req.body {
+        request_builder = request_builder.body(resolve_variables(body, active_env.as_ref()));
+    }
+
+    let start_time = web_time::Instant::now();
+    let response = request_builder.send().await;
+    let time_ms = start_time.elapsed().as_millis() as u64;
+
+    match response {
+        Ok(res) => {
+            let status = res.status().as_u16();
+            let status_text = res.status().canonical_reason().unwrap_or("Unknown").to_string();
+
+            // Note: res.text() consumes the response body
+            let body = res.text().await.unwrap_or_else(|_| "".to_string());
+            let size_bytes = body.len();
+
+            ResponseData {
+                status,
+                status_text,
+                body,
+                time_ms,
+                size_bytes,
+            }
+        }
+        Err(err) => {
+            ResponseData {
+                status: 0,
+                status_text: "Error".to_string(),
+                body: format!("Request failed: {}", err),
+                time_ms,
+                size_bytes: 0,
+            }
+        }
+    }
+}

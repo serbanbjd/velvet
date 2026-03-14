@@ -1,0 +1,299 @@
+use dioxus::prelude::*;
+use crate::engine::models::{Workspace, AppData, HttpMethod, CollectionItem, AuthType};
+use crate::engine::networking::send_request;
+
+#[component]
+pub fn Workbench() -> Element {
+    let mut workspace = use_context::<Signal<Workspace>>();
+    let mut app_data = use_context::<Signal<AppData>>();
+    let mut save_name = use_signal(|| String::new());
+    let mut save_collection = use_signal(|| String::new());
+    let mut active_sub_tab = use_signal(|| "Params");
+    let ws_read = workspace.read();
+    let selected_tab = ws_read.tabs.iter().find(|t| t.id == ws_read.active_tab_id).cloned();
+
+    if let Some(tab) = selected_tab {
+        rsx! {
+            div { class: "flex-1 flex flex-col p-4",
+                div { class: "flex space-x-2 mb-4",
+                    select {
+                        class: "bg-slate-800 border border-slate-700 text-slate-200 px-3 py-2 rounded focus:outline-none focus:border-blue-500",
+                        value: match tab.request.method {
+                            HttpMethod::GET => "GET",
+                            HttpMethod::POST => "POST",
+                            HttpMethod::PUT => "PUT",
+                            HttpMethod::DELETE => "DELETE",
+                            HttpMethod::PATCH => "PATCH",
+                        },
+                        onchange: move |evt| {
+                            let mut ws = workspace.write();
+                            let active_id = ws.active_tab_id;
+                            if let Some(t) = ws.tabs.iter_mut().find(|t| t.id == active_id) {
+                                t.request.method = match evt.value().as_str() {
+                                    "GET" => HttpMethod::GET,
+                                    "POST" => HttpMethod::POST,
+                                    "PUT" => HttpMethod::PUT,
+                                    "DELETE" => HttpMethod::DELETE,
+                                    "PATCH" => HttpMethod::PATCH,
+                                    _ => HttpMethod::GET,
+                                };
+                            }
+                        },
+                        option { value: "GET", "GET" }
+                        option { value: "POST", "POST" }
+                        option { value: "PUT", "PUT" }
+                        option { value: "DELETE", "DELETE" }
+                        option { value: "PATCH", "PATCH" }
+                    }
+                    input {
+                        class: "flex-1 bg-slate-800 border border-slate-700 text-slate-200 px-3 py-2 rounded focus:outline-none focus:border-blue-500 font-mono",
+                        placeholder: "Enter URL or paste text",
+                        value: "{tab.request.url}",
+                        oninput: move |evt| {
+                            let mut ws = workspace.write();
+                            let active_id = ws.active_tab_id;
+                            if let Some(t) = ws.tabs.iter_mut().find(|t| t.id == active_id) {
+                                t.request.url = evt.value();
+                            }
+                        }
+                    }
+
+                    button {
+                        class: "bg-blue-600 hover:bg-blue-500 text-white px-6 py-2 rounded font-bold transition-colors",
+                        onclick: move |_| {
+                            let req = {
+                                let mut ws = workspace.write();
+                                let active_id = ws.active_tab_id;
+                                if let Some(t) = ws.tabs.iter_mut().find(|t| t.id == active_id) {
+                                    t.request.is_loading = true;
+                                    Some(t.request.clone())
+                                } else {
+                                    None
+                                }
+                            };
+                            if let Some(req) = req {
+                                let mut ws_clone = workspace.clone();
+                                let tab_id = workspace.read().active_tab_id;
+                                spawn(async move {
+                                    let active_env = app_data.read().environments.iter().find(|e| e.is_active).cloned();
+                                    let req_clone = req.clone();
+                                    let response = send_request(req, active_env).await;
+
+                                    if response.status >= 200 && response.status < 300 {
+                                        let mut history_req = req_clone.clone();
+                                        history_req.response = Some(response.clone());
+                                        let mut data = app_data.write();
+                                        data.history.insert(0, history_req);
+                                        if data.history.len() > 50 {
+                                            data.history.truncate(50);
+                                        }
+                                    }
+
+                                    let mut ws = ws_clone.write();
+                                    if let Some(t) = ws.tabs.iter_mut().find(|t| t.id == tab_id) {
+                                        t.request.response = Some(response);
+                                        t.request.is_loading = false;
+                                    }
+                                });
+                            }
+                        },
+                        if tab.request.is_loading { "Loading..." } else { "Send" }
+                    }
+                    if let Some((ref save_folder, ref save_req_name)) = tab.collection_ref {
+                        {
+                            let folder = save_folder.clone();
+                            let req_name = save_req_name.clone();
+                            let req_snap = tab.request.clone();
+                            rsx! {
+                                button {
+                                    class: "bg-green-600 hover:bg-green-500 text-white px-4 py-2 rounded font-bold transition-colors",
+                                    onclick: move |_| {
+                                        let folder = folder.clone();
+                                        let req_name = req_name.clone();
+                                        let req_snap = req_snap.clone();
+                                        let mut data = app_data.write();
+                                        for item in data.collections.iter_mut() {
+                                            if let CollectionItem::Folder(fname, children) = item {
+                                                if *fname == folder {
+                                                    for child in children.iter_mut() {
+                                                        if let CollectionItem::Request(n, r) = child {
+                                                            if *n == req_name { *r = req_snap.clone(); }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    },
+                                    "Save"
+                                }
+                            }
+                        }
+                    } else {
+                        {
+                            let folder_names: Vec<String> = app_data.read().collections.iter()
+                                .filter_map(|item| if let CollectionItem::Folder(n, _) = item { Some(n.clone()) } else { None })
+                                .collect();
+                            rsx! {
+                                if folder_names.is_empty() {
+                                    span { class: "text-xs text-slate-500 self-center", "Create a collection first" }
+                                } else {
+                                    input {
+                                        class: "bg-slate-800 border border-slate-700 text-slate-200 px-3 py-2 rounded focus:outline-none focus:border-blue-500 w-32",
+                                        placeholder: "Request name...",
+                                        value: "{save_name}",
+                                        oninput: move |evt| save_name.set(evt.value()),
+                                    }
+                                    select {
+                                        class: "bg-slate-800 border border-slate-700 text-slate-200 px-2 py-2 rounded focus:outline-none focus:border-blue-500",
+                                        onchange: move |evt| save_collection.set(evt.value()),
+                                        for fname in folder_names.iter() {
+                                            option { value: "{fname}", "{fname}" }
+                                        }
+                                    }
+                                    button {
+                                        class: "bg-slate-700 hover:bg-slate-600 text-slate-200 px-4 py-2 rounded font-bold transition-colors border border-slate-600",
+                                        onclick: move |_| {
+                                            let name = save_name.read().trim().to_string();
+                                            if name.is_empty() { return; }
+                                            let sel = save_collection.read().clone();
+                                            let active_id = workspace.read().active_tab_id;
+                                            let req_clone = workspace.read().tabs.iter()
+                                                .find(|t| t.id == active_id)
+                                                .map(|t| t.request.clone());
+                                            if let Some(req) = req_clone {
+                                                let folder_names_now: Vec<String> = app_data.read().collections.iter()
+                                                    .filter_map(|i| if let CollectionItem::Folder(n, _) = i { Some(n.clone()) } else { None })
+                                                    .collect();
+                                                let target = if sel.is_empty() {
+                                                    folder_names_now.into_iter().next().unwrap_or_default()
+                                                } else { sel };
+                                                if target.is_empty() { return; }
+                                                let mut data = app_data.write();
+                                                for item in data.collections.iter_mut() {
+                                                    if let CollectionItem::Folder(fname, children) = item {
+                                                        if *fname == target {
+                                                            children.push(CollectionItem::Request(name.clone(), req.clone()));
+                                                        }
+                                                    }
+                                                }
+                                                drop(data);
+                                                let mut ws = workspace.write();
+                                                if let Some(t) = ws.tabs.iter_mut().find(|t| t.id == active_id) {
+                                                    t.collection_ref = Some((target.clone(), name.clone()));
+                                                }
+                                                save_name.set(String::new());
+                                            }
+                                        },
+                                        "Save"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                div { class: "flex space-x-4 border-b border-slate-700 mb-4 text-sm",
+                    for sub in ["Params", "Auth", "Headers", "Body"] {
+                        {
+                            let is_active = *active_sub_tab.read() == sub;
+                            rsx! {
+                                div {
+                                    class: format!("pb-2 cursor-pointer {}", if is_active { "border-b-2 border-blue-500 text-blue-400" } else { "text-slate-400 hover:text-slate-200" }),
+                                    onclick: move |_| active_sub_tab.set(sub),
+                                    "{sub}"
+                                }
+                            }
+                        }
+                    }
+                }
+                div { class: "flex-1 overflow-y-auto text-slate-400 text-sm",
+                    match *active_sub_tab.read() {
+                        "Params" => rsx! { div { "Query parameters will go here" } },
+                        "Auth" => {
+                            let auth = tab.request.auth.clone();
+                            rsx! {
+                                div { class: "space-y-4",
+                                    div { class: "flex space-x-2 items-center",
+                                        span { "Type:" }
+                                        select {
+                                            class: "bg-slate-800 border border-slate-700 text-slate-200 px-3 py-1 rounded focus:outline-none focus:border-blue-500",
+                                            value: match auth.auth_type {
+                                                AuthType::None => "None",
+                                                AuthType::Bearer => "Bearer",
+                                                AuthType::Basic => "Basic",
+                                            },
+                                            onchange: move |evt| {
+                                                let mut ws = workspace.write();
+                                                let active_id = ws.active_tab_id;
+                                                if let Some(t) = ws.tabs.iter_mut().find(|t| t.id == active_id) {
+                                                    t.request.auth.auth_type = match evt.value().as_str() {
+                                                        "None" => AuthType::None,
+                                                        "Bearer" => AuthType::Bearer,
+                                                        "Basic" => AuthType::Basic,
+                                                        _ => AuthType::None,
+                                                    };
+                                                }
+                                            },
+                                            option { value: "None", "None" }
+                                            option { value: "Bearer", "Bearer Token" }
+                                            option { value: "Basic", "Basic Auth" }
+                                        }
+                                    }
+                                    if auth.auth_type == AuthType::Bearer {
+                                        div { class: "flex flex-col space-y-2",
+                                            span { "Token:" }
+                                            input {
+                                                class: "bg-slate-800 border border-slate-700 text-slate-200 px-3 py-2 rounded focus:outline-none focus:border-blue-500 font-mono",
+                                                value: "{auth.bearer_token}",
+                                                oninput: move |evt| {
+                                                    let mut ws = workspace.write();
+                                                    let active_id = ws.active_tab_id;
+                                                    if let Some(t) = ws.tabs.iter_mut().find(|t| t.id == active_id) {
+                                                        t.request.auth.bearer_token = evt.value();
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    } else if auth.auth_type == AuthType::Basic {
+                                        div { class: "flex flex-col space-y-2",
+                                            span { "Username:" }
+                                            input {
+                                                class: "bg-slate-800 border border-slate-700 text-slate-200 px-3 py-2 rounded focus:outline-none focus:border-blue-500 font-mono",
+                                                value: "{auth.basic_username}",
+                                                oninput: move |evt| {
+                                                    let mut ws = workspace.write();
+                                                    let active_id = ws.active_tab_id;
+                                                    if let Some(t) = ws.tabs.iter_mut().find(|t| t.id == active_id) {
+                                                        t.request.auth.basic_username = evt.value();
+                                                    }
+                                                }
+                                            }
+                                            span { "Password:" }
+                                            input {
+                                                class: "bg-slate-800 border border-slate-700 text-slate-200 px-3 py-2 rounded focus:outline-none focus:border-blue-500 font-mono",
+                                                value: "{auth.basic_password}",
+                                                oninput: move |evt| {
+                                                    let mut ws = workspace.write();
+                                                    let active_id = ws.active_tab_id;
+                                                    if let Some(t) = ws.tabs.iter_mut().find(|t| t.id == active_id) {
+                                                        t.request.auth.basic_password = evt.value();
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        },
+                        "Headers" => rsx! { div { "Headers configuration will go here" } },
+                        "Body" => rsx! { div { "Request body configuration will go here" } },
+                        _ => rsx! { div {} },
+                    }
+                }
+            }
+        }
+    } else {
+        rsx! {
+            div { class: "flex-1 flex items-center justify-center text-slate-500", "No tab selected" }
+        }
+    }
+}
