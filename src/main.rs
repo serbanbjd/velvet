@@ -83,7 +83,8 @@ impl RequestState {
 struct Tab {
     id: usize,
     request: RequestState,
-    collection_name: Option<String>,
+    /// (collection_folder_name, request_name)
+    collection_ref: Option<(String, String)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -239,7 +240,7 @@ fn main() {
 #[component]
 fn App() -> Element {
     let mut workspace = use_signal(|| Workspace {
-        tabs: vec![Tab { id: 1, request: RequestState::new(HttpMethod::GET), collection_name: None }],
+        tabs: vec![Tab { id: 1, request: RequestState::new(HttpMethod::GET), collection_ref: None }],
         active_tab_id: 1,
         next_tab_id: 2,
         active_view: AppView::Collections,
@@ -272,7 +273,7 @@ fn App() -> Element {
                             on_new_tab: move |_| {
                                 let mut ws = workspace.write();
                                 let next = ws.next_tab_id;
-                                ws.tabs.push(Tab { id: next, request: RequestState::new(HttpMethod::GET), collection_name: None });
+                                ws.tabs.push(Tab { id: next, request: RequestState::new(HttpMethod::GET), collection_ref: None });
                                 ws.active_tab_id = next;
                                 ws.next_tab_id += 1;
                             }
@@ -296,6 +297,9 @@ fn Sidebar() -> Element {
     let mut workspace = use_context::<Signal<Workspace>>();
     let mut is_creating_env = use_signal(|| false);
     let mut new_env_name = use_signal(|| String::new());
+    let mut expanded_collections: Signal<std::collections::HashSet<String>> = use_signal(|| std::collections::HashSet::new());
+    let mut is_creating_collection = use_signal(|| false);
+    let mut new_collection_name = use_signal(|| String::new());
     let active_view = workspace.read().active_view.clone();
 
     rsx! {
@@ -320,47 +324,73 @@ fn Sidebar() -> Element {
                 }
 
                 if active_view == AppView::Collections {
-                    div { class: "mt-4 flex flex-col gap-1 ml-4 border-l border-slate-700/50 pl-2",
+                    div { class: "mt-2 flex flex-col gap-0.5",
                         for item in collections.iter().cloned() {
-                    match item {
-                        CollectionItem::Folder(name, _items) => {
-                            rsx! {
-                                div { class: "pl-2 text-sm text-slate-300 py-1 hover:bg-slate-700 rounded cursor-pointer", "{name}" }
-                            }
-                        },
-                        CollectionItem::Request(name, req) => {
-                            let method_str = match req.method {
-                                HttpMethod::GET => "GET",
-                                HttpMethod::POST => "POST",
-                                HttpMethod::PUT => "PUT",
-                                HttpMethod::DELETE => "DEL",
-                                HttpMethod::PATCH => "PTC",
-                            };
-                            let method_class = match req.method {
-                                HttpMethod::GET => "text-blue-400",
-                                HttpMethod::POST => "text-green-400",
-                                HttpMethod::PUT => "text-orange-400",
-                                HttpMethod::DELETE => "text-red-400",
-                                HttpMethod::PATCH => "text-purple-400",
-                            };
-
-                            rsx! {
-                                div {
-                                    class: "pl-2 text-sm text-slate-400 py-1 hover:bg-slate-700 rounded cursor-pointer flex items-center space-x-2",
-                                    onclick: move |_| {
-                                        let mut ws = workspace.write();
-                                        let next_id = ws.next_tab_id;
-                                        ws.tabs.push(Tab { id: next_id, request: req.clone(), collection_name: Some(name.clone()) });
-                                        ws.active_tab_id = next_id;
-                                        ws.next_tab_id += 1;
-                                    },
-                                    span { class: "font-bold text-xs {method_class}", "{method_str}" }
-                                    span { "{name}" }
+                            match item {
+                                CollectionItem::Folder(folder_name, folder_items) => {
+                                    let is_exp = expanded_collections.read().contains(&folder_name);
+                                    let fn_toggle = folder_name.clone();
+                                    rsx! {
+                                        div { class: "flex flex-col",
+                                            key: "{folder_name}",
+                                            div {
+                                                class: "flex items-center gap-1.5 px-2 py-1.5 cursor-pointer rounded text-sm text-slate-300 hover:bg-slate-700/50 select-none",
+                                                onclick: move |_| {
+                                                    let mut exp = expanded_collections.write();
+                                                    if exp.contains(&fn_toggle) { exp.remove(&fn_toggle); } else { exp.insert(fn_toggle.clone()); }
+                                                },
+                                                if is_exp { ChevronDown { size: 14 } } else { ChevronRight { size: 14 } }
+                                                span { class: "font-medium truncate", "{folder_name}" }
+                                            }
+                                            if is_exp {
+                                                div { class: "ml-5 border-l border-slate-700/50 pl-2 flex flex-col gap-0.5 mb-1",
+                                                    for req_item in folder_items.iter().cloned() {
+                                                        if let CollectionItem::Request(req_name, req) = req_item {
+                                                            {
+                                                                let method_str = match req.method {
+                                                                    HttpMethod::GET => "GET",
+                                                                    HttpMethod::POST => "POST",
+                                                                    HttpMethod::PUT => "PUT",
+                                                                    HttpMethod::DELETE => "DEL",
+                                                                    HttpMethod::PATCH => "PTC",
+                                                                };
+                                                                let method_class = match req.method {
+                                                                    HttpMethod::GET => "text-blue-400",
+                                                                    HttpMethod::POST => "text-green-400",
+                                                                    HttpMethod::PUT => "text-orange-400",
+                                                                    HttpMethod::DELETE => "text-red-400",
+                                                                    HttpMethod::PATCH => "text-purple-400",
+                                                                };
+                                                                let cref = (folder_name.clone(), req_name.clone());
+                                                                rsx! {
+                                                                    div {
+                                                                        key: "{req_name}",
+                                                                        class: "flex items-center gap-1.5 px-2 py-1 text-sm text-slate-400 hover:bg-slate-700/50 rounded cursor-pointer",
+                                                                        onclick: move |_| {
+                                                                            let mut ws = workspace.write();
+                                                                            let next_id = ws.next_tab_id;
+                                                                            ws.tabs.push(Tab { id: next_id, request: req.clone(), collection_ref: Some(cref.clone()) });
+                                                                            ws.active_tab_id = next_id;
+                                                                            ws.next_tab_id += 1;
+                                                                        },
+                                                                        span { class: "font-bold text-xs {method_class} shrink-0", "{method_str}" }
+                                                                        span { class: "truncate", "{req_name}" }
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                    if folder_items.iter().all(|i| !matches!(i, CollectionItem::Request(_, _))) {
+                                                        div { class: "px-2 py-1 text-xs text-slate-600 italic", "No requests" }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
+                                CollectionItem::Request(_, _) => rsx! {}
                             }
                         }
-                    }
-                }
                     }
                 }
 
@@ -450,6 +480,66 @@ fn Sidebar() -> Element {
                     }
                 }
                 }
+                }
+            }
+            if active_view == AppView::Collections {
+                div { class: "p-4 border-t border-slate-700 mt-auto",
+                    if *is_creating_collection.read() {
+                        div { class: "flex flex-col gap-2",
+                            input {
+                                class: "w-full bg-slate-700 border border-slate-600 text-white text-sm rounded-lg px-3 py-2 focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500 placeholder:text-slate-500",
+                                placeholder: "Collection name...",
+                                autofocus: true,
+                                value: "{new_collection_name}",
+                                oninput: move |evt| new_collection_name.set(evt.value()),
+                                onkeydown: move |evt| {
+                                    if evt.key() == Key::Enter {
+                                        let name = new_collection_name.read().trim().to_string();
+                                        if !name.is_empty() {
+                                            app_data.write().collections.push(CollectionItem::Folder(name.clone(), vec![]));
+                                            expanded_collections.write().insert(name);
+                                            new_collection_name.set(String::new());
+                                            is_creating_collection.set(false);
+                                        }
+                                    } else if evt.key() == Key::Escape {
+                                        new_collection_name.set(String::new());
+                                        is_creating_collection.set(false);
+                                    }
+                                }
+                            }
+                            div { class: "flex gap-2",
+                                button {
+                                    class: "flex-1 bg-blue-600 hover:bg-blue-500 text-white py-1.5 px-3 rounded-lg text-sm font-bold flex items-center justify-center gap-1.5 transition-all",
+                                    onclick: move |_| {
+                                        let name = new_collection_name.read().trim().to_string();
+                                        if !name.is_empty() {
+                                            app_data.write().collections.push(CollectionItem::Folder(name.clone(), vec![]));
+                                            expanded_collections.write().insert(name);
+                                            new_collection_name.set(String::new());
+                                            is_creating_collection.set(false);
+                                        }
+                                    },
+                                    Check { size: 14 }
+                                    "Create"
+                                }
+                                button {
+                                    class: "bg-slate-700 hover:bg-slate-600 text-slate-300 py-1.5 px-3 rounded-lg text-sm font-bold flex items-center justify-center transition-all",
+                                    onclick: move |_| {
+                                        new_collection_name.set(String::new());
+                                        is_creating_collection.set(false);
+                                    },
+                                    X { size: 14 }
+                                }
+                            }
+                        }
+                    } else {
+                        button {
+                            class: "w-full bg-blue-600 hover:bg-blue-500 text-white py-2 px-4 rounded-lg text-sm font-bold flex items-center justify-center gap-2 transition-all",
+                            onclick: move |_| is_creating_collection.set(true),
+                            Plus { size: 16 }
+                            "New Collection"
+                        }
+                    }
                 }
             }
             if active_view == AppView::Environments {
@@ -563,7 +653,7 @@ fn TabList(on_new_tab: EventHandler<()>) -> Element {
                         HttpMethod::DELETE => "text-red-400",
                         HttpMethod::PATCH => "text-purple-400",
                     };
-                    let label = tab.collection_name.clone().unwrap_or_else(|| {
+                    let label = tab.collection_ref.as_ref().map(|(_, n)| n.clone()).unwrap_or_else(|| {
                         if tab.request.url.is_empty() { "Untitled Request".to_string() } else { tab.request.url.clone() }
                     });
 
@@ -595,6 +685,7 @@ fn Workbench() -> Element {
     let mut workspace = use_context::<Signal<Workspace>>();
     let mut app_data = use_context::<Signal<AppData>>();
     let mut save_name = use_signal(|| String::new());
+    let mut save_collection = use_signal(|| String::new());
     let mut active_sub_tab = use_signal(|| "Params");
     let ws_read = workspace.read();
     let selected_tab = ws_read.tabs.iter().find(|t| t.id == ws_read.active_tab_id).cloned();
@@ -686,60 +777,95 @@ fn Workbench() -> Element {
                         },
                         if tab.request.is_loading { "Loading..." } else { "Send" }
                     }
-                    if tab.collection_name.is_some() {
-                        button {
-                            class: "bg-slate-700 hover:bg-slate-600 text-slate-200 px-4 py-2 rounded font-bold transition-colors border border-slate-600",
-                            onclick: move |_| {
-                                let ws_read = workspace.read();
-                                if let Some(t) = ws_read.tabs.iter().find(|t| t.id == ws_read.active_tab_id) {
-                                    if let Some(ref cname) = t.collection_name {
-                                        let req_clone = t.request.clone();
-                                        let cname_clone = cname.clone();
-                                        drop(ws_read);
+                    if let Some((ref save_folder, ref save_req_name)) = tab.collection_ref {
+                        {
+                            let folder = save_folder.clone();
+                            let req_name = save_req_name.clone();
+                            let req_snap = tab.request.clone();
+                            rsx! {
+                                button {
+                                    class: "bg-green-600 hover:bg-green-500 text-white px-4 py-2 rounded font-bold transition-colors",
+                                    onclick: move |_| {
+                                        let folder = folder.clone();
+                                        let req_name = req_name.clone();
+                                        let req_snap = req_snap.clone();
                                         let mut data = app_data.write();
-                                        fn update_in(items: &mut Vec<CollectionItem>, name: &str, req: &RequestState) -> bool {
-                                            for item in items.iter_mut() {
-                                                match item {
-                                                    CollectionItem::Request(n, r) if n == name => { *r = req.clone(); return true; }
-                                                    CollectionItem::Folder(_, children) => { if update_in(children, name, req) { return true; } }
-                                                    _ => {}
+                                        for item in data.collections.iter_mut() {
+                                            if let CollectionItem::Folder(fname, children) = item {
+                                                if *fname == folder {
+                                                    for child in children.iter_mut() {
+                                                        if let CollectionItem::Request(n, r) = child {
+                                                            if *n == req_name { *r = req_snap.clone(); }
+                                                        }
+                                                    }
                                                 }
                                             }
-                                            false
                                         }
-                                        update_in(&mut data.collections, &cname_clone, &req_clone);
-                                    }
+                                    },
+                                    "Save"
                                 }
-                            },
-                            "Save"
-                        }
-                    } else {
-                        input {
-                            class: "bg-slate-800 border border-slate-700 text-slate-200 px-3 py-2 rounded focus:outline-none focus:border-blue-500 w-32",
-                            placeholder: "Save as...",
-                            value: "{save_name}",
-                            oninput: move |evt| {
-                                save_name.set(evt.value());
                             }
                         }
-                        button {
-                            class: "bg-slate-700 hover:bg-slate-600 text-slate-200 px-4 py-2 rounded font-bold transition-colors border border-slate-600",
-                            onclick: move |_| {
-                                let name = save_name.read().clone();
-                                if !name.is_empty() {
-                                    let active_id = workspace.read().active_tab_id;
-                                    let req_clone = workspace.read().tabs.iter().find(|t| t.id == active_id).map(|t| t.request.clone());
-                                    if let Some(req) = req_clone {
-                                        app_data.write().collections.push(CollectionItem::Request(name.clone(), req));
-                                        let mut ws = workspace.write();
-                                        if let Some(t) = ws.tabs.iter_mut().find(|t| t.id == active_id) {
-                                            t.collection_name = Some(name.clone());
+                    } else {
+                        {
+                            let folder_names: Vec<String> = app_data.read().collections.iter()
+                                .filter_map(|item| if let CollectionItem::Folder(n, _) = item { Some(n.clone()) } else { None })
+                                .collect();
+                            rsx! {
+                                if folder_names.is_empty() {
+                                    span { class: "text-xs text-slate-500 self-center", "Create a collection first" }
+                                } else {
+                                    input {
+                                        class: "bg-slate-800 border border-slate-700 text-slate-200 px-3 py-2 rounded focus:outline-none focus:border-blue-500 w-32",
+                                        placeholder: "Request name...",
+                                        value: "{save_name}",
+                                        oninput: move |evt| save_name.set(evt.value()),
+                                    }
+                                    select {
+                                        class: "bg-slate-800 border border-slate-700 text-slate-200 px-2 py-2 rounded focus:outline-none focus:border-blue-500",
+                                        onchange: move |evt| save_collection.set(evt.value()),
+                                        for fname in folder_names.iter() {
+                                            option { value: "{fname}", "{fname}" }
                                         }
-                                        save_name.set(String::new());
+                                    }
+                                    button {
+                                        class: "bg-slate-700 hover:bg-slate-600 text-slate-200 px-4 py-2 rounded font-bold transition-colors border border-slate-600",
+                                        onclick: move |_| {
+                                            let name = save_name.read().trim().to_string();
+                                            if name.is_empty() { return; }
+                                            let sel = save_collection.read().clone();
+                                            let active_id = workspace.read().active_tab_id;
+                                            let req_clone = workspace.read().tabs.iter()
+                                                .find(|t| t.id == active_id)
+                                                .map(|t| t.request.clone());
+                                            if let Some(req) = req_clone {
+                                                let folder_names_now: Vec<String> = app_data.read().collections.iter()
+                                                    .filter_map(|i| if let CollectionItem::Folder(n, _) = i { Some(n.clone()) } else { None })
+                                                    .collect();
+                                                let target = if sel.is_empty() {
+                                                    folder_names_now.into_iter().next().unwrap_or_default()
+                                                } else { sel };
+                                                if target.is_empty() { return; }
+                                                let mut data = app_data.write();
+                                                for item in data.collections.iter_mut() {
+                                                    if let CollectionItem::Folder(fname, children) = item {
+                                                        if *fname == target {
+                                                            children.push(CollectionItem::Request(name.clone(), req.clone()));
+                                                        }
+                                                    }
+                                                }
+                                                drop(data);
+                                                let mut ws = workspace.write();
+                                                if let Some(t) = ws.tabs.iter_mut().find(|t| t.id == active_id) {
+                                                    t.collection_ref = Some((target.clone(), name.clone()));
+                                                }
+                                                save_name.set(String::new());
+                                            }
+                                        },
+                                        "Save"
                                     }
                                 }
-                            },
-                            "Save"
+                            }
                         }
                     }
                 }
