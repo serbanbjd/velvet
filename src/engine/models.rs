@@ -1,0 +1,107 @@
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum HttpMethod {
+    GET,
+    POST,
+    PUT,
+    DELETE,
+    PATCH,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ResponseData {
+    pub status: u16,
+    pub status_text: String,
+    pub body: String,
+    pub time_ms: u64,
+    pub size_bytes: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub enum AuthType {
+    #[default]
+    None,
+    Bearer,
+    Basic,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct AuthConfig {
+    pub auth_type: AuthType,
+    pub bearer_token: String,
+    pub basic_username: String,
+    pub basic_password: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Environment {
+    pub name: String,
+    pub variables: HashMap<String, String>,
+    pub is_active: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct AppData {
+    pub collections: Vec<CollectionItem>,
+    pub environments: Vec<Environment>,
+    pub history: Vec<RequestState>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RequestState {
+    pub method: HttpMethod,
+    pub url: String,
+    pub headers: Vec<(String, String)>,
+    pub body: Option<String>,
+    pub auth: AuthConfig,
+    pub response: Option<ResponseData>,
+    #[serde(skip)]
+    pub is_loading: bool,
+}
+
+impl RequestState {
+    pub fn new(method: HttpMethod) -> Self {
+        Self {
+            method,
+            url: String::new(),
+            headers: Vec::new(),
+            body: None,
+            auth: AuthConfig::default(),
+            response: None,
+            is_loading: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Tab {
+    pub id: usize,
+    pub request: RequestState,
+    /// (collection_folder_name, request_name)
+    pub collection_ref: Option<(String, String)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum CollectionItem {
+    Folder(String, Vec<CollectionItem>),
+    Request(String, RequestState),
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub enum AppView {
+    #[default]
+    Collections,
+    Environments,
+    History,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Workspace {
+    pub tabs: Vec<Tab>,
+    pub active_tab_id: usize,
+    pub next_tab_id: usize,
+    pub active_view: AppView,
+    pub selected_env_index: Option<usize>,
+}
