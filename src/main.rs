@@ -44,7 +44,6 @@ fn App() -> Element {
     rsx! {
         Stylesheet { href: asset!("/assets/tailwind.css") }
         div { class: "h-screen w-screen flex flex-col bg-slate-900 text-slate-100 font-sans",
-            Header {}
             div { class: "flex-1 flex overflow-hidden",
                 Sidebar {}
                 div { class: "flex-1 flex flex-col min-w-0 bg-slate-900",
