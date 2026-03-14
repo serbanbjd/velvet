@@ -125,7 +125,7 @@ pub fn ResponseViewer() -> Element {
                                     iframe {
                                         class: "w-full h-full bg-white rounded",
                                         srcdoc: "{res.body}",
-                                        "sandbox": "allow-scripts"
+                                        "sandbox": ""
                                     }
                                 }
                             },
