@@ -657,16 +657,37 @@ fn TabList(on_new_tab: EventHandler<()>) -> Element {
                         if tab.request.url.is_empty() { "Untitled Request".to_string() } else { tab.request.url.clone() }
                     });
 
+                    let tab_id = tab.id;
+                    let close_visibility = if is_selected { "opacity-100" } else { "opacity-0 group-hover:opacity-100" };
                     rsx! {
                         div {
-                            key: "{tab.id}",
-                            class: "px-4 py-2 border-r border-slate-700 cursor-pointer flex items-center space-x-2 {bg_class}",
+                            key: "{tab_id}",
+                            class: "group px-3 py-2 border-r border-slate-700 cursor-pointer flex items-center gap-2 {bg_class}",
                             onclick: move |_| {
-                                let mut ws = workspace.write();
-                                ws.active_tab_id = tab.id;
+                                workspace.write().active_tab_id = tab_id;
                             },
-                            span { class: "text-xs font-bold {method_class}", "{method_str}" }
-                            span { class: "truncate max-w-xs", "{label}" }
+                            span { class: "text-xs font-bold {method_class} shrink-0", "{method_str}" }
+                            span { class: "truncate max-w-[140px] text-sm", "{label}" }
+                            div {
+                                class: "shrink-0 rounded p-0.5 text-slate-500 hover:text-slate-100 hover:bg-slate-600 transition-colors {close_visibility}",
+                                onclick: move |evt| {
+                                    evt.stop_propagation();
+                                    let mut ws = workspace.write();
+                                    if let Some(idx) = ws.tabs.iter().position(|t| t.id == tab_id) {
+                                        ws.tabs.remove(idx);
+                                        if ws.tabs.is_empty() {
+                                            let next_id = ws.next_tab_id;
+                                            ws.tabs.push(Tab { id: next_id, request: RequestState::new(HttpMethod::GET), collection_ref: None });
+                                            ws.active_tab_id = next_id;
+                                            ws.next_tab_id += 1;
+                                        } else if ws.active_tab_id == tab_id {
+                                            let new_idx = idx.saturating_sub(1).min(ws.tabs.len() - 1);
+                                            ws.active_tab_id = ws.tabs[new_idx].id;
+                                        }
+                                    }
+                                },
+                                X { size: 12 }
+                            }
                         }
                     }
                 }
