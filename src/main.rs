@@ -293,6 +293,8 @@ fn Sidebar() -> Element {
     let collections = app_data.read().collections.clone();
     let history = app_data.read().history.clone();
     let mut workspace = use_context::<Signal<Workspace>>();
+    let mut is_creating_env = use_signal(|| false);
+    let mut new_env_name = use_signal(|| String::new());
     let active_view = workspace.read().active_view.clone();
 
     rsx! {
@@ -451,21 +453,81 @@ fn Sidebar() -> Element {
             }
             if active_view == AppView::Environments {
                 div { class: "p-4 border-t border-slate-700 mt-auto",
-                    button {
-                        class: "w-full bg-blue-600 hover:bg-blue-500 text-white py-2 px-4 rounded-lg text-sm font-bold flex items-center justify-center gap-2 transition-all",
-                        onclick: move |_| {
-                            let mut data = app_data.write();
-                            let new_env_name = format!("New Environment {}", data.environments.len() + 1);
-                            data.environments.push(Environment {
-                                name: new_env_name,
-                                variables: std::collections::HashMap::new(),
-                                is_active: false,
-                            });
-                            let new_index = data.environments.len() - 1;
-                            workspace.write().selected_env_index = Some(new_index);
-                        },
-                        Plus { size: 16 }
-                        "New Environment"
+                    if *is_creating_env.read() {
+                        div { class: "flex flex-col gap-2",
+                            input {
+                                class: "w-full bg-slate-700 border border-slate-600 text-white text-sm rounded-lg px-3 py-2 focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500 placeholder:text-slate-500",
+                                placeholder: "Environment name...",
+                                autofocus: true,
+                                value: "{new_env_name}",
+                                oninput: move |evt| new_env_name.set(evt.value()),
+                                onkeydown: move |evt| {
+                                    if evt.key() == Key::Enter {
+                                        let name = new_env_name.read().trim().to_string();
+                                        let name = if name.is_empty() {
+                                            format!("New Environment {}", app_data.read().environments.len() + 1)
+                                        } else {
+                                            name
+                                        };
+                                        let mut data = app_data.write();
+                                        data.environments.push(Environment {
+                                            name,
+                                            variables: std::collections::HashMap::new(),
+                                            is_active: false,
+                                        });
+                                        let new_index = data.environments.len() - 1;
+                                        drop(data);
+                                        workspace.write().selected_env_index = Some(new_index);
+                                        new_env_name.set(String::new());
+                                        is_creating_env.set(false);
+                                    } else if evt.key() == Key::Escape {
+                                        new_env_name.set(String::new());
+                                        is_creating_env.set(false);
+                                    }
+                                }
+                            }
+                            div { class: "flex gap-2",
+                                button {
+                                    class: "flex-1 bg-blue-600 hover:bg-blue-500 text-white py-1.5 px-3 rounded-lg text-sm font-bold flex items-center justify-center gap-1.5 transition-all",
+                                    onclick: move |_| {
+                                        let name = new_env_name.read().trim().to_string();
+                                        let name = if name.is_empty() {
+                                            format!("New Environment {}", app_data.read().environments.len() + 1)
+                                        } else {
+                                            name
+                                        };
+                                        let mut data = app_data.write();
+                                        data.environments.push(Environment {
+                                            name,
+                                            variables: std::collections::HashMap::new(),
+                                            is_active: false,
+                                        });
+                                        let new_index = data.environments.len() - 1;
+                                        drop(data);
+                                        workspace.write().selected_env_index = Some(new_index);
+                                        new_env_name.set(String::new());
+                                        is_creating_env.set(false);
+                                    },
+                                    Check { size: 14 }
+                                    "Create"
+                                }
+                                button {
+                                    class: "bg-slate-700 hover:bg-slate-600 text-slate-300 py-1.5 px-3 rounded-lg text-sm font-bold flex items-center justify-center transition-all",
+                                    onclick: move |_| {
+                                        new_env_name.set(String::new());
+                                        is_creating_env.set(false);
+                                    },
+                                    X { size: 14 }
+                                }
+                            }
+                        }
+                    } else {
+                        button {
+                            class: "w-full bg-blue-600 hover:bg-blue-500 text-white py-2 px-4 rounded-lg text-sm font-bold flex items-center justify-center gap-2 transition-all",
+                            onclick: move |_| is_creating_env.set(true),
+                            Plus { size: 16 }
+                            "New Environment"
+                        }
                     }
                 }
             }
@@ -1043,23 +1105,46 @@ fn EnvironmentManager() -> Element {
                         }
                         if is_active { "Active" } else { "Set Active" }
                     }
+                    button {
+                        class: "px-3 py-1.5 rounded-lg text-sm font-bold flex items-center gap-2 transition-all bg-slate-700 text-red-400 hover:bg-red-500/20",
+                        onclick: move |_| {
+                            if let Some(idx) = selected_index {
+                                let mut d = app_data.write();
+                                d.environments.remove(idx);
+                                let new_sel = if d.environments.is_empty() {
+                                    None
+                                } else {
+                                    Some(idx.saturating_sub(1))
+                                };
+                                drop(d);
+                                workspace.write().selected_env_index = new_sel;
+                            }
+                        },
+                        Trash2 { size: 16 }
+                        "Delete"
+                    }
                 }
             }
             if selected_index.is_some() {
                 div { class: "flex-1 flex flex-col overflow-hidden",
                     div { class: "flex-1 overflow-y-auto p-6",
                         div { class: "mb-6",
-                            input {
-                                class: "text-xl font-bold bg-transparent border-none text-white mb-1 focus:ring-0 p-0 focus:outline-none w-full",
-                                value: "{env_name}",
-                                oninput: move |evt| {
-                                    if let Some(idx) = selected_index {
-                                        let mut d = app_data.write();
-                                        if let Some(env) = d.environments.get_mut(idx) {
-                                            env.name = evt.value().clone();
+                            p { class: "text-xs font-semibold text-slate-500 uppercase tracking-wider mb-1", "Environment Name" }
+                            div { class: "group flex items-center gap-2 mb-3",
+                                input {
+                                    class: "text-xl font-bold bg-transparent text-white focus:outline-none border-b-2 border-transparent focus:border-blue-500 hover:border-slate-600 transition-colors w-full pb-0.5",
+                                    value: "{env_name}",
+                                    placeholder: "Enter environment name...",
+                                    oninput: move |evt| {
+                                        if let Some(idx) = selected_index {
+                                            let mut d = app_data.write();
+                                            if let Some(env) = d.environments.get_mut(idx) {
+                                                env.name = evt.value().clone();
+                                            }
                                         }
                                     }
                                 }
+                                Pencil { size: 14, class: "text-slate-600 group-hover:text-slate-400 shrink-0 transition-colors".to_owned() }
                             }
                             p { class: "text-sm text-slate-400", "Manage environment-specific variables and their values." }
                         }
