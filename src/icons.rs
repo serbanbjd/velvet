@@ -153,3 +153,12 @@ pub fn Link(props: IconProps) -> Element {
         path { d: "M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" }
     })
 }
+
+#[component]
+pub fn MoreVertical(props: IconProps) -> Element {
+    svg_wrap(props.size, props.class, rsx! {
+        circle { cx: "12", cy: "12", r: "1" }
+        circle { cx: "12", cy: "5", r: "1" }
+        circle { cx: "12", cy: "19", r: "1" }
+    })
+}

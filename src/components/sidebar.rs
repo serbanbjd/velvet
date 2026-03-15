@@ -17,7 +17,57 @@ pub fn Sidebar() -> Element {
     let mut new_collection_name = use_signal(|| String::new());
     let mut is_history_expanded = use_signal(|| false);
     let mut is_environments_expanded = use_signal(|| false);
+    let mut menu_open_collection = use_signal(|| Option::<usize>::None);
+    let mut collection_to_delete = use_signal(|| Option::<usize>::None);
     let active_view = workspace.read().active_view.clone();
+
+    let modal = if let Some(idx_to_del) = collection_to_delete.read().clone() {
+        let col_name = match collections.get(idx_to_del) {
+            Some(CollectionItem::Folder(n, _)) => n.clone(),
+            _ => "Unknown".to_string(),
+        };
+        rsx! {
+            div {
+                class: "fixed inset-0 bg-slate-900/80 backdrop-blur-sm z-[60] flex items-center justify-center p-4",
+                onclick: move |_| collection_to_delete.set(None),
+                div {
+                    class: "bg-slate-800 border border-slate-700 w-full max-w-sm rounded-xl shadow-2xl overflow-hidden flex flex-col",
+                    onclick: move |e| e.stop_propagation(),
+                    div { class: "p-6 flex flex-col gap-4",
+                        div { class: "flex items-center gap-3 text-red-500",
+                            Trash2 { size: 24 }
+                            h3 { class: "font-bold text-lg text-slate-100", "Delete Collection" }
+                        }
+                        p { class: "text-sm text-slate-400",
+                            "Are you sure you want to delete '"
+                            span { class: "text-slate-200 font-medium", "{col_name}" }
+                            "'? This action cannot be undone."
+                        }
+                    }
+                    div { class: "p-4 bg-slate-800/50 border-t border-slate-700 flex justify-end gap-3",
+                        button {
+                            class: "px-4 py-2 text-sm font-medium text-slate-400 hover:text-slate-200 transition-colors",
+                            onclick: move |_| collection_to_delete.set(None),
+                            "Cancel"
+                        }
+                        button {
+                            class: "px-4 py-2 bg-red-600 hover:bg-red-500 text-white rounded-lg text-sm font-bold transition-colors",
+                            onclick: move |_| {
+                                let mut data = app_data.write();
+                                if idx_to_del < data.collections.len() {
+                                    data.collections.remove(idx_to_del);
+                                }
+                                collection_to_delete.set(None);
+                            },
+                            "Delete"
+                        }
+                    }
+                }
+            }
+        }
+    } else {
+        rsx! {}
+    };
 
     rsx! {
         div { class: "w-64 flex flex-col border-r border-slate-700 bg-slate-800 shrink-0",
@@ -55,22 +105,54 @@ pub fn Sidebar() -> Element {
 
                 if active_view == AppView::Collections {
                     div { class: "mt-2 flex flex-col gap-0.5",
-                        for item in collections.iter().cloned() {
+                        for (idx, item) in collections.iter().cloned().enumerate() {
                             match item {
                                 CollectionItem::Folder(folder_name, folder_items) => {
                                     let is_exp = expanded_collections.read().contains(&folder_name);
                                     let fn_toggle = folder_name.clone();
+                                    let fn_req_folder = folder_name.clone();
                                     rsx! {
                                         div { class: "flex flex-col",
-                                            key: "{folder_name}",
+                                            key: "{idx}",
                                             div {
-                                                class: "flex items-center gap-1.5 px-2 py-1.5 cursor-pointer rounded text-sm text-slate-300 hover:bg-slate-700/50 select-none",
+                                                class: "flex items-center gap-1.5 px-2 py-1.5 cursor-pointer rounded text-sm text-slate-300 hover:bg-slate-700/50 select-none group",
                                                 onclick: move |_| {
                                                     let mut exp = expanded_collections.write();
                                                     if exp.contains(&fn_toggle) { exp.remove(&fn_toggle); } else { exp.insert(fn_toggle.clone()); }
                                                 },
                                                 if is_exp { ChevronDown { size: 14 } } else { ChevronRight { size: 14 } }
-                                                span { class: "font-medium truncate", "{folder_name}" }
+                                                span { class: "font-medium truncate flex-1", "{folder_name}" }
+                                                div { class: "relative",
+                                                    button {
+                                                        class: "opacity-0 group-hover:opacity-100 p-1 hover:bg-slate-600 rounded transition-all text-slate-400 hover:text-slate-100",
+                                                        onclick: move |e| {
+                                                            e.stop_propagation();
+                                                            let mut current = menu_open_collection.write();
+                                                            if current.as_ref() == Some(&idx) {
+                                                                *current = None;
+                                                            } else {
+                                                                *current = Some(idx);
+                                                            }
+                                                        },
+                                                        MoreVertical { size: 14 }
+                                                    }
+                                                    if menu_open_collection.read().as_ref() == Some(&idx) {
+                                                        div {
+                                                            class: "absolute right-0 top-full mt-1 w-32 bg-slate-800 border border-slate-700 rounded-md shadow-lg z-20 py-1",
+                                                            onmouseleave: move |_| menu_open_collection.set(None),
+                                                            button {
+                                                                class: "w-full text-left px-3 py-1.5 text-xs text-red-400 hover:bg-slate-700 flex items-center gap-2",
+                                                                onclick: move |e| {
+                                                                    e.stop_propagation();
+                                                                    collection_to_delete.set(Some(idx));
+                                                                    menu_open_collection.set(None);
+                                                                },
+                                                                Trash2 { size: 12 }
+                                                                "Delete"
+                                                            }
+                                                        }
+                                                    }
+                                                }
                                             }
                                             if is_exp {
                                                 div { class: "ml-5 border-l border-slate-700/50 pl-2 flex flex-col gap-0.5 mb-1",
@@ -91,7 +173,7 @@ pub fn Sidebar() -> Element {
                                                                     HttpMethod::DELETE => "text-red-400",
                                                                     HttpMethod::PATCH => "text-purple-400",
                                                                 };
-                                                                let cref = (folder_name.clone(), req_name.clone());
+                                                                let cref = (fn_req_folder.clone(), req_name.clone());
                                                                 rsx! {
                                                                     div {
                                                                         key: "{req_name}",
@@ -360,6 +442,7 @@ pub fn Sidebar() -> Element {
                     on_close: move |_| is_importing_collection.set(false)
                 }
             }
+            {modal}
         }
     }
 }
