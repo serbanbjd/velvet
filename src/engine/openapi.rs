@@ -36,10 +36,8 @@ pub fn parse_openapi(content: &str, source_url: Option<String>) -> Result<Collec
                 let mut request = RequestState::new(method);
                 
                 // Construct URL
-                let servers = v["servers"].as_array();
-                let base_url = servers.and_then(|s: &Vec<Value>| s.get(0))
-                    .and_then(|s| s["url"].as_str())
-                    .unwrap_or("http://localhost");
+                // Use {{baseUrl}} for the host as requested by the issue
+                let base_url = "{{baseUrl}}";
                 
                 request.url = format!("{}{}", base_url, path);
 
