@@ -110,4 +110,5 @@ pub struct Workspace {
     pub next_tab_id: usize,
     pub active_view: AppView,
     pub selected_env_index: Option<usize>,
+    pub sidebar_width: f64,
 }
