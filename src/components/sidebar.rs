@@ -4,6 +4,7 @@ use crate::engine::openapi::parse_openapi;
 use crate::icons::*;
 use crate::components::import_modal::ImportModal;
 use crate::components::collection_modal::CollectionModal;
+use crate::components::environment_modal::EnvironmentModal;
 
 #[component]
 pub fn Sidebar() -> Element {
@@ -12,10 +13,10 @@ pub fn Sidebar() -> Element {
     let history = app_data.read().history.clone();
     let mut workspace = use_context::<Signal<Workspace>>();
     let mut is_creating_env = use_signal(|| false);
-    let mut new_env_name = use_signal(|| String::new());
     let mut expanded_collections: Signal<std::collections::HashSet<String>> = use_signal(|| std::collections::HashSet::new());
     let mut is_creating_collection = use_signal(|| false);
     let mut is_collection_menu_open = use_signal(|| false);
+    let mut is_environment_menu_open = use_signal(|| false);
     let mut is_importing_collection = use_signal(|| false);
     let mut is_history_expanded = use_signal(|| false);
     let mut is_environments_expanded = use_signal(|| false);
@@ -115,11 +116,34 @@ pub fn Sidebar() -> Element {
         rsx! {}
     };
 
+    let environment_modal = if *is_creating_env.read() {
+        rsx! {
+            EnvironmentModal {
+                on_close: move |_| is_creating_env.set(false),
+                on_create: move |name: String| {
+                    let mut data = app_data.write();
+                    data.environments.push(Environment {
+                        name,
+                        variables: std::collections::HashMap::new(),
+                        is_active: false,
+                    });
+                    let new_index = data.environments.len() - 1;
+                    drop(data);
+                    workspace.write().selected_env_index = Some(new_index);
+                    is_creating_env.set(false);
+                }
+            }
+        }
+    } else {
+        rsx! {}
+    };
+
     rsx! {
         {modal}
         {error_toast}
         {import_modal}
         {collection_modal}
+        {environment_modal}
         div { class: "w-64 flex flex-col border-r border-slate-700 bg-slate-800 shrink-0",
             div { class: "p-4 flex items-center gap-3 border-b border-slate-700",
                 div { class: "bg-blue-600/20 p-2 rounded-lg text-blue-500",
@@ -342,8 +366,38 @@ pub fn Sidebar() -> Element {
                     onclick: move |_| {
                         is_environments_expanded.toggle();
                     },
-                    Layers { size: 18 }
-                    span { class: "text-sm font-medium", "Environments" }
+                    div { class: "flex-1 flex items-center gap-2",
+                        Layers { size: 18 }
+                        span { class: "text-sm font-medium", "Environments" }
+                    }
+                    div { class: "relative",
+                        button {
+                            class: "hover:bg-white/20 p-1 rounded transition-colors flex items-center justify-center",
+                            onclick: move |e| {
+                                e.stop_propagation();
+                                let current = *is_environment_menu_open.read();
+                                is_environment_menu_open.set(!current);
+                            },
+                            title: "Environment Options",
+                            Plus { size: 16 }
+                        }
+                        if *is_environment_menu_open.read() {
+                            div {
+                                class: "absolute right-0 top-full mt-1 w-40 bg-slate-800 border border-slate-700 rounded-md shadow-lg z-50 py-1",
+                                onmouseleave: move |_| is_environment_menu_open.set(false),
+                                button {
+                                    class: "w-full text-left px-3 py-2 text-xs text-slate-300 hover:bg-slate-700 flex items-center gap-2",
+                                    onclick: move |e| {
+                                        e.stop_propagation();
+                                        is_creating_env.set(true);
+                                        is_environment_menu_open.set(false);
+                                    },
+                                    Plus { size: 14 }
+                                    "Create Environment"
+                                }
+                            }
+                        }
+                    }
                 }
 
                 if *is_environments_expanded.read() {
@@ -426,86 +480,6 @@ pub fn Sidebar() -> Element {
                     }
                 }
                 }
-                }
-            }
-            if *is_environments_expanded.read() {
-                div { class: "p-4 border-t border-slate-700 mt-auto",
-                    if *is_creating_env.read() {
-                        div { class: "flex flex-col gap-2",
-                            input {
-                                class: "w-full bg-slate-700 border border-slate-600 text-white text-sm rounded-lg px-3 py-2 focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500 placeholder:text-slate-500",
-                                placeholder: "Environment name...",
-                                autofocus: true,
-                                value: "{new_env_name}",
-                                oninput: move |evt| new_env_name.set(evt.value()),
-                                onkeydown: move |evt| {
-                                    if evt.key() == Key::Enter {
-                                        let name = new_env_name.read().trim().to_string();
-                                        let name = if name.is_empty() {
-                                            format!("New Environment {}", app_data.read().environments.len() + 1)
-                                        } else {
-                                            name
-                                        };
-                                        let mut data = app_data.write();
-                                        data.environments.push(Environment {
-                                            name,
-                                            variables: std::collections::HashMap::new(),
-                                            is_active: false,
-                                        });
-                                        let new_index = data.environments.len() - 1;
-                                        drop(data);
-                                        workspace.write().selected_env_index = Some(new_index);
-                                        new_env_name.set(String::new());
-                                        is_creating_env.set(false);
-                                    } else if evt.key() == Key::Escape {
-                                        new_env_name.set(String::new());
-                                        is_creating_env.set(false);
-                                    }
-                                }
-                            }
-                            div { class: "flex gap-2",
-                                button {
-                                    class: "flex-1 bg-blue-600 hover:bg-blue-500 text-white py-1.5 px-3 rounded-lg text-sm font-bold flex items-center justify-center gap-1.5 transition-all",
-                                    onclick: move |_| {
-                                        let name = new_env_name.read().trim().to_string();
-                                        let name = if name.is_empty() {
-                                            format!("New Environment {}", app_data.read().environments.len() + 1)
-                                        } else {
-                                            name
-                                        };
-                                        let mut data = app_data.write();
-                                        data.environments.push(Environment {
-                                            name,
-                                            variables: std::collections::HashMap::new(),
-                                            is_active: false,
-                                        });
-                                        let new_index = data.environments.len() - 1;
-                                        drop(data);
-                                        workspace.write().selected_env_index = Some(new_index);
-                                        new_env_name.set(String::new());
-                                        is_creating_env.set(false);
-                                    },
-                                    Check { size: 14 }
-                                    "Create"
-                                }
-                                button {
-                                    class: "bg-slate-700 hover:bg-slate-600 text-slate-300 py-1.5 px-3 rounded-lg text-sm font-bold flex items-center justify-center transition-all",
-                                    onclick: move |_| {
-                                        new_env_name.set(String::new());
-                                        is_creating_env.set(false);
-                                    },
-                                    X { size: 14 }
-                                }
-                            }
-                        }
-                    } else {
-                        button {
-                            class: "w-full bg-blue-600 hover:bg-blue-500 text-white py-2 px-4 rounded-lg text-sm font-bold flex items-center justify-center gap-2 transition-all",
-                            onclick: move |_| is_creating_env.set(true),
-                            Plus { size: 16 }
-                            "New Environment"
-                        }
-                    }
                 }
             }
             if *is_importing_collection.read() {
