@@ -3,6 +3,7 @@ use crate::engine::models::{AppData, Workspace, AppView, HttpMethod, CollectionI
 use crate::engine::openapi::parse_openapi;
 use crate::icons::*;
 use crate::components::import_modal::ImportModal;
+use crate::components::collection_modal::CollectionModal;
 
 #[component]
 pub fn Sidebar() -> Element {
@@ -14,8 +15,8 @@ pub fn Sidebar() -> Element {
     let mut new_env_name = use_signal(|| String::new());
     let mut expanded_collections: Signal<std::collections::HashSet<String>> = use_signal(|| std::collections::HashSet::new());
     let mut is_creating_collection = use_signal(|| false);
+    let mut is_collection_menu_open = use_signal(|| false);
     let mut is_importing_collection = use_signal(|| false);
-    let mut new_collection_name = use_signal(|| String::new());
     let mut is_history_expanded = use_signal(|| false);
     let mut is_environments_expanded = use_signal(|| false);
     let mut menu_open_collection = use_signal(|| Option::<usize>::None);
@@ -89,9 +90,36 @@ pub fn Sidebar() -> Element {
         rsx! {}
     };
 
+    let import_modal = if *is_importing_collection.read() {
+        rsx! {
+            ImportModal {
+                on_close: move |_| is_importing_collection.set(false)
+            }
+        }
+    } else {
+        rsx! {}
+    };
+
+    let collection_modal = if *is_creating_collection.read() {
+        rsx! {
+            CollectionModal {
+                on_close: move |_| is_creating_collection.set(false),
+                on_create: move |name: String| {
+                    app_data.write().collections.push(CollectionItem::Folder { name: name.clone(), items: vec![], source_url: None });
+                    expanded_collections.write().insert(name);
+                    is_creating_collection.set(false);
+                }
+            }
+        }
+    } else {
+        rsx! {}
+    };
+
     rsx! {
         {modal}
         {error_toast}
+        {import_modal}
+        {collection_modal}
         div { class: "w-64 flex flex-col border-r border-slate-700 bg-slate-800 shrink-0",
             div { class: "p-4 flex items-center gap-3 border-b border-slate-700",
                 div { class: "bg-blue-600/20 p-2 rounded-lg text-blue-500",
@@ -113,14 +141,43 @@ pub fn Sidebar() -> Element {
                         span { class: "text-sm font-medium", "Collections" }
                     }
                     if active_view == AppView::Collections {
-                        button {
-                            class: "hover:bg-white/20 p-1 rounded transition-colors flex items-center justify-center",
-                            onclick: move |e| {
-                                e.stop_propagation();
-                                is_importing_collection.set(true);
-                            },
-                            title: "Import Collection",
-                            Upload { size: 16 }
+                        div { class: "relative",
+                            button {
+                                class: "hover:bg-white/20 p-1 rounded transition-colors flex items-center justify-center",
+                                onclick: move |e| {
+                                    e.stop_propagation();
+                                    let current = *is_collection_menu_open.read();
+                                    is_collection_menu_open.set(!current);
+                                },
+                                title: "Collection Options",
+                                Plus { size: 16 }
+                            }
+                            if *is_collection_menu_open.read() {
+                                div {
+                                    class: "absolute right-0 top-full mt-1 w-40 bg-slate-800 border border-slate-700 rounded-md shadow-lg z-50 py-1",
+                                    onmouseleave: move |_| is_collection_menu_open.set(false),
+                                    button {
+                                        class: "w-full text-left px-3 py-2 text-xs text-slate-300 hover:bg-slate-700 flex items-center gap-2",
+                                        onclick: move |e| {
+                                            e.stop_propagation();
+                                            is_creating_collection.set(true);
+                                            is_collection_menu_open.set(false);
+                                        },
+                                        FolderPlus { size: 14 }
+                                        "Create Collection"
+                                    }
+                                    button {
+                                        class: "w-full text-left px-3 py-2 text-xs text-slate-300 hover:bg-slate-700 flex items-center gap-2 border-t border-slate-700",
+                                        onclick: move |e| {
+                                            e.stop_propagation();
+                                            is_importing_collection.set(true);
+                                            is_collection_menu_open.set(false);
+                                        },
+                                        Upload { size: 14 }
+                                        "Import Collection"
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -369,66 +426,6 @@ pub fn Sidebar() -> Element {
                     }
                 }
                 }
-                }
-            }
-            if active_view == AppView::Collections {
-                div { class: "p-4 border-t border-slate-700 mt-auto",
-                    if *is_creating_collection.read() {
-                        div { class: "flex flex-col gap-2",
-                            input {
-                                class: "w-full bg-slate-700 border border-slate-600 text-white text-sm rounded-lg px-3 py-2 focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500 placeholder:text-slate-500",
-                                placeholder: "Collection name...",
-                                autofocus: true,
-                                value: "{new_collection_name}",
-                                oninput: move |evt| new_collection_name.set(evt.value()),
-                                onkeydown: move |evt| {
-                                    if evt.key() == Key::Enter {
-                                        let name = new_collection_name.read().trim().to_string();
-                                        if !name.is_empty() {
-                                            app_data.write().collections.push(CollectionItem::Folder { name: name.clone(), items: vec![], source_url: None });
-                                            expanded_collections.write().insert(name);
-                                            new_collection_name.set(String::new());
-                                            is_creating_collection.set(false);
-                                        }
-                                    } else if evt.key() == Key::Escape {
-                                        new_collection_name.set(String::new());
-                                        is_creating_collection.set(false);
-                                    }
-                                }
-                            }
-                            div { class: "flex gap-2",
-                                button {
-                                    class: "flex-1 bg-blue-600 hover:bg-blue-500 text-white py-1.5 px-3 rounded-lg text-sm font-bold flex items-center justify-center gap-1.5 transition-all",
-                                    onclick: move |_| {
-                                        let name = new_collection_name.read().trim().to_string();
-                                        if !name.is_empty() {
-                                            app_data.write().collections.push(CollectionItem::Folder { name: name.clone(), items: vec![], source_url: None });
-                                            expanded_collections.write().insert(name);
-                                            new_collection_name.set(String::new());
-                                            is_creating_collection.set(false);
-                                        }
-                                    },
-                                    Check { size: 14 }
-                                    "Create"
-                                }
-                                button {
-                                    class: "bg-slate-700 hover:bg-slate-600 text-slate-300 py-1.5 px-3 rounded-lg text-sm font-bold flex items-center justify-center transition-all",
-                                    onclick: move |_| {
-                                        new_collection_name.set(String::new());
-                                        is_creating_collection.set(false);
-                                    },
-                                    X { size: 14 }
-                                }
-                            }
-                        }
-                    } else {
-                        button {
-                            class: "w-full bg-blue-600 hover:bg-blue-500 text-white py-2 px-4 rounded-lg text-sm font-bold flex items-center justify-center gap-2 transition-all",
-                            onclick: move |_| is_creating_collection.set(true),
-                            Plus { size: 16 }
-                            "New Collection"
-                        }
-                    }
                 }
             }
             if *is_environments_expanded.read() {

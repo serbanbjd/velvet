@@ -172,6 +172,16 @@ pub fn RotateCw(props: IconProps) -> Element {
 }
 
 #[component]
+pub fn FolderPlus(props: IconProps) -> Element {
+    svg_wrap(props.size, props.class, rsx! {
+        path { d: "M12 10v6" }
+        path { d: "M9 13h6" }
+        path { d: "M20 20a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H20a2 2 0 0 1 2 2v2.5" }
+        path { d: "M20 10v10" }
+    })
+}
+
+#[component]
 pub fn AlertCircle(props: IconProps) -> Element {
     svg_wrap(props.size, props.class, rsx! {
         circle { cx: "12", cy: "12", r: "10" }
