@@ -13,6 +13,7 @@ pub fn Sidebar() -> Element {
     let mut expanded_collections: Signal<std::collections::HashSet<String>> = use_signal(|| std::collections::HashSet::new());
     let mut is_creating_collection = use_signal(|| false);
     let mut new_collection_name = use_signal(|| String::new());
+    let mut is_history_expanded = use_signal(|| false);
     let active_view = workspace.read().active_view.clone();
 
     rsx! {
@@ -146,15 +147,15 @@ pub fn Sidebar() -> Element {
                 }
 
                 div {
-                    class: format!("flex items-center gap-2 px-3 py-2 cursor-pointer rounded-lg mt-4 {}", if active_view == AppView::History { "bg-blue-600 text-white" } else { "text-slate-400 hover:text-slate-100" }),
+                    class: format!("flex items-center gap-2 px-3 py-2 cursor-pointer rounded-lg mt-4 {}", if *is_history_expanded.read() { "bg-blue-600/20 text-white" } else { "text-slate-400 hover:text-slate-100" }),
                     onclick: move |_| {
-                        workspace.write().active_view = AppView::History;
+                        is_history_expanded.toggle();
                     },
                     HistoryIcon { size: 18 }
                     span { class: "text-sm font-medium", "History" }
                 }
 
-                if active_view == AppView::History {
+                if *is_history_expanded.read() {
                 div { class: "mt-2 flex flex-col gap-1 ml-4 border-l border-slate-700/50 pl-2",
                 for (i, req) in history.iter().enumerate() {
                     {
@@ -181,10 +182,11 @@ pub fn Sidebar() -> Element {
                                 class: "pl-2 text-sm text-slate-400 py-1 hover:bg-slate-700 rounded cursor-pointer flex items-center space-x-2 truncate",
                                 onclick: move |_| {
                                     let mut ws = workspace.write();
-                                    let active_id = ws.active_tab_id;
-                                    if let Some(t) = ws.tabs.iter_mut().find(|t| t.id == active_id) {
-                                        t.request = req_clone.clone();
-                                    }
+                                    let next_id = ws.next_tab_id;
+                                    ws.tabs.push(Tab { id: next_id, request: req_clone.clone(), collection_ref: None });
+                                    ws.active_tab_id = next_id;
+                                    ws.next_tab_id += 1;
+                                    ws.active_view = AppView::Collections;
                                 },
                                 span { class: "font-bold text-xs {method_class} shrink-0", "{method_str}" }
                                 span { class: "truncate text-xs", "{url_str}" }
