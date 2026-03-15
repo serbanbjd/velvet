@@ -17,7 +17,7 @@ pub fn Workbench() -> Element {
             div { class: "flex-1 flex flex-col p-4",
                 div { class: "flex space-x-2 mb-4",
                     select {
-                        class: "bg-slate-800 border border-slate-700 text-slate-200 px-3 py-2 rounded focus:outline-none focus:border-blue-500",
+                        class: "bg-slate-800 border border-slate-700 text-slate-200 px-2 py-1.5 text-[0.7rem] rounded focus:outline-none focus:border-blue-500",
                         value: match tab.request.method {
                             HttpMethod::GET => "GET",
                             HttpMethod::POST => "POST",
@@ -46,7 +46,7 @@ pub fn Workbench() -> Element {
                         option { value: "PATCH", "PATCH" }
                     }
                     input {
-                        class: "flex-1 bg-slate-800 border border-slate-700 text-slate-200 px-3 py-2 rounded focus:outline-none focus:border-blue-500 font-mono",
+                        class: "flex-1 bg-slate-800 border border-slate-700 text-slate-200 px-2 py-1.5 text-[0.7rem] rounded focus:outline-none focus:border-blue-500 font-mono",
                         placeholder: "Enter URL or paste text",
                         value: "{tab.request.url}",
                         oninput: move |evt| {
@@ -59,7 +59,7 @@ pub fn Workbench() -> Element {
                     }
 
                     button {
-                        class: "bg-blue-600 hover:bg-blue-500 text-white px-6 py-2 rounded font-bold transition-colors",
+                        class: "bg-blue-600 hover:bg-blue-500 text-white px-4 py-1.5 text-[0.7rem] rounded font-bold transition-colors",
                         onclick: move |_| {
                             let req = {
                                 let mut ws = workspace.write();
@@ -106,7 +106,7 @@ pub fn Workbench() -> Element {
                             let req_snap = tab.request.clone();
                             rsx! {
                                 button {
-                                    class: "bg-green-600 hover:bg-green-500 text-white px-4 py-2 rounded font-bold transition-colors",
+                                    class: "bg-green-600 hover:bg-green-500 text-white px-3 py-1.5 text-[0.7rem] rounded font-bold transition-colors",
                                     onclick: move |_| {
                                         let folder = folder.clone();
                                         let req_name = req_name.clone();
@@ -138,20 +138,20 @@ pub fn Workbench() -> Element {
                                     span { class: "text-xs text-slate-500 self-center", "Create a collection first" }
                                 } else {
                                     input {
-                                        class: "bg-slate-800 border border-slate-700 text-slate-200 px-3 py-2 rounded focus:outline-none focus:border-blue-500 w-32",
+                                        class: "bg-slate-800 border border-slate-700 text-slate-200 px-2 py-1.5 text-[0.7rem] rounded focus:outline-none focus:border-blue-500 w-32",
                                         placeholder: "Request name...",
                                         value: "{save_name}",
                                         oninput: move |evt| save_name.set(evt.value()),
                                     }
                                     select {
-                                        class: "bg-slate-800 border border-slate-700 text-slate-200 px-2 py-2 rounded focus:outline-none focus:border-blue-500",
+                                        class: "bg-slate-800 border border-slate-700 text-slate-200 px-2 py-1.5 text-[0.7rem] rounded focus:outline-none focus:border-blue-500",
                                         onchange: move |evt| save_collection.set(evt.value()),
                                         for fname in folder_names.iter() {
                                             option { value: "{fname}", "{fname}" }
                                         }
                                     }
                                     button {
-                                        class: "bg-slate-700 hover:bg-slate-600 text-slate-200 px-4 py-2 rounded font-bold transition-colors border border-slate-600",
+                                        class: "bg-slate-700 hover:bg-slate-600 text-slate-200 px-3 py-1.5 text-[0.7rem] rounded font-bold transition-colors border border-slate-600",
                                         onclick: move |_| {
                                             let name = save_name.read().trim().to_string();
                                             if name.is_empty() { return; }
