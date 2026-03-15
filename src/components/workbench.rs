@@ -9,12 +9,63 @@ pub fn Workbench() -> Element {
     let mut save_name = use_signal(|| String::new());
     let mut save_collection = use_signal(|| String::new());
     let mut active_sub_tab = use_signal(|| "Params");
+    let mut is_editing_name = use_signal(|| false);
     let ws_read = workspace.read();
     let selected_tab = ws_read.tabs.iter().find(|t| t.id == ws_read.active_tab_id).cloned();
 
     if let Some(tab) = selected_tab {
         rsx! {
             div { class: "flex-1 flex flex-col p-4",
+                // Request Name Header
+                div { class: "mb-2 flex items-center group",
+                    if *is_editing_name.read() {
+                        input {
+                            class: "bg-transparent text-slate-100 font-semibold text-lg border-b border-blue-500 focus:outline-none w-full",
+                            value: "{tab.request.name}",
+                            autofocus: true,
+                            oninput: move |evt| {
+                                let new_name = evt.value();
+                                let mut ws = workspace.write();
+                                let active_id = ws.active_tab_id;
+                                if let Some(t) = ws.tabs.iter_mut().find(|t| t.id == active_id) {
+                                    t.request.name = new_name.clone();
+                                    
+                                    // Update in AppData if it's a collection request
+                                    if let Some((folder_name, old_req_name)) = t.collection_ref.clone() {
+                                        let mut data = app_data.write();
+                                        for item in data.collections.iter_mut() {
+                                            if let CollectionItem::Folder { name: fname, items: children, .. } = item {
+                                                if *fname == folder_name {
+                                                    for child in children.iter_mut() {
+                                                        if let CollectionItem::Request(n, r) = child {
+                                                            if *n == old_req_name {
+                                                                *n = new_name.clone();
+                                                                r.name = new_name.clone();
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        t.collection_ref = Some((folder_name, new_name.clone()));
+                                    }
+                                }
+                            },
+                            onkeydown: move |evt| {
+                                if evt.key() == Key::Enter {
+                                    is_editing_name.set(false);
+                                }
+                            },
+                            onblur: move |_| is_editing_name.set(false),
+                        }
+                    } else {
+                        h2 {
+                            class: "text-slate-100 font-semibold text-lg cursor-pointer hover:text-blue-400 transition-colors flex items-center gap-2",
+                            onclick: move |_| is_editing_name.set(true),
+                            "{tab.request.name}"
+                        }
+                    }
+                }
                 div { class: "flex space-x-2 mb-4",
                     select {
                         class: "bg-slate-800 border border-slate-700 text-slate-200 px-2 py-1.5 text-[0.7rem] rounded focus:outline-none focus:border-blue-500",

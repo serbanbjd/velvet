@@ -32,9 +32,13 @@ pub fn TabList(on_new_tab: EventHandler<()>) -> Element {
                             HttpMethod::DELETE => "text-red-400",
                             HttpMethod::PATCH => "text-purple-400",
                         };
-                        let label = tab.collection_ref.as_ref().map(|(_, n)| n.clone()).unwrap_or_else(|| {
-                            if tab.request.url.is_empty() { "Untitled Request".to_string() } else { tab.request.url.clone() }
-                        });
+                        let label = if !tab.request.name.is_empty() && tab.request.name != "Untitled Request" {
+                            tab.request.name.clone()
+                        } else {
+                            tab.collection_ref.as_ref().map(|(_, n)| n.clone()).unwrap_or_else(|| {
+                                if tab.request.url.is_empty() { "Untitled Request".to_string() } else { tab.request.url.clone() }
+                            })
+                        };
 
                         let tab_id = tab.id;
                         let close_visibility = if is_selected { "opacity-100" } else { "opacity-0 group-hover:opacity-100" };

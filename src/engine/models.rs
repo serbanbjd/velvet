@@ -51,6 +51,7 @@ pub struct AppData {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RequestState {
+    pub name: String,
     pub method: HttpMethod,
     pub url: String,
     #[serde(default)]
@@ -66,6 +67,7 @@ pub struct RequestState {
 impl RequestState {
     pub fn new(method: HttpMethod) -> Self {
         Self {
+            name: "Untitled Request".to_string(),
             method,
             url: String::new(),
             params: Vec::new(),

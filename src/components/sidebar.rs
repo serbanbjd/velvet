@@ -461,7 +461,13 @@ pub fn Sidebar(on_resize: EventHandler<MouseEvent>) -> Element {
                                                 HttpMethod::DELETE => "text-red-400",
                                                 HttpMethod::PATCH => "text-purple-400",
                                             };
-                                            let url_str = if req.url.is_empty() { "Untitled Request" } else { req.url.as_str() };
+                                            let label = if !req.name.is_empty() && req.name != "Untitled Request" {
+                                                req.name.as_str()
+                                            } else if req.url.is_empty() {
+                                                "Untitled Request"
+                                            } else {
+                                                req.url.as_str()
+                                            };
                                             let req_clone = req.clone();
         
                                             rsx! {
@@ -477,7 +483,7 @@ pub fn Sidebar(on_resize: EventHandler<MouseEvent>) -> Element {
                                                         ws.active_view = AppView::Collections;
                                                     },
                                                     span { class: "font-bold text-[0.6rem] {method_class} shrink-0", "{method_str}" }
-                                                    span { class: "truncate text-[0.6rem]", "{url_str}" }
+                                                    span { class: "truncate text-[0.6rem]", "{label}" }
                                                 }
                                             }
                                         }

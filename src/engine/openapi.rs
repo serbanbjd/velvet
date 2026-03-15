@@ -34,6 +34,7 @@ pub fn parse_openapi(content: &str, source_url: Option<String>) -> Result<Collec
                     .unwrap_or(path);
 
                 let mut request = RequestState::new(method);
+                request.name = summary.to_string();
                 
                 // Construct URL
                 // Use {{baseUrl}} for the host as requested by the issue
