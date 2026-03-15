@@ -6,7 +6,6 @@ mod components;
 
 use crate::engine::models::*;
 use crate::engine::persistence::*;
-use crate::components::header::Header;
 use crate::components::sidebar::Sidebar;
 use crate::components::tab_list::TabList;
 use crate::components::workbench::Workbench;
@@ -17,9 +16,16 @@ fn main() {
     dioxus::launch(App);
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum ResizingState {
+    None,
+    Sidebar,
+    Response { initial_y: f64, initial_height: f64 },
+}
+
 #[component]
 fn App() -> Element {
-    let mut is_resizing = use_signal(|| false);
+    let mut resizing_state = use_signal(|| ResizingState::None);
     let mut workspace = use_signal(|| Workspace {
         tabs: vec![Tab { id: 1, request: RequestState::new(HttpMethod::GET), collection_ref: None }],
         active_tab_id: 1,
@@ -27,6 +33,7 @@ fn App() -> Element {
         active_view: AppView::Collections,
         selected_env_index: None,
         sidebar_width: 256.0,
+        response_height: 300.0,
     });
     use_context_provider(|| workspace);
 
@@ -49,14 +56,23 @@ fn App() -> Element {
             div { 
                 class: "flex-1 flex overflow-hidden",
                 onmousemove: move |e| {
-                    if *is_resizing.read() {
-                        workspace.write().sidebar_width = (e.client_coordinates().x as f64).clamp(150.0, 600.0);
+                    match *resizing_state.read() {
+                        ResizingState::Sidebar => {
+                            workspace.write().sidebar_width = (e.client_coordinates().x as f64).clamp(150.0, 600.0);
+                        },
+                        ResizingState::Response { initial_y, initial_height } => {
+                            let delta_y = e.client_coordinates().y as f64 - initial_y;
+                            workspace.write().response_height = (initial_height - delta_y).clamp(100.0, 600.0);
+                        },
+                        ResizingState::None => {}
                     }
                 },
                 onmouseup: move |_| {
-                    is_resizing.set(false);
+                    resizing_state.set(ResizingState::None);
                 },
-                Sidebar { is_resizing },
+                Sidebar { 
+                    on_resize: move |_| resizing_state.set(ResizingState::Sidebar)
+                },
                 div { class: "flex-1 flex flex-col min-w-0 bg-slate-900",
                     if active_view == AppView::Collections {
                         TabList {
@@ -69,7 +85,15 @@ fn App() -> Element {
                             }
                         }
                         Workbench {}
-                        ResponseViewer {}
+                        ResponseViewer {
+                            on_resize: move |e: MouseEvent| {
+                                let h = workspace.read().response_height;
+                                resizing_state.set(ResizingState::Response { 
+                                    initial_y: e.client_coordinates().y as f64,
+                                    initial_height: h 
+                                });
+                            }
+                        }
                     } else if active_view == AppView::Environments {
                         EnvironmentManager {}
                     }

@@ -111,4 +111,5 @@ pub struct Workspace {
     pub active_view: AppView,
     pub selected_env_index: Option<usize>,
     pub sidebar_width: f64,
+    pub response_height: f64,
 }

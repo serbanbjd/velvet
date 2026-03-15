@@ -7,7 +7,7 @@ use crate::components::collection_modal::CollectionModal;
 use crate::components::environment_modal::EnvironmentModal;
 
 #[component]
-pub fn Sidebar(mut is_resizing: Signal<bool>) -> Element {
+pub fn Sidebar(on_resize: EventHandler<MouseEvent>) -> Element {
     let mut app_data = use_context::<Signal<AppData>>();
     let collections = app_data.read().collections.clone();
     let history = app_data.read().history.clone();
@@ -488,8 +488,8 @@ pub fn Sidebar(mut is_resizing: Signal<bool>) -> Element {
             }
             div { 
                 class: "absolute top-0 -right-1 w-2 h-full cursor-col-resize hover:bg-blue-500/50 transition-colors z-[100]",
-                onmousedown: move |_| {
-                    is_resizing.set(true);
+                onmousedown: move |e| {
+                    on_resize.call(e);
                 },
             }
         }

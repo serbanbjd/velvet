@@ -17,9 +17,10 @@ pub fn highlight_json(json: &str) -> String {
 }
 
 #[component]
-pub fn ResponseViewer() -> Element {
+pub fn ResponseViewer(on_resize: EventHandler<MouseEvent>) -> Element {
     let workspace = use_context::<Signal<Workspace>>();
     let ws_read = workspace.read();
+    let response_height = ws_read.response_height;
     let selected_tab = ws_read.tabs.iter().find(|t| t.id == ws_read.active_tab_id);
     let mut active_mode = use_signal(|| "Pretty");
     let mut search_query = use_signal(|| String::new());
@@ -30,7 +31,15 @@ pub fn ResponseViewer() -> Element {
     let response = selected_tab.and_then(|t| t.request.response.clone());
 
     rsx! {
-        div { class: "h-1/3 border-t border-slate-700 bg-slate-800 flex flex-col",
+        div { 
+            class: "border-t border-slate-700 bg-slate-800 flex flex-col relative",
+            style: "height: {response_height}px",
+            div { 
+                class: "absolute -top-1 left-0 w-full h-2 cursor-row-resize hover:bg-blue-500/50 transition-colors z-[100]",
+                onmousedown: move |e| {
+                    on_resize.call(e);
+                },
+            }
             div { class: "flex justify-between items-center p-2 border-b border-slate-700 bg-slate-900/50 text-sm",
                 div { class: "flex items-center space-x-4",
                     div { class: "font-bold text-slate-300", "Response" }
