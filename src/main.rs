@@ -29,6 +29,9 @@ enum ResizingState {
 
 #[component]
 fn App() -> Element {
+    let client = use_hook(|| reqwest::Client::new());
+    use_context_provider(|| client.clone());
+
     let mut app_data = use_signal(|| load_app_data());
     use_context_provider(|| app_data);
 

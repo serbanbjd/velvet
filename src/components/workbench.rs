@@ -6,6 +6,7 @@ use crate::engine::networking::send_request;
 pub fn Workbench() -> Element {
     let mut workspace = use_context::<Signal<Workspace>>();
     let mut app_data = use_context::<Signal<AppData>>();
+    let client = use_context::<reqwest::Client>();
     let mut save_name = use_signal(|| String::new());
     let mut save_collection = use_signal(|| String::new());
     let mut active_sub_tab = use_signal(|| "Params");
@@ -125,10 +126,11 @@ pub fn Workbench() -> Element {
                             if let Some(req) = req {
                                 let mut ws_clone = workspace.clone();
                                 let tab_id = workspace.read().active_tab_id;
+                                let client = client.clone();
                                 spawn(async move {
                                     let active_env = app_data.read().environments.iter().find(|e| e.is_active).cloned();
                                     let req_clone = req.clone();
-                                    let response = send_request(req, active_env).await;
+                                    let response = send_request(client, req, active_env).await;
 
                                     if response.status >= 200 && response.status < 300 {
                                         let mut history_req = req_clone.clone();

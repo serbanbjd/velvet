@@ -1,7 +1,7 @@
 use crate::engine::models::{RequestState, ResponseData, Environment, HttpMethod, AuthType};
 use crate::engine::resolver::resolve_variables;
 
-pub async fn send_request(req: RequestState, active_env: Option<Environment>) -> ResponseData {
+pub async fn send_request(client: reqwest::Client, req: RequestState, active_env: Option<Environment>) -> ResponseData {
     let resolved_url = resolve_variables(&req.url, active_env.as_ref());
 
     let method = match req.method {
@@ -12,7 +12,6 @@ pub async fn send_request(req: RequestState, active_env: Option<Environment>) ->
         HttpMethod::PATCH => reqwest::Method::PATCH,
     };
 
-    let client = reqwest::Client::new();
     let mut request_builder = client.request(method, &resolved_url);
 
     let mut query_params = Vec::new();
