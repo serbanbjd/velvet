@@ -47,7 +47,7 @@ fn App() -> Element {
             div { class: "flex-1 flex overflow-hidden",
                 Sidebar {}
                 div { class: "flex-1 flex flex-col min-w-0 bg-slate-900",
-                    if active_view == AppView::Collections {
+                    if active_view == AppView::Collections || active_view == AppView::History {
                         TabList {
                             on_new_tab: move |_| {
                                 let mut ws = workspace.write();
