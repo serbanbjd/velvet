@@ -15,6 +15,16 @@ pub async fn send_request(req: RequestState, active_env: Option<Environment>) ->
     let client = reqwest::Client::new();
     let mut request_builder = client.request(method, &resolved_url);
 
+    let mut query_params = Vec::new();
+    for (k, v) in &req.params {
+        let resolved_k = resolve_variables(k, active_env.as_ref());
+        let resolved_v = resolve_variables(v, active_env.as_ref());
+        query_params.push((resolved_k, resolved_v));
+    }
+    if !query_params.is_empty() {
+        request_builder = request_builder.query(&query_params);
+    }
+
     for (k, v) in &req.headers {
         let resolved_k = resolve_variables(k, active_env.as_ref());
         let resolved_v = resolve_variables(v, active_env.as_ref());
