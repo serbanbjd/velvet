@@ -1,6 +1,7 @@
 use dioxus::prelude::*;
 use crate::engine::models::{AppData, Workspace, AppView, HttpMethod, CollectionItem, Tab, Environment};
 use crate::icons::*;
+use crate::components::import_modal::ImportModal;
 
 #[component]
 pub fn Sidebar() -> Element {
@@ -12,6 +13,7 @@ pub fn Sidebar() -> Element {
     let mut new_env_name = use_signal(|| String::new());
     let mut expanded_collections: Signal<std::collections::HashSet<String>> = use_signal(|| std::collections::HashSet::new());
     let mut is_creating_collection = use_signal(|| false);
+    let mut is_importing_collection = use_signal(|| false);
     let mut new_collection_name = use_signal(|| String::new());
     let mut is_history_expanded = use_signal(|| false);
     let mut is_environments_expanded = use_signal(|| false);
@@ -34,8 +36,21 @@ pub fn Sidebar() -> Element {
                     onclick: move |_| {
                         workspace.write().active_view = AppView::Collections;
                     },
-                    FolderOpen { size: 18 }
-                    span { class: "text-sm font-medium", "Collections" }
+                    div { class: "flex-1 flex items-center gap-2",
+                        FolderOpen { size: 18 }
+                        span { class: "text-sm font-medium", "Collections" }
+                    }
+                    if active_view == AppView::Collections {
+                        button {
+                            class: "hover:bg-white/20 p-1 rounded transition-colors flex items-center justify-center",
+                            onclick: move |e| {
+                                e.stop_propagation();
+                                is_importing_collection.set(true);
+                            },
+                            title: "Import Collection",
+                            Upload { size: 16 }
+                        }
+                    }
                 }
 
                 if active_view == AppView::Collections {
@@ -338,6 +353,11 @@ pub fn Sidebar() -> Element {
                             "New Environment"
                         }
                     }
+                }
+            }
+            if *is_importing_collection.read() {
+                ImportModal {
+                    on_close: move |_| is_importing_collection.set(false)
                 }
             }
         }
