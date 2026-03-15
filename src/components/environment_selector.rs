@@ -21,16 +21,16 @@ pub fn EnvironmentSelector() -> Element {
         div { class: "relative z-20",
             div { class: "relative",
                 div {
-                    class: "flex items-center gap-2 bg-slate-900 px-3 py-1.5 rounded-lg border border-blue-600 ring-2 ring-blue-600/20 cursor-pointer",
+                    class: "flex items-center gap-1.5 bg-slate-900 px-2 py-1 rounded-md border border-blue-600 ring-2 ring-blue-600/20 cursor-pointer",
                     onclick: move |_| {
                         let current = is_dropdown_open.read().clone();
                         is_dropdown_open.set(!current);
                     },
-                    div { class: "w-2 h-2 rounded-full {active_dot_color}" }
-                    span { class: "text-xs font-medium text-slate-200", "{env_name}" }
+                    div { class: "w-1.5 h-1.5 rounded-full {active_dot_color}" }
+                    span { class: "text-[0.65rem] font-medium text-slate-200", "{env_name}" }
                     div {
-                        class: "text-slate-400 w-4 h-4 ml-1 flex items-center justify-center",
-                        dangerous_inner_html: r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>"#
+                        class: "text-slate-400 w-3 h-3 ml-0.5 flex items-center justify-center",
+                        dangerous_inner_html: r#"<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>"#
                     }
                 }
                 if *is_dropdown_open.read() {

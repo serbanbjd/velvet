@@ -41,12 +41,12 @@ pub fn TabList(on_new_tab: EventHandler<()>) -> Element {
                         rsx! {
                             div {
                                 key: "{tab_id}",
-                                class: "group px-3 py-2 border-r border-slate-700 cursor-pointer flex items-center gap-2 {bg_class}",
+                                class: "group px-3 py-1.5 border-r border-slate-700 cursor-pointer flex items-center gap-2 {bg_class}",
                                 onclick: move |_| {
                                     workspace.write().active_tab_id = tab_id;
                                 },
-                                span { class: "text-xs font-bold {method_class} shrink-0", "{method_str}" }
-                                span { class: "truncate max-w-[140px] text-sm", "{label}" }
+                                span { class: "text-[0.6rem] font-bold {method_class} shrink-0", "{method_str}" }
+                                span { class: "truncate max-w-[140px] text-[0.7rem]", "{label}" }
                                 div {
                                     class: "shrink-0 rounded p-0.5 text-slate-500 hover:text-slate-100 hover:bg-slate-600 transition-colors {close_visibility}",
                                     onclick: move |evt| {
@@ -65,14 +65,14 @@ pub fn TabList(on_new_tab: EventHandler<()>) -> Element {
                                             }
                                         }
                                     },
-                                    X { size: 12 }
+                                    X { size: 10 }
                                 }
                             }
                         }
                     }
                 }
                 div {
-                    class: "px-3 py-2 cursor-pointer text-slate-400 hover:text-slate-100 hover:bg-slate-700 flex items-center",
+                    class: "px-3 py-1.5 cursor-pointer text-slate-400 hover:text-slate-100 hover:bg-slate-700 flex items-center text-[0.7rem]",
                     onclick: move |_| on_new_tab.call(()),
                     "+"
                 }
