@@ -97,7 +97,6 @@ pub enum AppView {
     #[default]
     Collections,
     Environments,
-    History,
 }
 
 #[derive(Debug, Clone, PartialEq)]
