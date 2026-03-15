@@ -1,4 +1,5 @@
 use dioxus::prelude::*;
+use dioxus::html::HasFileData;
 use crate::icons::*;
 use crate::engine::openapi::parse_openapi;
 use crate::engine::models::AppData;
@@ -10,6 +11,7 @@ pub fn ImportModal(on_close: EventHandler<()>) -> Element {
     let mut import_content = use_signal(|| String::new());
     let mut error_message = use_signal(|| Option::<String>::None);
     let mut is_loading = use_signal(|| false);
+    let mut hovered = use_signal(|| false);
 
     let mut handle_import = move |content: String| {
         match parse_openapi(&content) {
@@ -76,20 +78,60 @@ pub fn ImportModal(on_close: EventHandler<()>) -> Element {
 
                 // Body
                 div { class: "p-6 flex flex-col gap-6",
-                    // File Upload (Simulated with button for now as browser file picker needs more setup in Dioxus)
+                    // File Upload
                     div {
-                        class: "border-2 border-dashed border-slate-700 rounded-lg p-8 flex flex-col items-center justify-center gap-3 hover:border-blue-500/50 cursor-pointer transition-colors group",
-                        onclick: move |_| {
-                            // In a real app we'd trigger a file picker
-                            error_message.set(Some("File upload is not yet implemented. Please use URL or Paste.".to_string()));
+                        class: format!(
+                            "border-2 border-dashed rounded-lg p-8 flex flex-col items-center justify-center gap-3 transition-colors group cursor-pointer {}",
+                            if *hovered.read() { "border-blue-500 bg-blue-500/10" } else { "border-slate-700 hover:border-blue-500/50" }
+                        ),
+                        ondragover: move |e| {
+                            e.prevent_default();
+                            hovered.set(true);
                         },
-                        Upload { size: 32, class: "text-slate-500 group-hover:text-blue-500 transition-colors" }
-                        p { class: "text-xs text-slate-400 text-center",
-                            "Click to browse OpenAPI "
-                            span { class: "text-slate-200", "JSON" }
-                            " or "
-                            span { class: "text-slate-200", "YAML" }
-                            " files"
+                        ondragleave: move |_| hovered.set(false),
+                        ondrop: move |e| async move {
+                            e.prevent_default();
+                            hovered.set(false);
+                            for file in e.files() {
+                                if let Ok(contents) = file.read_string().await {
+                                    handle_import(contents);
+                                }
+                            }
+                        },
+                        onclick: move |_| {
+                            // Trigger the hidden file input
+                        },
+
+                        // Hidden file input
+                        input {
+                            r#type: "file",
+                            accept: ".json,.yaml,.yml",
+                            multiple: false,
+                            class: "hidden",
+                            id: "file-upload",
+                            onchange: move |e| async move {
+                                for file in e.files() {
+                                    if let Ok(contents) = file.read_string().await {
+                                        handle_import(contents);
+                                    }
+                                }
+                            }
+                        }
+
+                        label {
+                            r#for: "file-upload",
+                            class: "flex flex-col items-center justify-center gap-3 cursor-pointer",
+                            Upload { size: 32, class: if *hovered.read() { "text-blue-500" } else { "text-slate-500 group-hover:text-blue-500" } }
+                            p { class: "text-xs text-slate-400 text-center",
+                                "Drag and drop or "
+                                span { class: "text-blue-500 hover:underline", "click to browse" }
+                                br {}
+                                "OpenAPI "
+                                span { class: "text-slate-200", "JSON" }
+                                " or "
+                                span { class: "text-slate-200", "YAML" }
+                                " files"
+                            }
                         }
                     }
 
