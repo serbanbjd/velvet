@@ -123,7 +123,7 @@ pub fn ResponseViewer() -> Element {
                             "Preview" => {
                                 rsx! {
                                     iframe {
-                                        class: "w-full h-full bg-white rounded",
+                                        class: "w-full h-full bg-transparent rounded",
                                         srcdoc: "{res.body}",
                                         "sandbox": ""
                                     }
