@@ -14,6 +14,7 @@ pub fn Sidebar() -> Element {
     let mut is_creating_collection = use_signal(|| false);
     let mut new_collection_name = use_signal(|| String::new());
     let mut is_history_expanded = use_signal(|| false);
+    let mut is_environments_expanded = use_signal(|| false);
     let active_view = workspace.read().active_view.clone();
 
     rsx! {
@@ -109,15 +110,15 @@ pub fn Sidebar() -> Element {
                 }
 
                 div {
-                    class: format!("flex items-center gap-2 px-3 py-2 cursor-pointer rounded-lg mt-2 {}", if active_view == AppView::Environments { "bg-blue-600 text-white" } else { "text-slate-400 hover:text-slate-100" }),
+                    class: format!("flex items-center gap-2 px-3 py-2 cursor-pointer rounded-lg mt-2 {}", if *is_environments_expanded.read() { "bg-blue-600/20 text-white" } else { "text-slate-400 hover:text-slate-100" }),
                     onclick: move |_| {
-                        workspace.write().active_view = AppView::Environments;
+                        is_environments_expanded.toggle();
                     },
                     Layers { size: 18 }
                     span { class: "text-sm font-medium", "Environments" }
                 }
 
-                if active_view == AppView::Environments {
+                if *is_environments_expanded.read() {
                     div { class: "flex flex-col gap-0.5 ml-4 border-l border-slate-700/50 pl-2 mt-2",
                         for (i, env) in app_data.read().environments.iter().enumerate() {
                             {
@@ -132,7 +133,9 @@ pub fn Sidebar() -> Element {
                                         key: "{i}",
                                         class: "flex items-center gap-2 px-3 py-1.5 rounded cursor-pointer group {bg_class}",
                                         onclick: move |_| {
-                                            workspace.write().selected_env_index = Some(i);
+                                            let mut ws = workspace.write();
+                                            ws.selected_env_index = Some(i);
+                                            ws.active_view = AppView::Environments;
                                         },
                                         div { class: "w-1.5 h-1.5 rounded-full {dot_color}" }
                                         span { class: "text-sm flex-1 truncate", "{env.name}" }
@@ -257,7 +260,7 @@ pub fn Sidebar() -> Element {
                     }
                 }
             }
-            if active_view == AppView::Environments {
+            if *is_environments_expanded.read() {
                 div { class: "p-4 border-t border-slate-700 mt-auto",
                     if *is_creating_env.read() {
                         div { class: "flex flex-col gap-2",
