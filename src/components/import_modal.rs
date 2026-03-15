@@ -1,0 +1,156 @@
+use dioxus::prelude::*;
+use crate::icons::*;
+use crate::engine::openapi::parse_openapi;
+use crate::engine::models::AppData;
+
+#[component]
+pub fn ImportModal(on_close: EventHandler<()>) -> Element {
+    let mut app_data = use_context::<Signal<AppData>>();
+    let mut import_url = use_signal(|| String::new());
+    let mut import_content = use_signal(|| String::new());
+    let mut error_message = use_signal(|| Option::<String>::None);
+    let mut is_loading = use_signal(|| false);
+
+    let mut handle_import = move |content: String| {
+        match parse_openapi(&content) {
+            Ok(collection) => {
+                app_data.write().collections.push(collection);
+                on_close.call(());
+            }
+            Err(e) => {
+                error_message.set(Some(format!("Failed to parse OpenAPI: {}", e)));
+            }
+        }
+    };
+
+    let mut fetch_and_import = move |_| {
+        let url = import_url.read().clone();
+        if url.is_empty() {
+            error_message.set(Some("Please enter a URL".to_string()));
+            return;
+        }
+        
+        is_loading.set(true);
+        error_message.set(None);
+
+        spawn(async move {
+            match reqwest::get(&url).await {
+                Ok(resp) => {
+                    match resp.text().await {
+                        Ok(text) => {
+                            handle_import(text);
+                        }
+                        Err(e) => {
+                            error_message.set(Some(format!("Failed to read response: {}", e)));
+                        }
+                    }
+                }
+                Err(e) => {
+                    error_message.set(Some(format!("Failed to fetch URL: {}", e)));
+                }
+            }
+            is_loading.set(false);
+        });
+    };
+
+    rsx! {
+        div {
+            class: "fixed inset-0 bg-slate-900/80 backdrop-blur-sm z-50 flex items-center justify-center p-4",
+            onclick: move |_| on_close.call(()),
+            div {
+                class: "bg-slate-800 border border-slate-700 w-full max-w-lg rounded-xl shadow-2xl overflow-hidden flex flex-col",
+                onclick: move |e| e.stop_propagation(),
+                
+                // Header
+                div { class: "p-4 border-b border-slate-700 flex items-center justify-between bg-slate-800/50",
+                    div { class: "flex items-center gap-2",
+                        Upload { size: 20, class: "text-blue-500" }
+                        h3 { class: "font-bold text-sm text-slate-100", "Import Collection" }
+                    }
+                    button {
+                        class: "text-slate-400 hover:text-white transition-colors",
+                        onclick: move |_| on_close.call(()),
+                        X { size: 20 }
+                    }
+                }
+
+                // Body
+                div { class: "p-6 flex flex-col gap-6",
+                    // File Upload (Simulated with button for now as browser file picker needs more setup in Dioxus)
+                    div {
+                        class: "border-2 border-dashed border-slate-700 rounded-lg p-8 flex flex-col items-center justify-center gap-3 hover:border-blue-500/50 cursor-pointer transition-colors group",
+                        onclick: move |_| {
+                            // In a real app we'd trigger a file picker
+                            error_message.set(Some("File upload is not yet implemented. Please use URL or Paste.".to_string()));
+                        },
+                        Upload { size: 32, class: "text-slate-500 group-hover:text-blue-500 transition-colors" }
+                        p { class: "text-xs text-slate-400 text-center",
+                            "Click to browse OpenAPI "
+                            span { class: "text-slate-200", "JSON" }
+                            " or "
+                            span { class: "text-slate-200", "YAML" }
+                            " files"
+                        }
+                    }
+
+                    // URL Import
+                    div { class: "flex flex-col gap-2",
+                        label { class: "text-xs font-bold text-slate-500 uppercase tracking-wider", "Import from URL" }
+                        div { class: "flex gap-2",
+                            input {
+                                class: "flex-1 bg-slate-900 border border-slate-700 rounded-lg text-sm px-3 py-2 text-slate-200 focus:ring-1 focus:ring-blue-500 focus:border-blue-500 outline-none",
+                                placeholder: "https://api.example.com/openapi.json",
+                                r#type: "text",
+                                value: "{import_url}",
+                                oninput: move |e| import_url.set(e.value())
+                            }
+                        }
+                    }
+
+                    // Raw Content Import
+                    div { class: "flex flex-col gap-2",
+                        label { class: "text-xs font-bold text-slate-500 uppercase tracking-wider", "Paste OpenAPI Content" }
+                        textarea {
+                            class: "w-full bg-slate-900 border border-slate-700 rounded-lg text-sm px-3 py-2 text-slate-200 focus:ring-1 focus:ring-blue-500 focus:border-blue-500 outline-none min-h-[120px] font-mono",
+                            placeholder: "{{ \"openapi\": \"3.0.0\", ... }}",
+                            value: "{import_content}",
+                            oninput: move |e| import_content.set(e.value())
+                        }
+                    }
+
+                    if let Some(error) = error_message.read().as_ref() {
+                        div { class: "text-red-400 text-xs bg-red-400/10 p-2 rounded border border-red-400/20",
+                            "{error}"
+                        }
+                    }
+                }
+
+                // Footer
+                div { class: "p-4 border-t border-slate-700 flex justify-end gap-3 bg-slate-800/50",
+                    button {
+                        class: "px-4 py-2 text-sm font-medium text-slate-400 hover:text-slate-200",
+                        onclick: move |_| on_close.call(()),
+                        "Cancel"
+                    }
+                    button {
+                        class: "bg-blue-600 hover:bg-blue-500 text-white px-5 py-2 rounded-lg text-sm font-bold disabled:opacity-50 flex items-center gap-2",
+                        disabled: *is_loading.read(),
+                        onclick: move |_| {
+                            let content = import_content.read().clone();
+                            if !content.is_empty() {
+                                handle_import(content);
+                            } else {
+                                fetch_and_import(());
+                            }
+                        },
+                        if *is_loading.read() {
+                             "Importing..."
+                        } else {
+                             "Import"
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -128,3 +128,28 @@ pub fn Check(props: IconProps) -> Element {
         path { d: "M20 6 9 17l-5-5" }
     })
 }
+
+#[component]
+pub fn Upload(props: IconProps) -> Element {
+    svg_wrap(props.size, props.class, rsx! {
+        path { d: "M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" }
+        polyline { points: "17 8 12 3 7 8" }
+        line { x1: "12", y1: "3", x2: "12", y2: "15" }
+    })
+}
+
+#[component]
+pub fn File(props: IconProps) -> Element {
+    svg_wrap(props.size, props.class, rsx! {
+        path { d: "M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z" }
+        polyline { points: "14 2 14 8 20 8" }
+    })
+}
+
+#[component]
+pub fn Link(props: IconProps) -> Element {
+    svg_wrap(props.size, props.class, rsx! {
+        path { d: "M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" }
+        path { d: "M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" }
+    })
+}
