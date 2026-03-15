@@ -5,3 +5,4 @@ pub mod tab_list;
 pub mod workbench;
 pub mod response_viewer;
 pub mod environment_manager;
+pub mod environment_selector;
