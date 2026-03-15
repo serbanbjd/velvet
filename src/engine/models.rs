@@ -42,11 +42,20 @@ pub struct Environment {
     pub is_active: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WindowState {
+    pub width: f64,
+    pub height: f64,
+    pub x: f64,
+    pub y: f64,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct AppData {
     pub collections: Vec<CollectionItem>,
     pub environments: Vec<Environment>,
     pub history: Vec<RequestState>,
+    pub window_state: Option<WindowState>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

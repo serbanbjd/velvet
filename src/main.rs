@@ -13,7 +13,11 @@ use crate::components::response_viewer::ResponseViewer;
 use crate::components::environment_manager::EnvironmentManager;
 
 fn main() {
-    dioxus::launch(App);
+    let config = dioxus::desktop::Config::new()
+        .with_window(dioxus::desktop::WindowBuilder::new()
+            .with_title("Velvet")
+            .with_maximized(false));
+    dioxus::LaunchBuilder::desktop().with_cfg(config).launch(App);
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -25,6 +29,65 @@ enum ResizingState {
 
 #[component]
 fn App() -> Element {
+    let mut app_data = use_signal(|| load_app_data());
+    use_context_provider(|| app_data);
+
+    let mut initial_set = use_signal(|| false);
+    use_effect(move || {
+        if *initial_set.read() {
+            return;
+        }
+
+        let window = dioxus::desktop::window();
+        let current_state = app_data.read().window_state.clone();
+
+        if let Some(state) = current_state {
+            window.set_inner_size(dioxus::desktop::LogicalSize::new(state.width, state.height));
+            window.set_outer_position(dioxus::desktop::LogicalPosition::new(state.x, state.y));
+        } else if let Some(monitor) = window.current_monitor() {
+            let size = monitor.size();
+            let width = size.width as f64 * 0.8;
+            let height = size.height as f64 * 0.8;
+            let x = (size.width as f64 - width) / 2.0;
+            let y = (size.height as f64 - height) / 2.0;
+            window.set_inner_size(dioxus::desktop::LogicalSize::new(width, height));
+            window.set_outer_position(dioxus::desktop::LogicalPosition::new(x, y));
+        }
+
+        initial_set.set(true);
+    });
+
+    use_effect(move || {
+        // Periodically save window state
+        spawn(async move {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                let window = dioxus::desktop::window();
+                let size = window.inner_size();
+                let pos = window.outer_position().map(|p| p.to_logical::<f64>(window.scale_factor())).unwrap_or(dioxus::desktop::LogicalPosition::new(0.0, 0.0));
+                
+                let new_state = WindowState {
+                    width: size.width as f64,
+                    height: size.height as f64,
+                    x: pos.x,
+                    y: pos.y,
+                };
+
+                let mut needs_update = false;
+                {
+                    let current = app_data.read();
+                    if current.window_state.as_ref() != Some(&new_state) {
+                        needs_update = true;
+                    }
+                }
+
+                if needs_update {
+                    app_data.write().window_state = Some(new_state);
+                }
+            }
+        });
+    });
+
     let mut resizing_state = use_signal(|| ResizingState::None);
     let mut workspace = use_signal(|| Workspace {
         tabs: vec![Tab { id: 1, request: RequestState::new(HttpMethod::GET), collection_ref: None }],
@@ -36,9 +99,6 @@ fn App() -> Element {
         response_height: 300.0,
     });
     use_context_provider(|| workspace);
-
-    let app_data = use_signal(|| load_app_data());
-    use_context_provider(|| app_data);
 
     use_effect(move || {
         let data = app_data.read().clone();

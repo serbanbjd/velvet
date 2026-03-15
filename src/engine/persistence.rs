@@ -2,7 +2,7 @@ use crate::engine::models::AppData;
 use std::path::PathBuf;
 
 pub fn get_app_data_file_path() -> Option<PathBuf> {
-    directories::ProjectDirs::from("com", "jules", "dioxus-post")
+    directories::ProjectDirs::from("com", "velvet", "Velvet")
         .map(|dirs| {
             let data_dir = dirs.data_dir();
             if !data_dir.exists() {
