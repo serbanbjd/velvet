@@ -16,6 +16,12 @@ html-escape = "0.2.13"
 web-time = "1.1"
 directories = "6.0.0"
 dioxus-web = "0.7.3"
+dioxus-tw-components = "0.2.3"
+dioxus-tw-components-macro = "0.1.0"
+openapiv3 = "2.2.0"
+indexmap = "2.13.0"
+serde_yaml = "0.9.34"
+anyhow = "1.0.102"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 getrandom = { version = "0.2", features = ["js"] }

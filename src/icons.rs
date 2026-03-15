@@ -27,6 +27,15 @@ fn svg_wrap(size: u32, class: Option<String>, children: Element) -> Element {
 }
 
 #[component]
+pub fn UploadCloud(props: IconProps) -> Element {
+    svg_wrap(props.size, props.class.clone(), rsx! {
+        path { d: "M4 14.899A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 2.5 8.242" }
+        path { d: "M12 12v9" }
+        path { d: "m16 16-4-4-4 4" }
+    })
+}
+
+#[component]
 pub fn Zap(props: IconProps) -> Element {
     svg_wrap(props.size, props.class, rsx! {
         path { d: "M4 14a1 1 0 0 1-.78-1.63l9.9-10.2a.5.5 0 0 1 .86.46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5.5 0 0 1-.86-.46l1.92-6.02A1 1 0 0 0 11 14z" }

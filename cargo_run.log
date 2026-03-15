@@ -1,0 +1,15 @@
+warning: unused import: `crate::components::header::Header`
+ --> src/main.rs:9:5
+  |
+9 | use crate::components::header::Header;
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: `velvet` (bin "velvet") generated 1 warning (run `cargo fix --bin "velvet" -p velvet` to apply 1 suggestion)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.34s
+     Running `target/debug/velvet`
+
+thread 'main' (12616) panicked at /home/jules/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/wasm-bindgen-futures-0.4.64/src/task/singlethread.rs:22:1:
+cannot call wasm-bindgen imported functions on non-wasm targets
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
