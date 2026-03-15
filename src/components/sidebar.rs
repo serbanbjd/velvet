@@ -1,5 +1,6 @@
 use dioxus::prelude::*;
 use crate::engine::models::{AppData, Workspace, AppView, HttpMethod, CollectionItem, Tab, Environment};
+use crate::engine::openapi::parse_openapi;
 use crate::icons::*;
 use crate::components::import_modal::ImportModal;
 
@@ -19,11 +20,30 @@ pub fn Sidebar() -> Element {
     let mut is_environments_expanded = use_signal(|| false);
     let mut menu_open_collection = use_signal(|| Option::<usize>::None);
     let mut collection_to_delete = use_signal(|| Option::<usize>::None);
+    let mut is_updating_collection = use_signal(|| Option::<usize>::None);
+    let mut update_error = use_signal(|| Option::<String>::None);
     let active_view = workspace.read().active_view.clone();
+
+    let error_toast = if let Some(error) = update_error.read().as_ref() {
+        rsx! {
+            div {
+                class: "fixed bottom-4 right-4 bg-red-600 text-white px-4 py-2 rounded-lg shadow-lg z-[100] flex items-center gap-2 animate-bounce",
+                AlertCircle { size: 18 }
+                span { class: "text-sm font-medium", "{error}" }
+                button {
+                    class: "ml-2 hover:bg-white/20 rounded p-1",
+                    onclick: move |_| update_error.set(None),
+                    X { size: 14 }
+                }
+            }
+        }
+    } else {
+        rsx! {}
+    };
 
     let modal = if let Some(idx_to_del) = collection_to_delete.read().clone() {
         let col_name = match collections.get(idx_to_del) {
-            Some(CollectionItem::Folder(n, _)) => n.clone(),
+            Some(CollectionItem::Folder { name, .. }) => name.clone(),
             _ => "Unknown".to_string(),
         };
         rsx! {
@@ -70,6 +90,8 @@ pub fn Sidebar() -> Element {
     };
 
     rsx! {
+        {modal}
+        {error_toast}
         div { class: "w-64 flex flex-col border-r border-slate-700 bg-slate-800 shrink-0",
             div { class: "p-4 flex items-center gap-3 border-b border-slate-700",
                 div { class: "bg-blue-600/20 p-2 rounded-lg text-blue-500",
@@ -107,10 +129,12 @@ pub fn Sidebar() -> Element {
                     div { class: "mt-2 flex flex-col gap-0.5",
                         for (idx, item) in collections.iter().cloned().enumerate() {
                             match item {
-                                CollectionItem::Folder(folder_name, folder_items) => {
+                                CollectionItem::Folder { name: folder_name, items: folder_items, source_url } => {
                                     let is_exp = expanded_collections.read().contains(&folder_name);
                                     let fn_toggle = folder_name.clone();
                                     let fn_req_folder = folder_name.clone();
+                                    let is_updating = is_updating_collection.read().as_ref() == Some(&idx);
+                                    let current_source_url = source_url.clone();
                                     rsx! {
                                         div { class: "flex flex-col",
                                             key: "{idx}",
@@ -123,23 +147,73 @@ pub fn Sidebar() -> Element {
                                                 if is_exp { ChevronDown { size: 14 } } else { ChevronRight { size: 14 } }
                                                 span { class: "font-medium truncate flex-1", "{folder_name}" }
                                                 div { class: "relative",
-                                                    button {
-                                                        class: "opacity-0 group-hover:opacity-100 p-1 hover:bg-slate-600 rounded transition-all text-slate-400 hover:text-slate-100",
-                                                        onclick: move |e| {
-                                                            e.stop_propagation();
-                                                            let mut current = menu_open_collection.write();
-                                                            if current.as_ref() == Some(&idx) {
-                                                                *current = None;
-                                                            } else {
-                                                                *current = Some(idx);
-                                                            }
-                                                        },
-                                                        MoreVertical { size: 14 }
+                                                    if is_updating {
+                                                        div { class: "p-1 text-blue-500 animate-spin",
+                                                            RotateCw { size: 14 }
+                                                        }
+                                                    } else {
+                                                        button {
+                                                            class: "opacity-0 group-hover:opacity-100 p-1 hover:bg-slate-600 rounded transition-all text-slate-400 hover:text-slate-100",
+                                                            onclick: move |e| {
+                                                                e.stop_propagation();
+                                                                let mut current = menu_open_collection.write();
+                                                                if current.as_ref() == Some(&idx) {
+                                                                    *current = None;
+                                                                } else {
+                                                                    *current = Some(idx);
+                                                                }
+                                                            },
+                                                            MoreVertical { size: 14 }
+                                                        }
                                                     }
                                                     if menu_open_collection.read().as_ref() == Some(&idx) {
                                                         div {
                                                             class: "absolute right-0 top-full mt-1 w-32 bg-slate-800 border border-slate-700 rounded-md shadow-lg z-20 py-1",
                                                             onmouseleave: move |_| menu_open_collection.set(None),
+                                                            
+                                                            if let Some(url) = current_source_url.clone() {
+                                                                button {
+                                                                    class: "w-full text-left px-3 py-1.5 text-xs text-blue-400 hover:bg-slate-700 flex items-center gap-2",
+                                                                    onclick: move |e| {
+                                                                        e.stop_propagation();
+                                                                        let url = url.clone();
+                                                                        is_updating_collection.set(Some(idx));
+                                                                        menu_open_collection.set(None);
+                                                                        
+                                                                        spawn(async move {
+                                                                            match reqwest::get(&url).await {
+                                                                                Ok(resp) => {
+                                                                                    match resp.text().await {
+                                                                                        Ok(text) => {
+                                                                                            match parse_openapi(&text, Some(url)) {
+                                                                                                Ok(new_col) => {
+                                                                                                    let mut data = app_data.write();
+                                                                                                    if idx < data.collections.len() {
+                                                                                                        data.collections[idx] = new_col;
+                                                                                                    }
+                                                                                                }
+                                                                                                Err(e) => {
+                                                                                                    update_error.set(Some(format!("Failed to parse: {}", e)));
+                                                                                                }
+                                                                                            }
+                                                                                        }
+                                                                                        Err(e) => {
+                                                                                            update_error.set(Some(format!("Failed to read: {}", e)));
+                                                                                        }
+                                                                                    }
+                                                                                }
+                                                                                Err(e) => {
+                                                                                    update_error.set(Some(format!("Failed to fetch: {}", e)));
+                                                                                }
+                                                                            }
+                                                                            is_updating_collection.set(None);
+                                                                        });
+                                                                    },
+                                                                    RotateCw { size: 12 }
+                                                                    "Update"
+                                                                }
+                                                            }
+
                                                             button {
                                                                 class: "w-full text-left px-3 py-1.5 text-xs text-red-400 hover:bg-slate-700 flex items-center gap-2",
                                                                 onclick: move |e| {
@@ -311,7 +385,7 @@ pub fn Sidebar() -> Element {
                                     if evt.key() == Key::Enter {
                                         let name = new_collection_name.read().trim().to_string();
                                         if !name.is_empty() {
-                                            app_data.write().collections.push(CollectionItem::Folder(name.clone(), vec![]));
+                                            app_data.write().collections.push(CollectionItem::Folder { name: name.clone(), items: vec![], source_url: None });
                                             expanded_collections.write().insert(name);
                                             new_collection_name.set(String::new());
                                             is_creating_collection.set(false);
@@ -328,7 +402,7 @@ pub fn Sidebar() -> Element {
                                     onclick: move |_| {
                                         let name = new_collection_name.read().trim().to_string();
                                         if !name.is_empty() {
-                                            app_data.write().collections.push(CollectionItem::Folder(name.clone(), vec![]));
+                                            app_data.write().collections.push(CollectionItem::Folder { name: name.clone(), items: vec![], source_url: None });
                                             expanded_collections.write().insert(name);
                                             new_collection_name.set(String::new());
                                             is_creating_collection.set(false);
@@ -442,7 +516,6 @@ pub fn Sidebar() -> Element {
                     on_close: move |_| is_importing_collection.set(false)
                 }
             }
-            {modal}
         }
     }
 }

@@ -1,7 +1,7 @@
 use serde_json::Value;
 use crate::engine::models::{CollectionItem, RequestState, HttpMethod};
 
-pub fn parse_openapi(content: &str) -> Result<CollectionItem, String> {
+pub fn parse_openapi(content: &str, source_url: Option<String>) -> Result<CollectionItem, String> {
     let v: Value = if let Ok(v) = serde_json::from_str(content) {
         v
     } else {
@@ -48,5 +48,5 @@ pub fn parse_openapi(content: &str) -> Result<CollectionItem, String> {
         }
     }
 
-    Ok(CollectionItem::Folder(title, items))
+    Ok(CollectionItem::Folder { name: title, items, source_url })
 }

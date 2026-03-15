@@ -13,8 +13,8 @@ pub fn ImportModal(on_close: EventHandler<()>) -> Element {
     let mut is_loading = use_signal(|| false);
     let mut hovered = use_signal(|| false);
 
-    let mut handle_import = move |content: String| {
-        match parse_openapi(&content) {
+    let mut handle_import = move |content: String, url: Option<String>| {
+        match parse_openapi(&content, url) {
             Ok(collection) => {
                 app_data.write().collections.push(collection);
                 on_close.call(());
@@ -35,12 +35,13 @@ pub fn ImportModal(on_close: EventHandler<()>) -> Element {
         is_loading.set(true);
         error_message.set(None);
 
+        let url_clone = url.clone();
         spawn(async move {
-            match reqwest::get(&url).await {
+            match reqwest::get(&url_clone).await {
                 Ok(resp) => {
                     match resp.text().await {
                         Ok(text) => {
-                            handle_import(text);
+                            handle_import(text, Some(url_clone));
                         }
                         Err(e) => {
                             error_message.set(Some(format!("Failed to read response: {}", e)));
@@ -94,7 +95,7 @@ pub fn ImportModal(on_close: EventHandler<()>) -> Element {
                             hovered.set(false);
                             for file in e.files() {
                                 if let Ok(contents) = file.read_string().await {
-                                    handle_import(contents);
+                                    handle_import(contents, None);
                                 }
                             }
                         },
@@ -112,7 +113,7 @@ pub fn ImportModal(on_close: EventHandler<()>) -> Element {
                             onchange: move |e| async move {
                                 for file in e.files() {
                                     if let Ok(contents) = file.read_string().await {
-                                        handle_import(contents);
+                                        handle_import(contents, None);
                                     }
                                 }
                             }
@@ -180,7 +181,7 @@ pub fn ImportModal(on_close: EventHandler<()>) -> Element {
                         onclick: move |_| {
                             let content = import_content.read().clone();
                             if !content.is_empty() {
-                                handle_import(content);
+                                handle_import(content, None);
                             } else {
                                 fetch_and_import(());
                             }

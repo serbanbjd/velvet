@@ -162,3 +162,20 @@ pub fn MoreVertical(props: IconProps) -> Element {
         circle { cx: "12", cy: "19", r: "1" }
     })
 }
+
+#[component]
+pub fn RotateCw(props: IconProps) -> Element {
+    svg_wrap(props.size, props.class, rsx! {
+        path { d: "M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8" }
+        path { d: "M21 3v5h-5" }
+    })
+}
+
+#[component]
+pub fn AlertCircle(props: IconProps) -> Element {
+    svg_wrap(props.size, props.class, rsx! {
+        circle { cx: "12", cy: "12", r: "10" }
+        line { x1: "12", y1: "8", x2: "12", y2: "12" }
+        line { x1: "12", y1: "16", x2: "12.01", y2: "16" }
+    })
+}

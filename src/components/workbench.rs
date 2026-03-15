@@ -113,7 +113,7 @@ pub fn Workbench() -> Element {
                                         let req_snap = req_snap.clone();
                                         let mut data = app_data.write();
                                         for item in data.collections.iter_mut() {
-                                            if let CollectionItem::Folder(fname, children) = item {
+                                            if let CollectionItem::Folder { name: fname, items: children, .. } = item {
                                                 if *fname == folder {
                                                     for child in children.iter_mut() {
                                                         if let CollectionItem::Request(n, r) = child {
@@ -131,7 +131,7 @@ pub fn Workbench() -> Element {
                     } else {
                         {
                             let folder_names: Vec<String> = app_data.read().collections.iter()
-                                .filter_map(|item| if let CollectionItem::Folder(n, _) = item { Some(n.clone()) } else { None })
+                                .filter_map(|item| if let CollectionItem::Folder { name: n, .. } = item { Some(n.clone()) } else { None })
                                 .collect();
                             rsx! {
                                 if folder_names.is_empty() {
@@ -162,7 +162,7 @@ pub fn Workbench() -> Element {
                                                 .map(|t| t.request.clone());
                                             if let Some(req) = req_clone {
                                                 let folder_names_now: Vec<String> = app_data.read().collections.iter()
-                                                    .filter_map(|i| if let CollectionItem::Folder(n, _) = i { Some(n.clone()) } else { None })
+                                                    .filter_map(|i| if let CollectionItem::Folder { name: n, .. } = i { Some(n.clone()) } else { None })
                                                     .collect();
                                                 let target = if sel.is_empty() {
                                                     folder_names_now.into_iter().next().unwrap_or_default()
@@ -170,7 +170,7 @@ pub fn Workbench() -> Element {
                                                 if target.is_empty() { return; }
                                                 let mut data = app_data.write();
                                                 for item in data.collections.iter_mut() {
-                                                    if let CollectionItem::Folder(fname, children) = item {
+                                                    if let CollectionItem::Folder { name: fname, items: children, .. } = item {
                                                         if *fname == target {
                                                             children.push(CollectionItem::Request(name.clone(), req.clone()));
                                                         }

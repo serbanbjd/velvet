@@ -88,7 +88,11 @@ pub struct Tab {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum CollectionItem {
-    Folder(String, Vec<CollectionItem>),
+    Folder {
+        name: String,
+        items: Vec<CollectionItem>,
+        source_url: Option<String>,
+    },
     Request(String, RequestState),
 }
 
