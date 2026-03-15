@@ -1,4 +1,4 @@
-pub mod environment_selector;
+
 pub mod header;
 pub mod sidebar;
 pub mod tab_list;

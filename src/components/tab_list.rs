@@ -1,7 +1,7 @@
 use dioxus::prelude::*;
 use crate::engine::models::{Workspace, HttpMethod, RequestState, Tab};
 use crate::icons::*;
-use crate::components::environment_selector::EnvironmentSelector;
+
 
 #[component]
 pub fn TabList(on_new_tab: EventHandler<()>) -> Element {
@@ -77,7 +77,7 @@ pub fn TabList(on_new_tab: EventHandler<()>) -> Element {
                 }
             }
             div { class: "flex items-center py-1",
-                EnvironmentSelector {}
+
             }
         }
     }
