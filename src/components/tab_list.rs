@@ -9,7 +9,7 @@ pub fn TabList(on_new_tab: EventHandler<()>) -> Element {
     let mut workspace = use_context::<Signal<Workspace>>();
     rsx! {
         div { class: "flex items-center border-b border-slate-700 bg-slate-800 pr-4",
-            div { class: "flex flex-1 overflow-x-auto",
+            div { class: "flex flex-1 overflow-x-auto min-w-0 [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden",
                 for tab in workspace.read().tabs.iter().cloned() {
                     {
                         let is_selected = workspace.read().active_tab_id == tab.id;
@@ -75,13 +75,13 @@ pub fn TabList(on_new_tab: EventHandler<()>) -> Element {
                         }
                     }
                 }
+            }
+            div { class: "flex items-center gap-2 py-1",
                 div {
-                    class: "px-3 py-1.5 cursor-pointer text-slate-400 hover:text-slate-100 hover:bg-slate-700 flex items-center text-[0.7rem]",
+                    class: "px-3 py-1.5 cursor-pointer text-slate-400 hover:text-slate-100 hover:bg-slate-700 flex items-center text-[0.7rem] border-r border-slate-700",
                     onclick: move |_| on_new_tab.call(()),
                     "+"
                 }
-            }
-            div { class: "flex items-center py-1",
                 EnvironmentSelector {}
             }
         }
