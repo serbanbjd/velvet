@@ -53,6 +53,8 @@ pub struct AppData {
 pub struct RequestState {
     pub method: HttpMethod,
     pub url: String,
+    #[serde(default)]
+    pub params: Vec<(String, String)>,
     pub headers: Vec<(String, String)>,
     pub body: Option<String>,
     pub auth: AuthConfig,
@@ -66,6 +68,7 @@ impl RequestState {
         Self {
             method,
             url: String::new(),
+            params: Vec::new(),
             headers: Vec::new(),
             body: None,
             auth: AuthConfig::default(),

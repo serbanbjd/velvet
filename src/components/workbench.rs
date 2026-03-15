@@ -207,7 +207,65 @@ pub fn Workbench() -> Element {
                 }
                 div { class: "flex-1 overflow-y-auto text-slate-400 text-sm",
                     match *active_sub_tab.read() {
-                        "Params" => rsx! { div { "Query parameters will go here" } },
+                        "Params" => {
+                            let params = tab.request.params.clone();
+                            rsx! {
+                                div { class: "space-y-2",
+                                    for (i, (k, v)) in params.iter().enumerate() {
+                                        div {
+                                            key: "param-{i}",
+                                            class: "flex space-x-2",
+                                            input {
+                                                class: "bg-slate-800 border border-slate-700 text-slate-200 px-3 py-1 rounded focus:outline-none focus:border-blue-500 font-mono w-1/3",
+                                                placeholder: "Key",
+                                                value: "{k}",
+                                                oninput: move |evt| {
+                                                    let mut ws = workspace.write();
+                                                    let active_id = ws.active_tab_id;
+                                                    if let Some(t) = ws.tabs.iter_mut().find(|t| t.id == active_id) {
+                                                        t.request.params[i].0 = evt.value();
+                                                    }
+                                                }
+                                            }
+                                            input {
+                                                class: "bg-slate-800 border border-slate-700 text-slate-200 px-3 py-1 rounded focus:outline-none focus:border-blue-500 font-mono flex-1",
+                                                placeholder: "Value",
+                                                value: "{v}",
+                                                oninput: move |evt| {
+                                                    let mut ws = workspace.write();
+                                                    let active_id = ws.active_tab_id;
+                                                    if let Some(t) = ws.tabs.iter_mut().find(|t| t.id == active_id) {
+                                                        t.request.params[i].1 = evt.value();
+                                                    }
+                                                }
+                                            }
+                                            button {
+                                                class: "text-red-400 hover:text-red-300 px-2",
+                                                onclick: move |_| {
+                                                    let mut ws = workspace.write();
+                                                    let active_id = ws.active_tab_id;
+                                                    if let Some(t) = ws.tabs.iter_mut().find(|t| t.id == active_id) {
+                                                        t.request.params.remove(i);
+                                                    }
+                                                },
+                                                "✕"
+                                            }
+                                        }
+                                    }
+                                    button {
+                                        class: "text-blue-400 hover:text-blue-300 text-sm mt-2",
+                                        onclick: move |_| {
+                                            let mut ws = workspace.write();
+                                            let active_id = ws.active_tab_id;
+                                            if let Some(t) = ws.tabs.iter_mut().find(|t| t.id == active_id) {
+                                                t.request.params.push((String::new(), String::new()));
+                                            }
+                                        },
+                                        "+ Add Parameter"
+                                    }
+                                }
+                            }
+                        },
                         "Auth" => {
                             let auth = tab.request.auth.clone();
                             rsx! {
@@ -284,8 +342,85 @@ pub fn Workbench() -> Element {
                                 }
                             }
                         },
-                        "Headers" => rsx! { div { "Headers configuration will go here" } },
-                        "Body" => rsx! { div { "Request body configuration will go here" } },
+                        "Headers" => {
+                            let headers = tab.request.headers.clone();
+                            rsx! {
+                                div { class: "space-y-2",
+                                    for (i, (k, v)) in headers.iter().enumerate() {
+                                        div {
+                                            key: "header-{i}",
+                                            class: "flex space-x-2",
+                                            input {
+                                                class: "bg-slate-800 border border-slate-700 text-slate-200 px-3 py-1 rounded focus:outline-none focus:border-blue-500 font-mono w-1/3",
+                                                placeholder: "Header",
+                                                value: "{k}",
+                                                oninput: move |evt| {
+                                                    let mut ws = workspace.write();
+                                                    let active_id = ws.active_tab_id;
+                                                    if let Some(t) = ws.tabs.iter_mut().find(|t| t.id == active_id) {
+                                                        t.request.headers[i].0 = evt.value();
+                                                    }
+                                                }
+                                            }
+                                            input {
+                                                class: "bg-slate-800 border border-slate-700 text-slate-200 px-3 py-1 rounded focus:outline-none focus:border-blue-500 font-mono flex-1",
+                                                placeholder: "Value",
+                                                value: "{v}",
+                                                oninput: move |evt| {
+                                                    let mut ws = workspace.write();
+                                                    let active_id = ws.active_tab_id;
+                                                    if let Some(t) = ws.tabs.iter_mut().find(|t| t.id == active_id) {
+                                                        t.request.headers[i].1 = evt.value();
+                                                    }
+                                                }
+                                            }
+                                            button {
+                                                class: "text-red-400 hover:text-red-300 px-2",
+                                                onclick: move |_| {
+                                                    let mut ws = workspace.write();
+                                                    let active_id = ws.active_tab_id;
+                                                    if let Some(t) = ws.tabs.iter_mut().find(|t| t.id == active_id) {
+                                                        t.request.headers.remove(i);
+                                                    }
+                                                },
+                                                "✕"
+                                            }
+                                        }
+                                    }
+                                    button {
+                                        class: "text-blue-400 hover:text-blue-300 text-sm mt-2",
+                                        onclick: move |_| {
+                                            let mut ws = workspace.write();
+                                            let active_id = ws.active_tab_id;
+                                            if let Some(t) = ws.tabs.iter_mut().find(|t| t.id == active_id) {
+                                                t.request.headers.push((String::new(), String::new()));
+                                            }
+                                        },
+                                        "+ Add Header"
+                                    }
+                                }
+                            }
+                        },
+                        "Body" => {
+                            let body_text = tab.request.body.clone().unwrap_or_default();
+                            rsx! {
+                                div { class: "h-full flex flex-col",
+                                    textarea {
+                                        class: "flex-1 bg-slate-800 border border-slate-700 text-slate-200 px-3 py-2 rounded focus:outline-none focus:border-blue-500 font-mono resize-none",
+                                        placeholder: "Request body (e.g. JSON)...",
+                                        value: "{body_text}",
+                                        oninput: move |evt| {
+                                            let mut ws = workspace.write();
+                                            let active_id = ws.active_tab_id;
+                                            if let Some(t) = ws.tabs.iter_mut().find(|t| t.id == active_id) {
+                                                let val = evt.value();
+                                                t.request.body = if val.is_empty() { None } else { Some(val) };
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        },
                         _ => rsx! { div {} },
                     }
                 }
