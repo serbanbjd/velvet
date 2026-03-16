@@ -3,6 +3,25 @@ use crate::engine::resolver::resolve_variables;
 
 pub async fn send_request(client: reqwest::Client, req: RequestState, active_env: Option<Environment>) -> ResponseData {
     let resolved_url = resolve_variables(&req.url, active_env.as_ref());
+    if resolved_url.trim().is_empty() {
+        return ResponseData {
+            status: 0,
+            status_text: "Error".to_string(),
+            body: "Request failed: URL is empty".to_string(),
+            time_ms: 0,
+            size_bytes: 0,
+        };
+    }
+
+    if !resolved_url.contains("://") {
+        return ResponseData {
+            status: 0,
+            status_text: "Error".to_string(),
+            body: format!("Request failed: Invalid URL '{}' - missing protocol (e.g., http:// or https://)", resolved_url),
+            time_ms: 0,
+            size_bytes: 0,
+        };
+    }
 
     let method = match req.method {
         HttpMethod::GET => reqwest::Method::GET,
