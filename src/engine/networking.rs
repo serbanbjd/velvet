@@ -2,7 +2,18 @@ use crate::engine::models::{RequestState, ResponseData, Environment, HttpMethod,
 use crate::engine::resolver::resolve_variables;
 
 pub async fn send_request(client: reqwest::Client, req: RequestState, active_env: Option<Environment>) -> ResponseData {
-    let resolved_url = resolve_variables(&req.url, active_env.as_ref());
+    let resolved_url = match resolve_variables(&req.url, active_env.as_ref()) {
+        Ok(url) => url,
+        Err(missing) => {
+            return ResponseData {
+                status: 0,
+                status_text: "Error".to_string(),
+                body: format!("Request failed: the following variables are not defined: {}", missing.join(", ")),
+                time_ms: 0,
+                size_bytes: 0,
+            };
+        }
+    };
     if resolved_url.trim().is_empty() {
         return ResponseData {
             status: 0,
@@ -35,8 +46,30 @@ pub async fn send_request(client: reqwest::Client, req: RequestState, active_env
 
     let mut query_params = Vec::new();
     for (k, v) in &req.params {
-        let resolved_k = resolve_variables(k, active_env.as_ref());
-        let resolved_v = resolve_variables(v, active_env.as_ref());
+        let resolved_k = match resolve_variables(k, active_env.as_ref()) {
+            Ok(val) => val,
+            Err(missing) => {
+                return ResponseData {
+                    status: 0,
+                    status_text: "Error".to_string(),
+                    body: format!("Request failed: the following variables are not defined: {}", missing.join(", ")),
+                    time_ms: 0,
+                    size_bytes: 0,
+                };
+            }
+        };
+        let resolved_v = match resolve_variables(v, active_env.as_ref()) {
+            Ok(val) => val,
+            Err(missing) => {
+                return ResponseData {
+                    status: 0,
+                    status_text: "Error".to_string(),
+                    body: format!("Request failed: the following variables are not defined: {}", missing.join(", ")),
+                    time_ms: 0,
+                    size_bytes: 0,
+                };
+            }
+        };
         query_params.push((resolved_k, resolved_v));
     }
     if !query_params.is_empty() {
@@ -44,26 +77,93 @@ pub async fn send_request(client: reqwest::Client, req: RequestState, active_env
     }
 
     for (k, v) in &req.headers {
-        let resolved_k = resolve_variables(k, active_env.as_ref());
-        let resolved_v = resolve_variables(v, active_env.as_ref());
+        let resolved_k = match resolve_variables(k, active_env.as_ref()) {
+            Ok(val) => val,
+            Err(missing) => {
+                return ResponseData {
+                    status: 0,
+                    status_text: "Error".to_string(),
+                    body: format!("Request failed: the following variables are not defined: {}", missing.join(", ")),
+                    time_ms: 0,
+                    size_bytes: 0,
+                };
+            }
+        };
+        let resolved_v = match resolve_variables(v, active_env.as_ref()) {
+            Ok(val) => val,
+            Err(missing) => {
+                return ResponseData {
+                    status: 0,
+                    status_text: "Error".to_string(),
+                    body: format!("Request failed: the following variables are not defined: {}", missing.join(", ")),
+                    time_ms: 0,
+                    size_bytes: 0,
+                };
+            }
+        };
         request_builder = request_builder.header(resolved_k, resolved_v);
     }
 
     match req.auth.auth_type {
         AuthType::Bearer => {
-            let token = resolve_variables(&req.auth.bearer_token, active_env.as_ref());
+            let token = match resolve_variables(&req.auth.bearer_token, active_env.as_ref()) {
+                Ok(val) => val,
+                Err(missing) => {
+                    return ResponseData {
+                        status: 0,
+                        status_text: "Error".to_string(),
+                        body: format!("Request failed: the following variables are not defined: {}", missing.join(", ")),
+                        time_ms: 0,
+                        size_bytes: 0,
+                    };
+                }
+            };
             request_builder = request_builder.bearer_auth(token);
         }
         AuthType::Basic => {
-            let user = resolve_variables(&req.auth.basic_username, active_env.as_ref());
-            let pass = resolve_variables(&req.auth.basic_password, active_env.as_ref());
+            let user = match resolve_variables(&req.auth.basic_username, active_env.as_ref()) {
+                Ok(val) => val,
+                Err(missing) => {
+                    return ResponseData {
+                        status: 0,
+                        status_text: "Error".to_string(),
+                        body: format!("Request failed: the following variables are not defined: {}", missing.join(", ")),
+                        time_ms: 0,
+                        size_bytes: 0,
+                    };
+                }
+            };
+            let pass = match resolve_variables(&req.auth.basic_password, active_env.as_ref()) {
+                Ok(val) => val,
+                Err(missing) => {
+                    return ResponseData {
+                        status: 0,
+                        status_text: "Error".to_string(),
+                        body: format!("Request failed: the following variables are not defined: {}", missing.join(", ")),
+                        time_ms: 0,
+                        size_bytes: 0,
+                    };
+                }
+            };
             request_builder = request_builder.basic_auth(user, Some(pass));
         }
         AuthType::None => {}
     }
 
     if let Some(body) = &req.body {
-        request_builder = request_builder.body(resolve_variables(body, active_env.as_ref()));
+        let resolved_body = match resolve_variables(body, active_env.as_ref()) {
+            Ok(val) => val,
+            Err(missing) => {
+                return ResponseData {
+                    status: 0,
+                    status_text: "Error".to_string(),
+                    body: format!("Request failed: the following variables are not defined: {}", missing.join(", ")),
+                    time_ms: 0,
+                    size_bytes: 0,
+                };
+            }
+        };
+        request_builder = request_builder.body(resolved_body);
     }
 
     let start_time = web_time::Instant::now();

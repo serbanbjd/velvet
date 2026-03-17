@@ -1,6 +1,6 @@
 use crate::engine::models::Environment;
 
-pub fn resolve_variables(text: &str, active_env: Option<&Environment>) -> String {
+pub fn resolve_variables(text: &str, active_env: Option<&Environment>) -> Result<String, Vec<String>> {
     static RE: once_cell::sync::Lazy<regex::Regex> = once_cell::sync::Lazy::new(|| regex::Regex::new(r"\{\{([^}]+)}}").unwrap());
     let mut missing_vars = Vec::new();
     let resolved = RE.replace_all(text, |caps: &regex::Captures| {
@@ -23,7 +23,7 @@ pub fn resolve_variables(text: &str, active_env: Option<&Environment>) -> String
     .to_string();
 
     if !missing_vars.is_empty() {
-        // Log or handle missing vars if needed
+        return Err(missing_vars);
     }
-    resolved
+    Ok(resolved)
 }
