@@ -1,5 +1,5 @@
 use dioxus::prelude::*;
-use crate::engine::models::{AppData, Workspace, AppView, HttpMethod, CollectionItem, Tab, Environment};
+use crate::engine::models::{AppData, Workspace, AppView, HttpMethod, CollectionItem, Tab, Environment, switch_workspace, create_workspace};
 use crate::engine::openapi::parse_openapi;
 use crate::icons::*;
 use crate::components::import_modal::ImportModal;
@@ -11,7 +11,12 @@ pub fn Sidebar(on_resize: EventHandler<MouseEvent>) -> Element {
     let mut app_data = use_context::<Signal<AppData>>();
     let collections = app_data.read().collections.clone();
     let history = app_data.read().history.clone();
+    let active_workspace_name = app_data.read().active_workspace_name.clone();
+    let other_workspaces_list = app_data.read().other_workspaces.clone();
     let mut workspace = use_context::<Signal<Workspace>>();
+    let mut ws_dropdown_open = use_signal(|| false);
+    let mut is_creating_workspace = use_signal(|| false);
+    let mut new_workspace_name = use_signal(|| String::new());
     let mut is_creating_env = use_signal(|| false);
     let mut expanded_collections: Signal<std::collections::HashSet<String>> = use_signal(|| std::collections::HashSet::new());
     let mut is_creating_collection = use_signal(|| false);
@@ -149,13 +154,100 @@ pub fn Sidebar(on_resize: EventHandler<MouseEvent>) -> Element {
             style: "width: {workspace.read().sidebar_width}px",
             div { 
                 class: "w-full flex flex-col border-r border-slate-700 bg-slate-800 shrink-0 h-full",
-                div { class: "p-3 flex items-center gap-2 border-b border-slate-700",
-                    div { class: "bg-blue-600/20 p-1.5 rounded-lg text-blue-500",
+                div { class: "p-3 flex items-center gap-2 border-b border-slate-700 relative",
+                    div { class: "bg-blue-600/20 p-1.5 rounded-lg text-blue-500 shrink-0",
                         Zap { size: 14 }
                     }
-                    div {
+                    button {
+                        class: "flex-1 text-left min-w-0 hover:bg-slate-700/50 rounded px-1 transition-colors",
+                        onclick: move |_| {
+                            ws_dropdown_open.toggle();
+                            is_creating_workspace.set(false);
+                            new_workspace_name.set(String::new());
+                        },
                         h1 { class: "text-[0.7rem] font-bold tracking-tight text-slate-100", "Velvet" }
-                        p { class: "text-[0.6rem] text-slate-400", "Workspace: Default" }
+                        div { class: "flex items-center gap-1",
+                            p { class: "text-[0.6rem] text-slate-400 truncate", "{active_workspace_name}" }
+                            ChevronDown { size: 8 }
+                        }
+                    }
+                    if *ws_dropdown_open.read() {
+                        div {
+                            class: "fixed inset-0 z-[150]",
+                            onclick: move |_| {
+                                ws_dropdown_open.set(false);
+                                is_creating_workspace.set(false);
+                                new_workspace_name.set(String::new());
+                            },
+                        }
+                        div {
+                            class: "absolute left-0 top-full w-full bg-slate-800 border border-slate-700 rounded-b-lg shadow-xl z-[200] py-1",
+                            onclick: move |e| e.stop_propagation(),
+                            div {
+                                class: "px-3 py-1.5 flex items-center gap-2 text-[0.65rem] text-slate-200 bg-slate-700/30",
+                                Check { size: 10 }
+                                span { class: "flex-1 truncate font-medium", "{active_workspace_name}" }
+                            }
+                            for entry in other_workspaces_list.iter() {
+                                {
+                                    let entry_id = entry.id.clone();
+                                    let entry_name = entry.name.clone();
+                                    rsx! {
+                                        button {
+                                            key: "{entry_id}",
+                                            class: "w-full px-3 py-1.5 flex items-center gap-2 text-[0.65rem] text-slate-400 hover:bg-slate-700 hover:text-slate-200 transition-colors text-left",
+                                            onclick: move |_| {
+                                                {
+                                                    let mut ad = app_data.write();
+                                                    let mut ws = workspace.write();
+                                                    switch_workspace(&mut *ad, &mut *ws, &entry_id);
+                                                }
+                                                ws_dropdown_open.set(false);
+                                            },
+                                            span { class: "w-[10px] shrink-0" }
+                                            span { class: "flex-1 truncate", "{entry_name}" }
+                                        }
+                                    }
+                                }
+                            }
+                            div { class: "border-t border-slate-700 my-1" }
+                            if *is_creating_workspace.read() {
+                                div { class: "px-3 py-1.5",
+                                    input {
+                                        class: "w-full bg-slate-700 text-slate-100 text-[0.65rem] rounded px-2 py-1 outline-none border border-slate-600 focus:border-blue-500",
+                                        placeholder: "Workspace name...",
+                                        autofocus: true,
+                                        value: "{new_workspace_name}",
+                                        oninput: move |e| new_workspace_name.set(e.value()),
+                                        onkeydown: move |e| {
+                                            if e.key() == Key::Enter {
+                                                let name = new_workspace_name.read().trim().to_string();
+                                                if !name.is_empty() {
+                                                    {
+                                                        let mut ad = app_data.write();
+                                                        let mut ws = workspace.write();
+                                                        create_workspace(&mut *ad, &mut *ws, name);
+                                                    }
+                                                    ws_dropdown_open.set(false);
+                                                    is_creating_workspace.set(false);
+                                                    new_workspace_name.set(String::new());
+                                                }
+                                            } else if e.key() == Key::Escape {
+                                                is_creating_workspace.set(false);
+                                                new_workspace_name.set(String::new());
+                                            }
+                                        }
+                                    }
+                                }
+                            } else {
+                                button {
+                                    class: "w-full px-3 py-1.5 flex items-center gap-2 text-[0.65rem] text-slate-400 hover:bg-slate-700 hover:text-slate-200 transition-colors text-left",
+                                    onclick: move |_| is_creating_workspace.set(true),
+                                    Plus { size: 10 }
+                                    span { "New Workspace" }
+                                }
+                            }
+                        }
                     }
                 }
                 div { class: "p-3 flex flex-col gap-0.5 overflow-y-auto flex-1",

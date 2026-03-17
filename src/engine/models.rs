@@ -50,12 +50,45 @@ pub struct WindowState {
     pub y: f64,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AppData {
     pub collections: Vec<CollectionItem>,
     pub environments: Vec<Environment>,
     pub history: Vec<RequestState>,
     pub window_state: Option<WindowState>,
+    #[serde(default = "default_workspace_name")]
+    pub active_workspace_name: String,
+    #[serde(default = "new_workspace_id")]
+    pub active_workspace_id: String,
+    #[serde(default)]
+    pub other_workspaces: Vec<WorkspaceEntry>,
+}
+
+fn default_workspace_name() -> String {
+    "Default".to_string()
+}
+
+pub fn new_workspace_id() -> String {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_micros()
+        .to_string()
+}
+
+impl Default for AppData {
+    fn default() -> Self {
+        Self {
+            collections: Vec::new(),
+            environments: Vec::new(),
+            history: Vec::new(),
+            window_state: None,
+            active_workspace_name: default_workspace_name(),
+            active_workspace_id: new_workspace_id(),
+            other_workspaces: Vec::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -89,12 +122,25 @@ impl RequestState {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Tab {
     pub id: usize,
     pub request: RequestState,
     /// (collection_folder_name, request_name)
     pub collection_ref: Option<(String, String)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkspaceEntry {
+    pub id: String,
+    pub name: String,
+    pub collections: Vec<CollectionItem>,
+    pub environments: Vec<Environment>,
+    pub history: Vec<RequestState>,
+    pub tabs: Vec<Tab>,
+    pub active_tab_id: usize,
+    pub next_tab_id: usize,
+    pub selected_env_index: Option<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -123,4 +169,69 @@ pub struct Workspace {
     pub selected_env_index: Option<usize>,
     pub sidebar_width: f64,
     pub response_height: f64,
+}
+
+pub fn switch_workspace(app_data: &mut AppData, workspace: &mut Workspace, target_id: &str) {
+    let current = WorkspaceEntry {
+        id: app_data.active_workspace_id.clone(),
+        name: app_data.active_workspace_name.clone(),
+        collections: app_data.collections.clone(),
+        environments: app_data.environments.clone(),
+        history: app_data.history.clone(),
+        tabs: workspace.tabs.clone(),
+        active_tab_id: workspace.active_tab_id,
+        next_tab_id: workspace.next_tab_id,
+        selected_env_index: workspace.selected_env_index,
+    };
+    if let Some(pos) = app_data.other_workspaces.iter().position(|w| w.id == current.id) {
+        app_data.other_workspaces[pos] = current;
+    } else {
+        app_data.other_workspaces.push(current);
+    }
+    if let Some(pos) = app_data.other_workspaces.iter().position(|w| w.id == target_id) {
+        let target = app_data.other_workspaces.remove(pos);
+        app_data.active_workspace_id = target.id;
+        app_data.active_workspace_name = target.name;
+        app_data.collections = target.collections;
+        app_data.environments = target.environments;
+        app_data.history = target.history;
+        workspace.tabs = if target.tabs.is_empty() {
+            vec![Tab { id: 1, request: RequestState::new(HttpMethod::GET), collection_ref: None }]
+        } else {
+            target.tabs
+        };
+        workspace.active_tab_id = target.active_tab_id;
+        workspace.next_tab_id = target.next_tab_id;
+        workspace.selected_env_index = target.selected_env_index;
+        workspace.active_view = AppView::Collections;
+    }
+}
+
+pub fn create_workspace(app_data: &mut AppData, workspace: &mut Workspace, name: String) {
+    let current = WorkspaceEntry {
+        id: app_data.active_workspace_id.clone(),
+        name: app_data.active_workspace_name.clone(),
+        collections: app_data.collections.clone(),
+        environments: app_data.environments.clone(),
+        history: app_data.history.clone(),
+        tabs: workspace.tabs.clone(),
+        active_tab_id: workspace.active_tab_id,
+        next_tab_id: workspace.next_tab_id,
+        selected_env_index: workspace.selected_env_index,
+    };
+    if let Some(pos) = app_data.other_workspaces.iter().position(|w| w.id == current.id) {
+        app_data.other_workspaces[pos] = current;
+    } else {
+        app_data.other_workspaces.push(current);
+    }
+    app_data.active_workspace_id = new_workspace_id();
+    app_data.active_workspace_name = name;
+    app_data.collections = vec![];
+    app_data.environments = vec![];
+    app_data.history = vec![];
+    workspace.tabs = vec![Tab { id: 1, request: RequestState::new(HttpMethod::GET), collection_ref: None }];
+    workspace.active_tab_id = 1;
+    workspace.next_tab_id = 2;
+    workspace.selected_env_index = None;
+    workspace.active_view = AppView::Collections;
 }
