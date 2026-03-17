@@ -2,11 +2,12 @@ use serde_json::Value;
 use crate::engine::models::{CollectionItem, RequestState, HttpMethod};
 
 pub fn parse_openapi(content: &str, source_url: Option<String>) -> Result<CollectionItem, String> {
-    let v: Value = if let Ok(v) = serde_json::from_str(content) {
-        v
-    } else {
-        serde_json::from_str(content).map_err(|e| format!("Failed to parse JSON: {}", e))?
-    };
+    let v: Value = serde_json::from_str(content)
+        .or_else(|_| {
+            let repaired = repair_json(content);
+            serde_json::from_str(&repaired)
+        })
+        .map_err(|e| format!("Failed to parse JSON: {}", e))?;
 
     let title = v["info"]["title"].as_str().unwrap_or("Imported Collection").to_string();
     let mut items = Vec::new();
@@ -18,8 +19,7 @@ pub fn parse_openapi(content: &str, source_url: Option<String>) -> Result<Collec
                 None => continue,
             };
             for (method_name, op_details) in methods_obj {
-                let method_name_str: &str = method_name;
-                let method_name_lower = method_name_str.to_lowercase();
+                let method_name_lower = method_name.to_lowercase();
                 let method = match method_name_lower.as_str() {
                     "get" => HttpMethod::GET,
                     "post" => HttpMethod::POST,
@@ -35,85 +35,69 @@ pub fn parse_openapi(content: &str, source_url: Option<String>) -> Result<Collec
 
                 let mut request = RequestState::new(method.clone());
                 request.name = summary.to_string();
-                
-                // Construct URL
-                // Use {{baseUrl}} for the host as requested by the issue
-                let base_url = "{{baseUrl}}";
-                request.url = format!("{}{}", base_url, path);
+                request.url = format!("{{{{baseUrl}}}}{}", path);
 
-                // Prepopulate Parameters (Query and Header)
-                let mut all_params = Vec::new();
-                // Parameters from path level
+                // Collect all parameters (path-level then operation-level)
+                let mut all_params: Vec<&Value> = Vec::new();
                 if let Some(path_params) = methods["parameters"].as_array() {
                     all_params.extend(path_params.iter());
                 }
-                // Parameters from operation level
                 if let Some(op_params) = op_details["parameters"].as_array() {
                     all_params.extend(op_params.iter());
                 }
 
-                for param in all_params {
+                let mut form_data: Vec<(String, String)> = Vec::new();
+                let mut body_schema: Option<&Value> = None;
+
+                for param in &all_params {
                     let name = param["name"].as_str().unwrap_or("").to_string();
                     if name.is_empty() { continue; }
-                    
-                    let r#in = param["in"].as_str().unwrap_or("query");
+
+                    let location = param["in"].as_str().unwrap_or("query");
                     let example = param["example"].as_str()
                         .or_else(|| param["schema"]["default"].as_str())
                         .or_else(|| param["schema"]["example"].as_str())
                         .map(|s| s.to_string())
-                        .unwrap_or_else(|| "".to_string());
+                        .unwrap_or_default();
 
-                    match r#in {
+                    match location {
                         "query" => request.params.push((name, example)),
                         "header" => request.headers.push((name, example)),
-                        _ => {} // path, cookie - not currently handled in RequestState
+                        "formData" => form_data.push((name, example)),
+                        "body" => body_schema = Some(&param["schema"]),
+                        _ => {}
                     }
                 }
 
-                // Prepopulate Body
+                // Build body — OpenAPI 3.0 requestBody takes priority, then Swagger 2.0 body param
                 if let Some(request_body) = op_details["requestBody"].as_object() {
-                    if let Some(content) = request_body["content"].as_object() {
-                        // Priority order for content types
+                    if let Some(content_obj) = request_body["content"].as_object() {
                         let content_types = ["application/json", "application/x-www-form-urlencoded", "text/plain"];
                         for ct in content_types {
-                            if let Some(media_type) = content.get(ct) {
-                                // 1. Check for example
-                                if let Some(example) = media_type["example"].as_str() {
-                                    request.body = Some(example.to_string());
-                                } else if media_type["example"].is_object() || media_type["example"].is_array() {
-                                    request.body = Some(serde_json::to_string_pretty(&media_type["example"]).unwrap_or_default());
-                                }
-                                // 2. Check for examples (plural)
-                                else if let Some(examples) = media_type["examples"].as_object() {
-                                    if let Some((_, first_example)) = examples.iter().next() {
-                                        if let Some(value) = first_example["value"].as_str() {
-                                            request.body = Some(value.to_string());
-                                        } else if !first_example["value"].is_null() {
-                                            request.body = Some(serde_json::to_string_pretty(&first_example["value"]).unwrap_or_default());
-                                        }
-                                    }
-                                }
-                                // 3. Check for schema default/example
-                                else if let Some(schema) = media_type["schema"].as_object() {
-                                    if let Some(example) = schema.get("example").or_else(|| schema.get("default")) {
-                                        request.body = Some(serde_json::to_string_pretty(example).unwrap_or_default());
-                                    } else {
-                                        // 4. Generate from schema
-                                        let sample = generate_sample_from_schema(&media_type["schema"], &v);
-                                        if !sample.is_null() {
-                                            request.body = Some(serde_json::to_string_pretty(&sample).unwrap_or_default());
-                                        }
-                                    }
-                                }
-                                
-                                // Add Content-Type header if body is present
+                            if let Some(media_type) = content_obj.get(ct) {
+                                request.body = extract_body_from_media_type(media_type, &v);
                                 if request.body.is_some() {
                                     request.headers.push(("Content-Type".to_string(), ct.to_string()));
+                                    break;
                                 }
-                                break;
                             }
                         }
                     }
+                } else if let Some(schema) = body_schema {
+                    // Swagger 2.0 body parameter
+                    let ct = swagger_content_type(op_details, &v);
+                    request.body = extract_body_from_schema(schema, &v);
+                    if request.body.is_some() {
+                        request.headers.push(("Content-Type".to_string(), ct.to_string()));
+                    }
+                } else if !form_data.is_empty() {
+                    // formData parameters → URL-encoded body
+                    let body = form_data.iter()
+                        .map(|(k, v)| format!("{}={}", k, v))
+                        .collect::<Vec<_>>()
+                        .join("&");
+                    request.body = Some(body);
+                    request.headers.push(("Content-Type".to_string(), "application/x-www-form-urlencoded".to_string()));
                 }
 
                 items.push(CollectionItem::Request(summary.to_string(), request));
@@ -124,58 +108,81 @@ pub fn parse_openapi(content: &str, source_url: Option<String>) -> Result<Collec
     Ok(CollectionItem::Folder { name: title, items, source_url })
 }
 
+fn swagger_content_type<'a>(op_details: &'a Value, root: &'a Value) -> &'a str {
+    let consumes = op_details["consumes"].as_array()
+        .or_else(|| root["consumes"].as_array());
+    if let Some(arr) = consumes {
+        if let Some(ct) = arr.iter().find_map(|c| c.as_str()) {
+            return ct;
+        }
+    }
+    "application/json"
+}
+
+fn extract_body_from_media_type(media_type: &Value, root: &Value) -> Option<String> {
+    if let Some(example) = media_type["example"].as_str() {
+        return Some(example.to_string());
+    }
+    if media_type["example"].is_object() || media_type["example"].is_array() {
+        return Some(serde_json::to_string_pretty(&media_type["example"]).unwrap_or_default());
+    }
+    if let Some(examples) = media_type["examples"].as_object() {
+        if let Some((_, first)) = examples.iter().next() {
+            if let Some(val) = first["value"].as_str() {
+                return Some(val.to_string());
+            } else if !first["value"].is_null() {
+                return Some(serde_json::to_string_pretty(&first["value"]).unwrap_or_default());
+            }
+        }
+    }
+    extract_body_from_schema(&media_type["schema"], root)
+}
+
+fn extract_body_from_schema(schema: &Value, root: &Value) -> Option<String> {
+    if schema.is_null() { return None; }
+    if let Some(example) = schema.get("example").or_else(|| schema.get("default")) {
+        return Some(serde_json::to_string_pretty(example).unwrap_or_default());
+    }
+    let sample = generate_sample_from_schema(schema, root);
+    if sample.is_null() { None } else { Some(serde_json::to_string_pretty(&sample).unwrap_or_default()) }
+}
+
 fn generate_sample_from_schema(schema: &Value, root: &Value) -> Value {
     if let Some(example) = schema.get("example").or_else(|| schema.get("default")) {
         return example.clone();
     }
 
-    // Resolve $ref
+    // Resolve $ref — supports both OpenAPI 3.0 (#/components/schemas/) and Swagger 2.0 (#/definitions/)
     if let Some(ref_path) = schema["$ref"].as_str() {
-        if ref_path.starts_with("#/components/schemas/") {
-            let schema_name = &ref_path["#/components/schemas/".len()..];
-            if let Some(ref_schema) = root["components"]["schemas"][schema_name].as_object() {
-                return generate_sample_from_schema(&Value::Object(ref_schema.clone()), root);
-            }
+        if let Some(resolved) = resolve_ref(ref_path, root) {
+            return generate_sample_from_schema(resolved, root);
         }
         return Value::Null;
     }
 
-    // Handle oneOf / anyOf — pick the first non-null variant
+    // oneOf / anyOf — pick first non-null variant
     let one_of = schema["oneOf"].as_array().or_else(|| schema["anyOf"].as_array());
     if let Some(variants) = one_of {
         for variant in variants {
-            // Skip explicit null-type entries
-            if variant["type"].as_str() == Some("null") {
-                continue;
-            }
-            // Skip {"type": ["null"]} entries
+            if variant["type"].as_str() == Some("null") { continue; }
             if let Some(arr) = variant["type"].as_array() {
-                if arr.len() == 1 && arr[0].as_str() == Some("null") {
-                    continue;
-                }
+                if arr.len() == 1 && arr[0].as_str() == Some("null") { continue; }
             }
             let sample = generate_sample_from_schema(variant, root);
-            if !sample.is_null() {
-                return sample;
-            }
+            if !sample.is_null() { return sample; }
         }
         return Value::Null;
     }
 
-    // Handle allOf — merge all schemas (simplified: fold properties together)
+    // allOf — merge all schemas
     if let Some(schemas) = schema["allOf"].as_array() {
         let mut obj = serde_json::Map::new();
         for sub in schemas {
             if let Value::Object(sub_obj) = generate_sample_from_schema(sub, root) {
-                for (k, v) in sub_obj {
-                    obj.insert(k, v);
-                }
+                for (k, v) in sub_obj { obj.insert(k, v); }
             }
         }
-        if !obj.is_empty() {
-            return Value::Object(obj);
-        }
-        return Value::Null;
+        return if obj.is_empty() { Value::Null } else { Value::Object(obj) };
     }
 
     // Resolve type — OAS 3.1 allows arrays like ["string", "null"]
@@ -226,4 +233,86 @@ fn generate_sample_from_schema(schema: &Value, root: &Value) -> Value {
         "boolean" => Value::Bool(true),
         _ => Value::Null,
     }
+}
+
+fn resolve_ref<'a>(ref_path: &str, root: &'a Value) -> Option<&'a Value> {
+    if let Some(name) = ref_path.strip_prefix("#/components/schemas/") {
+        let v = &root["components"]["schemas"][name];
+        if !v.is_null() { return Some(v); }
+    }
+    if let Some(name) = ref_path.strip_prefix("#/definitions/") {
+        let v = &root["definitions"][name];
+        if !v.is_null() { return Some(v); }
+    }
+    None
+}
+
+/// Best-effort JSON repair: fixes unquoted non-JSON tokens (e.g. `12583SS`, `foo`)
+/// by quoting them as strings. Safe to run on already-valid JSON.
+fn repair_json(input: &str) -> String {
+    let mut result = String::with_capacity(input.len() + 64);
+    let chars: Vec<char> = input.chars().collect();
+    let len = chars.len();
+    let mut i = 0;
+
+    while i < len {
+        let c = chars[i];
+
+        if c == '"' {
+            // Copy JSON string verbatim, respecting escape sequences
+            result.push('"');
+            i += 1;
+            while i < len {
+                let sc = chars[i];
+                result.push(sc);
+                i += 1;
+                if sc == '\\' && i < len {
+                    result.push(chars[i]);
+                    i += 1;
+                } else if sc == '"' {
+                    break;
+                }
+            }
+        } else if c.is_ascii_alphanumeric() || c == '-' {
+            // Potential unquoted token outside a string — read it fully
+            let start = i;
+            while i < len {
+                let tc = chars[i];
+                if tc.is_ascii_alphanumeric() || tc == '.' {
+                    i += 1;
+                } else if tc == '-' || tc == '+' {
+                    if i == start {
+                        // Leading sign for a negative/positive number
+                        i += 1;
+                    } else {
+                        // Allow only after 'e'/'E' (exponential notation like 1e-5)
+                        let prev = chars[i - 1];
+                        if prev == 'e' || prev == 'E' { i += 1; } else { break; }
+                    }
+                } else {
+                    break;
+                }
+            }
+            let token: String = chars[start..i].iter().collect();
+            let is_valid = matches!(token.as_str(), "true" | "false" | "null")
+                || token.parse::<i64>().is_ok()
+                || token.parse::<f64>().is_ok();
+
+            if is_valid {
+                result.push_str(&token);
+            } else {
+                result.push('"');
+                for tc in token.chars() {
+                    if tc == '\\' || tc == '"' { result.push('\\'); }
+                    result.push(tc);
+                }
+                result.push('"');
+            }
+        } else {
+            result.push(c);
+            i += 1;
+        }
+    }
+
+    result
 }
