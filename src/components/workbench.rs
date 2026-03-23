@@ -455,7 +455,7 @@ pub fn Workbench() -> Element {
                             }
                         },
                         "Body" => {
-                            let body_text = tab.request.body.clone().unwrap_or_default();
+                            let body_text = tab.request.body.raw_content.clone();
                             rsx! {
                                 div { class: "h-full flex flex-col",
                                     textarea {
@@ -467,7 +467,12 @@ pub fn Workbench() -> Element {
                                             let active_id = ws.active_tab_id;
                                             if let Some(t) = ws.tabs.iter_mut().find(|t| t.id == active_id) {
                                                 let val = evt.value();
-                                                t.request.body = if val.is_empty() { None } else { Some(val) };
+                                                t.request.body.raw_content = val.clone();
+                                                t.request.body.body_type = if val.is_empty() {
+                                                    crate::engine::models::BodyType::None
+                                                } else {
+                                                    crate::engine::models::BodyType::Raw
+                                                };
                                             }
                                         }
                                     }

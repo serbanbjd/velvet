@@ -150,7 +150,8 @@ pub async fn send_request(client: reqwest::Client, req: RequestState, active_env
         AuthType::None => {}
     }
 
-    if let Some(body) = &req.body {
+    if req.body.body_type != crate::engine::models::BodyType::None {
+        let body = &req.body.raw_content;
         let resolved_body = match resolve_variables(body, active_env.as_ref()) {
             Ok(val) => val,
             Err(missing) => {

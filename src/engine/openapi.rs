@@ -1,5 +1,5 @@
 use serde_json::Value;
-use crate::engine::models::{CollectionItem, RequestState, HttpMethod};
+use crate::engine::models::{CollectionItem, RequestState, HttpMethod, BodyType, MultipartField, RequestBody};
 
 pub fn parse_openapi(content: &str, source_url: Option<String>) -> Result<CollectionItem, String> {
     let v: Value = serde_json::from_str(content)
@@ -46,7 +46,7 @@ pub fn parse_openapi(content: &str, source_url: Option<String>) -> Result<Collec
                     all_params.extend(op_params.iter());
                 }
 
-                let mut form_data: Vec<(String, String)> = Vec::new();
+                let mut form_data: Vec<(String, String, bool)> = Vec::new();
                 let mut body_schema: Option<&Value> = None;
 
                 for param in &all_params {
@@ -57,13 +57,17 @@ pub fn parse_openapi(content: &str, source_url: Option<String>) -> Result<Collec
                     let example = param["example"].as_str()
                         .or_else(|| param["schema"]["default"].as_str())
                         .or_else(|| param["schema"]["example"].as_str())
+                        .or_else(|| param["default"].as_str())
                         .map(|s| s.to_string())
                         .unwrap_or_default();
 
                     match location {
                         "query" => request.params.push((name, example)),
                         "header" => request.headers.push((name, example)),
-                        "formData" => form_data.push((name, example)),
+                        "formData" => {
+                            let is_file = param["type"].as_str() == Some("file");
+                            form_data.push((name, example, is_file));
+                        }
                         "body" => body_schema = Some(&param["schema"]),
                         _ => {}
                     }
@@ -72,11 +76,11 @@ pub fn parse_openapi(content: &str, source_url: Option<String>) -> Result<Collec
                 // Build body — OpenAPI 3.0 requestBody takes priority, then Swagger 2.0 body param
                 if let Some(request_body) = op_details["requestBody"].as_object() {
                     if let Some(content_obj) = request_body["content"].as_object() {
-                        let content_types = ["application/json", "application/x-www-form-urlencoded", "text/plain"];
+                        let content_types = ["application/json", "application/x-www-form-urlencoded", "multipart/form-data", "text/plain"];
                         for ct in content_types {
                             if let Some(media_type) = content_obj.get(ct) {
-                                request.body = extract_body_from_media_type(media_type, &v);
-                                if request.body.is_some() {
+                                request.body = extract_body_from_media_type(ct, media_type, &v);
+                                if request.body.body_type != BodyType::None {
                                     request.headers.push(("Content-Type".to_string(), ct.to_string()));
                                     break;
                                 }
@@ -86,18 +90,28 @@ pub fn parse_openapi(content: &str, source_url: Option<String>) -> Result<Collec
                 } else if let Some(schema) = body_schema {
                     // Swagger 2.0 body parameter
                     let ct = swagger_content_type(op_details, &v);
-                    request.body = extract_body_from_schema(schema, &v);
-                    if request.body.is_some() {
+                    request.body.body_type = BodyType::Raw;
+                    request.body.raw_content = extract_raw_body_from_schema(schema, &v).unwrap_or_default();
+                    if !request.body.raw_content.is_empty() {
                         request.headers.push(("Content-Type".to_string(), ct.to_string()));
                     }
                 } else if !form_data.is_empty() {
                     // formData parameters → URL-encoded body
-                    let body = form_data.iter()
-                        .map(|(k, v)| format!("{}={}", k, v))
-                        .collect::<Vec<_>>()
-                        .join("&");
-                    request.body = Some(body);
-                    request.headers.push(("Content-Type".to_string(), "application/x-www-form-urlencoded".to_string()));
+                    let ct = swagger_content_type(op_details, &v);
+                    if ct == "multipart/form-data" {
+                        request.body.body_type = BodyType::Multipart;
+                        for (name, val, is_file) in form_data {
+                            request.body.multipart_fields.push(MultipartField {
+                                key: name,
+                                value: val,
+                                is_file,
+                            });
+                        }
+                    } else {
+                        request.body.body_type = BodyType::UrlEncoded;
+                        request.body.url_encoded_fields = form_data.into_iter().map(|(n, v, _)| (n, v)).collect();
+                    }
+                    request.headers.push(("Content-Type".to_string(), ct.to_string()));
                 }
 
                 items.push(CollectionItem::Request(summary.to_string(), request));
@@ -119,26 +133,94 @@ fn swagger_content_type<'a>(op_details: &'a Value, root: &'a Value) -> &'a str {
     "application/json"
 }
 
-fn extract_body_from_media_type(media_type: &Value, root: &Value) -> Option<String> {
-    if let Some(example) = media_type["example"].as_str() {
-        return Some(example.to_string());
-    }
-    if media_type["example"].is_object() || media_type["example"].is_array() {
-        return Some(serde_json::to_string_pretty(&media_type["example"]).unwrap_or_default());
-    }
-    if let Some(examples) = media_type["examples"].as_object() {
-        if let Some((_, first)) = examples.iter().next() {
-            if let Some(val) = first["value"].as_str() {
-                return Some(val.to_string());
-            } else if !first["value"].is_null() {
-                return Some(serde_json::to_string_pretty(&first["value"]).unwrap_or_default());
+fn extract_body_from_media_type(ct: &str, media_type: &Value, root: &Value) -> RequestBody {
+    let mut body = RequestBody::default();
+
+    match ct {
+        "application/json" | "text/plain" => {
+            body.body_type = BodyType::Raw;
+            if let Some(example) = media_type["example"].as_str() {
+                body.raw_content = example.to_string();
+            } else if media_type["example"].is_object() || media_type["example"].is_array() {
+                body.raw_content = serde_json::to_string_pretty(&media_type["example"]).unwrap_or_default();
+            } else if let Some(examples) = media_type["examples"].as_object() {
+                if let Some((_, first)) = examples.iter().next() {
+                    if let Some(val) = first["value"].as_str() {
+                        body.raw_content = val.to_string();
+                    } else if !first["value"].is_null() {
+                        body.raw_content = serde_json::to_string_pretty(&first["value"]).unwrap_or_default();
+                    }
+                }
+            } else {
+                body.raw_content = extract_raw_body_from_schema(&media_type["schema"], root).unwrap_or_default();
             }
         }
+        "application/x-www-form-urlencoded" => {
+            body.body_type = BodyType::UrlEncoded;
+            let schema = &media_type["schema"];
+            let resolved_schema = if let Some(ref_path) = schema["$ref"].as_str() {
+                resolve_ref(ref_path, root).unwrap_or(schema)
+            } else {
+                schema
+            };
+            if let Some(properties) = resolved_schema["properties"].as_object() {
+                for (name, prop_schema) in properties {
+                    let example = prop_schema["example"].as_str()
+                        .or_else(|| prop_schema["default"].as_str())
+                        .map(|s| s.to_string())
+                        .unwrap_or_else(|| {
+                            let sample = generate_sample_from_schema(prop_schema, root);
+                            if sample.is_string() {
+                                sample.as_str().unwrap().to_string()
+                            } else if !sample.is_null() {
+                                sample.to_string()
+                            } else {
+                                "string".to_string()
+                            }
+                        });
+                    body.url_encoded_fields.push((name.clone(), example));
+                }
+            }
+        }
+        "multipart/form-data" => {
+            body.body_type = BodyType::Multipart;
+            let schema = &media_type["schema"];
+            let resolved_schema = if let Some(ref_path) = schema["$ref"].as_str() {
+                resolve_ref(ref_path, root).unwrap_or(schema)
+            } else {
+                schema
+            };
+            if let Some(properties) = resolved_schema["properties"].as_object() {
+                for (name, prop_schema) in properties {
+                    let is_file = prop_schema["format"].as_str() == Some("binary") || prop_schema["format"].as_str() == Some("base64");
+                    let example = prop_schema["example"].as_str()
+                        .or_else(|| prop_schema["default"].as_str())
+                        .map(|s| s.to_string())
+                        .unwrap_or_else(|| {
+                            let sample = generate_sample_from_schema(prop_schema, root);
+                            if sample.is_string() {
+                                sample.as_str().unwrap().to_string()
+                            } else if !sample.is_null() {
+                                sample.to_string()
+                            } else {
+                                "string".to_string()
+                            }
+                        });
+                    body.multipart_fields.push(MultipartField {
+                        key: name.clone(),
+                        value: example,
+                        is_file,
+                    });
+                }
+            }
+        }
+        _ => {}
     }
-    extract_body_from_schema(&media_type["schema"], root)
+
+    body
 }
 
-fn extract_body_from_schema(schema: &Value, root: &Value) -> Option<String> {
+fn extract_raw_body_from_schema(schema: &Value, root: &Value) -> Option<String> {
     if schema.is_null() { return None; }
     if let Some(example) = schema.get("example").or_else(|| schema.get("default")) {
         return Some(serde_json::to_string_pretty(example).unwrap_or_default());
@@ -315,4 +397,129 @@ fn repair_json(input: &str) -> String {
     }
 
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::models::{BodyType, CollectionItem};
+
+    #[test]
+    fn test_parse_multipart_openapi() {
+        let content = r#"{
+          "openapi": "3.0.0",
+          "info": {
+            "title": "Multipart Test",
+            "version": "1.0.0"
+          },
+          "paths": {
+            "/upload": {
+              "post": {
+                "summary": "Upload a file",
+                "requestBody": {
+                  "content": {
+                    "multipart/form-data": {
+                      "schema": {
+                        "type": "object",
+                        "properties": {
+                          "file": {
+                            "type": "string",
+                            "format": "binary"
+                          },
+                          "description": {
+                            "type": "string",
+                            "default": "A test file"
+                          }
+                        }
+                      }
+                    }
+                  }
+                },
+                "responses": {
+                  "200": { "description": "OK" }
+                }
+              }
+            }
+          }
+        }"#;
+
+        let result = parse_openapi(content, None).unwrap();
+        if let CollectionItem::Folder { items, .. } = result {
+            assert_eq!(items.len(), 1);
+            if let CollectionItem::Request(_, request) = &items[0] {
+                assert_eq!(request.body.body_type, BodyType::Multipart);
+                assert_eq!(request.body.multipart_fields.len(), 2);
+                
+                let file_field = request.body.multipart_fields.iter().find(|f| f.key == "file").unwrap();
+                assert!(file_field.is_file);
+                
+                let desc_field = request.body.multipart_fields.iter().find(|f| f.key == "description").unwrap();
+                assert!(!desc_field.is_file);
+                assert_eq!(desc_field.value, "A test file");
+            } else {
+                panic!("Expected Request item");
+            }
+        } else {
+            panic!("Expected Folder");
+        }
+    }
+
+    #[test]
+    fn test_parse_urlencoded_openapi() {
+        let content = r#"{
+          "openapi": "3.0.0",
+          "info": {
+            "title": "Urlencoded Test",
+            "version": "1.0.0"
+          },
+          "paths": {
+            "/login": {
+              "post": {
+                "summary": "Login",
+                "requestBody": {
+                  "content": {
+                    "application/x-www-form-urlencoded": {
+                      "schema": {
+                        "type": "object",
+                        "properties": {
+                          "username": {
+                            "type": "string",
+                            "default": "user1"
+                          },
+                          "password": {
+                            "type": "string",
+                            "default": "pass"
+                          }
+                        }
+                      }
+                    }
+                  }
+                },
+                "responses": {
+                  "200": { "description": "OK" }
+                }
+              }
+            }
+          }
+        }"#;
+
+        let result = parse_openapi(content, None).unwrap();
+        if let CollectionItem::Folder { items, .. } = result {
+            assert_eq!(items.len(), 1);
+            if let CollectionItem::Request(_, request) = &items[0] {
+                assert_eq!(request.body.body_type, BodyType::UrlEncoded);
+                assert_eq!(request.body.url_encoded_fields.len(), 2);
+                
+                let username_field = request.body.url_encoded_fields.iter().find(|(k, _)| k == "username").unwrap();
+                assert_eq!(username_field.1, "user1");
+                
+                let password_field = request.body.url_encoded_fields.iter().find(|(k, _)| k == "password").unwrap();
+                assert_eq!(password_field.1, "pass");
+            } else {
+                panic!("Expected Request item");
+            }
+        } else {
+            panic!("Expected Folder");
+        }
+    }
 }
