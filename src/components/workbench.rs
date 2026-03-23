@@ -1,5 +1,5 @@
 use dioxus::prelude::*;
-use crate::engine::models::{Workspace, AppData, HttpMethod, CollectionItem, AuthType};
+use crate::engine::models::{Workspace, AppData, HttpMethod, CollectionItem, AuthType, BodyType, MultipartField};
 use crate::engine::networking::send_request;
 
 #[component]
@@ -455,26 +455,244 @@ pub fn Workbench() -> Element {
                             }
                         },
                         "Body" => {
-                            let body_text = tab.request.body.raw_content.clone();
+                            let current_body_type = tab.request.body.body_type.clone();
                             rsx! {
-                                div { class: "h-full flex flex-col",
-                                    textarea {
-                                        class: "flex-1 bg-slate-800 border border-slate-700 text-slate-200 px-3 py-2 rounded focus:outline-none focus:border-blue-500 font-mono resize-none",
-                                        placeholder: "Request body (e.g. JSON)...",
-                                        value: "{body_text}",
-                                        oninput: move |evt| {
-                                            let mut ws = workspace.write();
-                                            let active_id = ws.active_tab_id;
-                                            if let Some(t) = ws.tabs.iter_mut().find(|t| t.id == active_id) {
-                                                let val = evt.value();
-                                                t.request.body.raw_content = val.clone();
-                                                t.request.body.body_type = if val.is_empty() {
-                                                    crate::engine::models::BodyType::None
-                                                } else {
-                                                    crate::engine::models::BodyType::Raw
-                                                };
+                                div { class: "h-full flex flex-col space-y-4",
+                                    // Body Type Selector
+                                    div { class: "flex space-x-3 text-[0.75rem] text-slate-400 pb-2 border-b border-slate-800",
+                                        for bt in [
+                                            (BodyType::None, "none"),
+                                            (BodyType::Multipart, "form-data"),
+                                            (BodyType::UrlEncoded, "x-www-form-urlencoded"),
+                                            (BodyType::Raw, "raw"),
+                                            (BodyType::Binary, "binary"),
+                                        ] {
+                                            {
+                                                let is_active = current_body_type == bt.0;
+                                                let bt_type = bt.0.clone();
+                                                rsx! {
+                                                    label { class: "flex items-center space-x-1 cursor-pointer hover:text-slate-200",
+                                                        input {
+                                                            type: "radio",
+                                                            name: "body_type",
+                                                            checked: is_active,
+                                                            onchange: move |_| {
+                                                                let mut ws = workspace.write();
+                                                                let active_id = ws.active_tab_id;
+                                                                if let Some(t) = ws.tabs.iter_mut().find(|t| t.id == active_id) {
+                                                                    t.request.body.body_type = bt_type.clone();
+                                                                }
+                                                            }
+                                                        }
+                                                        span { class: if is_active { "text-blue-400 font-medium" } else { "" }, "{bt.1}" }
+                                                    }
+                                                }
                                             }
                                         }
+                                    }
+
+                                    // Body Content based on type
+                                    match current_body_type {
+                                        BodyType::None => rsx! {
+                                            div { class: "flex-1 flex items-center justify-center text-slate-600 italic",
+                                                "This request does not have a body"
+                                            }
+                                        },
+                                        BodyType::Raw => rsx! {
+                                            textarea {
+                                                class: "flex-1 bg-slate-800 border border-slate-700 text-slate-200 px-3 py-2 rounded focus:outline-none focus:border-blue-500 font-mono resize-none h-64",
+                                                placeholder: "Request body (e.g. JSON)...",
+                                                value: "{tab.request.body.raw_content}",
+                                                oninput: move |evt| {
+                                                    let mut ws = workspace.write();
+                                                    let active_id = ws.active_tab_id;
+                                                    if let Some(t) = ws.tabs.iter_mut().find(|t| t.id == active_id) {
+                                                        t.request.body.raw_content = evt.value();
+                                                    }
+                                                }
+                                            }
+                                        },
+                                        BodyType::Multipart => {
+                                            let fields = tab.request.body.multipart_fields.clone();
+                                            rsx! {
+                                                div { class: "space-y-2",
+                                                    for (i, field) in fields.iter().enumerate() {
+                                                        div {
+                                                            key: "multipart-{i}",
+                                                            class: "flex space-x-2 items-center",
+                                                            input {
+                                                                class: "bg-slate-800 border border-slate-700 text-slate-200 px-2 py-1 rounded focus:outline-none focus:border-blue-500 font-mono w-1/4 text-xs",
+                                                                placeholder: "Key",
+                                                                value: "{field.key}",
+                                                                oninput: move |evt| {
+                                                                    let mut ws = workspace.write();
+                                                                    let active_id = ws.active_tab_id;
+                                                                    if let Some(t) = ws.tabs.iter_mut().find(|t| t.id == active_id) {
+                                                                        t.request.body.multipart_fields[i].key = evt.value();
+                                                                    }
+                                                                }
+                                                            }
+                                                            select {
+                                                                class: "bg-slate-800 border border-slate-700 text-slate-400 px-1 py-1 rounded focus:outline-none text-[0.65rem]",
+                                                                value: if field.is_file { "File" } else { "Text" },
+                                                                onchange: move |evt| {
+                                                                    let mut ws = workspace.write();
+                                                                    let active_id = ws.active_tab_id;
+                                                                    if let Some(t) = ws.tabs.iter_mut().find(|t| t.id == active_id) {
+                                                                        t.request.body.multipart_fields[i].is_file = evt.value() == "File";
+                                                                        // Clear value when switching types to avoid confusion
+                                                                        t.request.body.multipart_fields[i].value = String::new();
+                                                                    }
+                                                                },
+                                                                option { value: "Text", "Text" }
+                                                                option { value: "File", "File" }
+                                                            }
+                                                            if field.is_file {
+                                                                button {
+                                                                    class: "flex-1 bg-slate-800 border border-slate-700 text-slate-300 px-3 py-1 rounded hover:bg-slate-700 transition-colors text-left text-xs truncate",
+                                                                    onclick: move |_| {
+                                                                        let mut ws_clone = workspace.clone();
+                                                                        spawn(async move {
+                                                                            if let Some(handle) = rfd::AsyncFileDialog::new().pick_file().await {
+                                                                                let path = handle.path().to_string_lossy().to_string();
+                                                                                let mut ws = ws_clone.write();
+                                                                                let active_id = ws.active_tab_id;
+                                                                                if let Some(t) = ws.tabs.iter_mut().find(|t| t.id == active_id) {
+                                                                                    if let Some(f) = t.request.body.multipart_fields.get_mut(i) {
+                                                                                        f.value = path;
+                                                                                    }
+                                                                                }
+                                                                            }
+                                                                        });
+                                                                    },
+                                                                    if field.value.is_empty() { "Select File..." } else { "{field.value}" }
+                                                                }
+                                                            } else {
+                                                                input {
+                                                                    class: "bg-slate-800 border border-slate-700 text-slate-200 px-3 py-1 rounded focus:outline-none focus:border-blue-500 font-mono flex-1 text-xs",
+                                                                    placeholder: "Value",
+                                                                    value: "{field.value}",
+                                                                    oninput: move |evt| {
+                                                                        let mut ws = workspace.write();
+                                                                        let active_id = ws.active_tab_id;
+                                                                        if let Some(t) = ws.tabs.iter_mut().find(|t| t.id == active_id) {
+                                                                            t.request.body.multipart_fields[i].value = evt.value();
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+                                                            button {
+                                                                class: "text-red-400 hover:text-red-300 px-2",
+                                                                onclick: move |_| {
+                                                                    let mut ws = workspace.write();
+                                                                    let active_id = ws.active_tab_id;
+                                                                    if let Some(t) = ws.tabs.iter_mut().find(|t| t.id == active_id) {
+                                                                        t.request.body.multipart_fields.remove(i);
+                                                                    }
+                                                                },
+                                                                "✕"
+                                                            }
+                                                        }
+                                                    }
+                                                    button {
+                                                        class: "text-blue-400 hover:text-blue-300 text-xs mt-2",
+                                                        onclick: move |_| {
+                                                            let mut ws = workspace.write();
+                                                            let active_id = ws.active_tab_id;
+                                                            if let Some(t) = ws.tabs.iter_mut().find(|t| t.id == active_id) {
+                                                                t.request.body.multipart_fields.push(MultipartField {
+                                                                    key: String::new(),
+                                                                    value: String::new(),
+                                                                    is_file: false,
+                                                                });
+                                                            }
+                                                        },
+                                                        "+ Add Field"
+                                                    }
+                                                }
+                                            }
+                                        },
+                                        BodyType::UrlEncoded => {
+                                            let fields = tab.request.body.url_encoded_fields.clone();
+                                            rsx! {
+                                                div { class: "space-y-2",
+                                                    for (i, (k, v)) in fields.iter().enumerate() {
+                                                        div {
+                                                            key: "urlencoded-{i}",
+                                                            class: "flex space-x-2",
+                                                            input {
+                                                                class: "bg-slate-800 border border-slate-700 text-slate-200 px-3 py-1 rounded focus:outline-none focus:border-blue-500 font-mono w-1/3 text-xs",
+                                                                placeholder: "Key",
+                                                                value: "{k}",
+                                                                oninput: move |evt| {
+                                                                    let mut ws = workspace.write();
+                                                                    let active_id = ws.active_tab_id;
+                                                                    if let Some(t) = ws.tabs.iter_mut().find(|t| t.id == active_id) {
+                                                                        t.request.body.url_encoded_fields[i].0 = evt.value();
+                                                                    }
+                                                                }
+                                                            }
+                                                            input {
+                                                                class: "bg-slate-800 border border-slate-700 text-slate-200 px-3 py-1 rounded focus:outline-none focus:border-blue-500 font-mono flex-1 text-xs",
+                                                                placeholder: "Value",
+                                                                value: "{v}",
+                                                                oninput: move |evt| {
+                                                                    let mut ws = workspace.write();
+                                                                    let active_id = ws.active_tab_id;
+                                                                    if let Some(t) = ws.tabs.iter_mut().find(|t| t.id == active_id) {
+                                                                        t.request.body.url_encoded_fields[i].1 = evt.value();
+                                                                    }
+                                                                }
+                                                            }
+                                                            button {
+                                                                class: "text-red-400 hover:text-red-300 px-2",
+                                                                onclick: move |_| {
+                                                                    let mut ws = workspace.write();
+                                                                    let active_id = ws.active_tab_id;
+                                                                    if let Some(t) = ws.tabs.iter_mut().find(|t| t.id == active_id) {
+                                                                        t.request.body.url_encoded_fields.remove(i);
+                                                                    }
+                                                                },
+                                                                "✕"
+                                                            }
+                                                        }
+                                                    }
+                                                    button {
+                                                        class: "text-blue-400 hover:text-blue-300 text-xs mt-2",
+                                                        onclick: move |_| {
+                                                            let mut ws = workspace.write();
+                                                            let active_id = ws.active_tab_id;
+                                                            if let Some(t) = ws.tabs.iter_mut().find(|t| t.id == active_id) {
+                                                                t.request.body.url_encoded_fields.push((String::new(), String::new()));
+                                                            }
+                                                        },
+                                                        "+ Add Parameter"
+                                                    }
+                                                }
+                                            }
+                                        },
+                                        BodyType::Binary => rsx! {
+                                            div { class: "flex flex-col space-y-2",
+                                                span { class: "text-xs text-slate-500", "Select a file to send as binary data" }
+                                                button {
+                                                    class: "bg-slate-800 border border-slate-700 text-slate-300 px-4 py-2 rounded hover:bg-slate-700 transition-colors text-left text-sm truncate font-mono",
+                                                    onclick: move |_| {
+                                                        let mut ws_clone = workspace.clone();
+                                                        spawn(async move {
+                                                            if let Some(handle) = rfd::AsyncFileDialog::new().pick_file().await {
+                                                                let path = handle.path().to_string_lossy().to_string();
+                                                                let mut ws = ws_clone.write();
+                                                                let active_id = ws.active_tab_id;
+                                                                if let Some(t) = ws.tabs.iter_mut().find(|t| t.id == active_id) {
+                                                                    t.request.body.binary_file_path = path;
+                                                                }
+                                                            }
+                                                        });
+                                                    },
+                                                    if tab.request.body.binary_file_path.is_empty() { "Select File..." } else { "{tab.request.body.binary_file_path}" }
+                                                }
+                                            }
+                                        },
                                     }
                                 }
                             }
