@@ -91,6 +91,44 @@ impl Default for AppData {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub enum BodyType {
+    #[default]
+    None,
+    Multipart,
+    UrlEncoded,
+    Raw,
+    Binary,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MultipartField {
+    pub key: String,
+    pub value: String,
+    pub is_file: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RequestBody {
+    pub body_type: BodyType,
+    pub raw_content: String,
+    pub multipart_fields: Vec<MultipartField>,
+    pub url_encoded_fields: Vec<(String, String)>,
+    pub binary_file_path: String,
+}
+
+impl Default for RequestBody {
+    fn default() -> Self {
+        Self {
+            body_type: BodyType::None,
+            raw_content: String::new(),
+            multipart_fields: Vec::new(),
+            url_encoded_fields: Vec::new(),
+            binary_file_path: String::new(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RequestState {
     pub name: String,
@@ -99,7 +137,8 @@ pub struct RequestState {
     #[serde(default)]
     pub params: Vec<(String, String)>,
     pub headers: Vec<(String, String)>,
-    pub body: Option<String>,
+    #[serde(default)]
+    pub body: RequestBody,
     pub auth: AuthConfig,
     pub response: Option<ResponseData>,
     #[serde(skip)]
@@ -114,7 +153,7 @@ impl RequestState {
             url: String::new(),
             params: Vec::new(),
             headers: Vec::new(),
-            body: None,
+            body: RequestBody::default(),
             auth: AuthConfig::default(),
             response: None,
             is_loading: false,
