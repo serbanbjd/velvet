@@ -77,6 +77,11 @@ pub async fn send_request(client: reqwest::Client, req: RequestState, active_env
     }
 
     for (k, v) in &req.headers {
+        if (req.body.body_type == BodyType::Multipart || req.body.body_type == BodyType::UrlEncoded) 
+            && k.to_lowercase() == "content-type" 
+        {
+            continue;
+        }
         let resolved_k = match resolve_variables(k, active_env.as_ref()) {
             Ok(val) => val,
             Err(missing) => {
