@@ -1,4 +1,4 @@
-use crate::engine::models::{RequestState, ResponseData, Environment, HttpMethod, AuthType};
+use crate::engine::models::{RequestState, ResponseData, Environment, HttpMethod, AuthType, BodyType};
 use crate::engine::resolver::resolve_variables;
 
 pub async fn send_request(client: reqwest::Client, req: RequestState, active_env: Option<Environment>) -> ResponseData {
@@ -150,21 +150,138 @@ pub async fn send_request(client: reqwest::Client, req: RequestState, active_env
         AuthType::None => {}
     }
 
-    if req.body.body_type != crate::engine::models::BodyType::None {
-        let body = &req.body.raw_content;
-        let resolved_body = match resolve_variables(body, active_env.as_ref()) {
-            Ok(val) => val,
-            Err(missing) => {
-                return ResponseData {
-                    status: 0,
-                    status_text: "Error".to_string(),
-                    body: format!("Request failed: the following variables are not defined: {}", missing.join(", ")),
-                    time_ms: 0,
-                    size_bytes: 0,
+    match &req.body.body_type {
+        BodyType::Multipart => {
+            let mut form = reqwest::multipart::Form::new();
+            for field in &req.body.multipart_fields {
+                let resolved_k = match resolve_variables(&field.key, active_env.as_ref()) {
+                    Ok(val) => val,
+                    Err(missing) => {
+                        return ResponseData {
+                            status: 0,
+                            status_text: "Error".to_string(),
+                            body: format!("Request failed: the following variables are not defined: {}", missing.join(", ")),
+                            time_ms: 0,
+                            size_bytes: 0,
+                        };
+                    }
                 };
+                let resolved_v = match resolve_variables(&field.value, active_env.as_ref()) {
+                    Ok(val) => val,
+                    Err(missing) => {
+                        return ResponseData {
+                            status: 0,
+                            status_text: "Error".to_string(),
+                            body: format!("Request failed: the following variables are not defined: {}", missing.join(", ")),
+                            time_ms: 0,
+                            size_bytes: 0,
+                        };
+                    }
+                };
+
+                if field.is_file {
+                    match std::fs::read(&resolved_v) {
+                        Ok(bytes) => {
+                            let filename = std::path::Path::new(&resolved_v)
+                                .file_name()
+                                .and_then(|n| n.to_str())
+                                .unwrap_or("file")
+                                .to_string();
+                            form = form.part(resolved_k, reqwest::multipart::Part::bytes(bytes).file_name(filename));
+                        }
+                        Err(e) => {
+                            return ResponseData {
+                                status: 0,
+                                status_text: "Error".to_string(),
+                                body: format!("Request failed: failed to read file '{}': {}", resolved_v, e),
+                                time_ms: 0,
+                                size_bytes: 0,
+                            };
+                        }
+                    }
+                } else {
+                    form = form.text(resolved_k, resolved_v);
+                }
             }
-        };
-        request_builder = request_builder.body(resolved_body);
+            request_builder = request_builder.multipart(form);
+        }
+        BodyType::UrlEncoded => {
+            let mut fields = Vec::new();
+            for (k, v) in &req.body.url_encoded_fields {
+                let resolved_k = match resolve_variables(k, active_env.as_ref()) {
+                    Ok(val) => val,
+                    Err(missing) => {
+                        return ResponseData {
+                            status: 0,
+                            status_text: "Error".to_string(),
+                            body: format!("Request failed: the following variables are not defined: {}", missing.join(", ")),
+                            time_ms: 0,
+                            size_bytes: 0,
+                        };
+                    }
+                };
+                let resolved_v = match resolve_variables(v, active_env.as_ref()) {
+                    Ok(val) => val,
+                    Err(missing) => {
+                        return ResponseData {
+                            status: 0,
+                            status_text: "Error".to_string(),
+                            body: format!("Request failed: the following variables are not defined: {}", missing.join(", ")),
+                            time_ms: 0,
+                            size_bytes: 0,
+                        };
+                    }
+                };
+                fields.push((resolved_k, resolved_v));
+            }
+            request_builder = request_builder.form(&fields);
+        }
+        BodyType::Binary => {
+            let resolved_path = match resolve_variables(&req.body.binary_file_path, active_env.as_ref()) {
+                Ok(val) => val,
+                Err(missing) => {
+                    return ResponseData {
+                        status: 0,
+                        status_text: "Error".to_string(),
+                        body: format!("Request failed: the following variables are not defined: {}", missing.join(", ")),
+                        time_ms: 0,
+                        size_bytes: 0,
+                    };
+                }
+            };
+            if !resolved_path.is_empty() {
+                match std::fs::read(&resolved_path) {
+                    Ok(bytes) => {
+                        request_builder = request_builder.body(bytes);
+                    }
+                    Err(e) => {
+                        return ResponseData {
+                            status: 0,
+                            status_text: "Error".to_string(),
+                            body: format!("Request failed: failed to read file '{}': {}", resolved_path, e),
+                            time_ms: 0,
+                            size_bytes: 0,
+                        };
+                    }
+                }
+            }
+        }
+        BodyType::Raw => {
+            let resolved_body = match resolve_variables(&req.body.raw_content, active_env.as_ref()) {
+                Ok(val) => val,
+                Err(missing) => {
+                    return ResponseData {
+                        status: 0,
+                        status_text: "Error".to_string(),
+                        body: format!("Request failed: the following variables are not defined: {}", missing.join(", ")),
+                        time_ms: 0,
+                        size_bytes: 0,
+                    };
+                }
+            };
+            request_builder = request_builder.body(resolved_body);
+        }
+        BodyType::None => {}
     }
 
     let start_time = web_time::Instant::now();
