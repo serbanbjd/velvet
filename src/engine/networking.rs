@@ -82,6 +82,15 @@ pub async fn send_request(client: reqwest::Client, req: RequestState, active_env
         {
             continue;
         }
+
+        // Skip common authentication headers if a dedicated Auth type is active to avoid conflicts
+        if req.auth.auth_type != AuthType::None {
+            let k_lower = k.to_lowercase();
+            if k_lower == "authorization" || k_lower == "authentication" {
+                continue;
+            }
+        }
+
         let resolved_k = match resolve_variables(k, active_env.as_ref()) {
             Ok(val) => val,
             Err(missing) => {

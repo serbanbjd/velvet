@@ -1,5 +1,5 @@
 use dioxus::prelude::*;
-use crate::engine::models::{Workspace, AppData, HttpMethod, CollectionItem, AuthType, BodyType, MultipartField};
+use crate::engine::models::{Workspace, AppData, HttpMethod, CollectionItem, AuthType, BodyType, MultipartField, update_request_at_path, update_request_name_at_path};
 use crate::engine::networking::send_request;
 
 #[component]
@@ -32,23 +32,10 @@ pub fn Workbench() -> Element {
                                     t.request.name = new_name.clone();
                                     
                                     // Update in AppData if it's a collection request
-                                    if let Some((folder_name, old_req_name)) = t.collection_ref.clone() {
+                                    if let Some((folder_path, old_req_name)) = t.collection_ref.clone() {
                                         let mut data = app_data.write();
-                                        for item in data.collections.iter_mut() {
-                                            if let CollectionItem::Folder { name: fname, items: children, .. } = item {
-                                                if *fname == folder_name {
-                                                    for child in children.iter_mut() {
-                                                        if let CollectionItem::Request(n, r) = child {
-                                                            if *n == old_req_name {
-                                                                *n = new_name.clone();
-                                                                r.name = new_name.clone();
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                        t.collection_ref = Some((folder_name, new_name.clone()));
+                                        update_request_name_at_path(&mut data.collections, &folder_path, "", &old_req_name, &new_name);
+                                        t.collection_ref = Some((folder_path, new_name.clone()));
                                     }
                                 }
                             },
@@ -156,25 +143,16 @@ pub fn Workbench() -> Element {
                         {
                             let folder = save_folder.clone();
                             let req_name = save_req_name.clone();
-                            let req_snap = tab.request.clone();
                             rsx! {
                                 button {
                                     class: "bg-green-600 hover:bg-green-500 text-white px-3 py-1.5 text-[0.7rem] rounded font-bold transition-colors",
                                     onclick: move |_| {
-                                        let folder = folder.clone();
-                                        let req_name = req_name.clone();
-                                        let req_snap = req_snap.clone();
-                                        let mut data = app_data.write();
-                                        for item in data.collections.iter_mut() {
-                                            if let CollectionItem::Folder { name: fname, items: children, .. } = item {
-                                                if *fname == folder {
-                                                    for child in children.iter_mut() {
-                                                        if let CollectionItem::Request(n, r) = child {
-                                                            if *n == req_name { *r = req_snap.clone(); }
-                                                        }
-                                                    }
-                                                }
-                                            }
+                                        let mut ws = workspace.write();
+                                        let active_id = ws.active_tab_id;
+                                        if let Some(t) = ws.tabs.iter_mut().find(|t| t.id == active_id) {
+                                            let req_to_save = t.request.clone();
+                                            let mut data = app_data.write();
+                                            update_request_at_path(&mut data.collections, &folder, "", &req_name, req_to_save);
                                         }
                                     },
                                     "Save"
@@ -209,31 +187,31 @@ pub fn Workbench() -> Element {
                                             let name = save_name.read().trim().to_string();
                                             if name.is_empty() { return; }
                                             let sel = save_collection.read().clone();
-                                            let active_id = workspace.read().active_tab_id;
-                                            let req_clone = workspace.read().tabs.iter()
-                                                .find(|t| t.id == active_id)
-                                                .map(|t| t.request.clone());
-                                            if let Some(req) = req_clone {
+                                            
+                                            let mut ws = workspace.write();
+                                            let active_id = ws.active_tab_id;
+                                            if let Some(t) = ws.tabs.iter_mut().find(|t| t.id == active_id) {
+                                                let mut req = t.request.clone();
+                                                req.name = name.clone();
+                                                
                                                 let folder_names_now: Vec<String> = app_data.read().collections.iter()
                                                     .filter_map(|i| if let CollectionItem::Folder { name: n, .. } = i { Some(n.clone()) } else { None })
                                                     .collect();
                                                 let target = if sel.is_empty() {
                                                     folder_names_now.into_iter().next().unwrap_or_default()
                                                 } else { sel };
+                                                
                                                 if target.is_empty() { return; }
+                                                
                                                 let mut data = app_data.write();
-                                                for item in data.collections.iter_mut() {
-                                                    if let CollectionItem::Folder { name: fname, items: children, .. } = item {
-                                                        if *fname == target {
-                                                            children.push(CollectionItem::Request(name.clone(), req.clone()));
-                                                        }
-                                                    }
+                                                let new_item = CollectionItem::Request(name.clone(), req.clone());
+                                                if update_request_at_path(&mut data.collections, &target, "", &name, req.clone()) {
+                                                    // Already exists, updated
+                                                } else {
+                                                    crate::engine::models::add_item_to_path(&mut data.collections, &target, "", new_item);
                                                 }
-                                                drop(data);
-                                                let mut ws = workspace.write();
-                                                if let Some(t) = ws.tabs.iter_mut().find(|t| t.id == active_id) {
-                                                    t.collection_ref = Some((target.clone(), name.clone()));
-                                                }
+                                                t.collection_ref = Some((target.clone(), name.clone()));
+                                                t.request.name = name.clone();
                                                 save_name.set(String::new());
                                             }
                                         },
@@ -397,46 +375,65 @@ pub fn Workbench() -> Element {
                         },
                         "Headers" => {
                             let headers = tab.request.headers.clone();
+                            let auth_active = tab.request.auth.auth_type != AuthType::None;
                             rsx! {
                                 div { class: "space-y-2",
                                     for (i, (k, v)) in headers.iter().enumerate() {
-                                        div {
-                                            key: "header-{i}",
-                                            class: "flex space-x-2",
-                                            input {
-                                                class: "bg-slate-800 border border-slate-700 text-slate-200 px-3 py-1 rounded focus:outline-none focus:border-blue-500 font-mono w-1/3",
-                                                placeholder: "Header",
-                                                value: "{k}",
-                                                oninput: move |evt| {
-                                                    let mut ws = workspace.write();
-                                                    let active_id = ws.active_tab_id;
-                                                    if let Some(t) = ws.tabs.iter_mut().find(|t| t.id == active_id) {
-                                                        t.request.headers[i].0 = evt.value();
+                                        {
+                                            let is_managed = if auth_active {
+                                                let k_lower = k.to_lowercase();
+                                                k_lower == "authorization" || k_lower == "authentication"
+                                            } else { false };
+                                            let k_clone = k.clone();
+                                            let v_clone = v.clone();
+                                            
+                                            rsx! {
+                                                div {
+                                                    key: "header-{i}",
+                                                    class: "flex space-x-2 group relative",
+                                                    input {
+                                                        class: format!("bg-slate-800 border border-slate-700 text-slate-200 px-3 py-1 rounded focus:outline-none focus:border-blue-500 font-mono w-1/3 {}", if is_managed { "opacity-50 cursor-not-allowed border-blue-500/30" } else { "" }),
+                                                        placeholder: "Header",
+                                                        value: "{k_clone}",
+                                                        readonly: is_managed,
+                                                        oninput: move |evt| {
+                                                            let mut ws = workspace.write();
+                                                            let active_id = ws.active_tab_id;
+                                                            if let Some(t) = ws.tabs.iter_mut().find(|t| t.id == active_id) {
+                                                                t.request.headers[i].0 = evt.value();
+                                                            }
+                                                        }
+                                                    }
+                                                    input {
+                                                        class: format!("bg-slate-800 border border-slate-700 text-slate-200 px-3 py-1 rounded focus:outline-none focus:border-blue-500 font-mono flex-1 {}", if is_managed { "opacity-50 cursor-not-allowed border-blue-500/30" } else { "" }),
+                                                        placeholder: if is_managed { "Managed by Auth tab" } else { "Value" },
+                                                        value: if is_managed { "" } else { "{v_clone}" },
+                                                        readonly: is_managed,
+                                                        oninput: move |evt| {
+                                                            let mut ws = workspace.write();
+                                                            let active_id = ws.active_tab_id;
+                                                            if let Some(t) = ws.tabs.iter_mut().find(|t| t.id == active_id) {
+                                                                t.request.headers[i].1 = evt.value();
+                                                            }
+                                                        }
+                                                    }
+                                                    if is_managed {
+                                                        div { class: "absolute left-1/3 ml-4 -top-6 bg-blue-600 text-white text-[0.6rem] px-1.5 py-0.5 rounded opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none z-10",
+                                                            "Managed by Auth tab"
+                                                        }
+                                                    }
+                                                    button {
+                                                        class: "text-red-400 hover:text-red-300 px-2",
+                                                        onclick: move |_| {
+                                                            let mut ws = workspace.write();
+                                                            let active_id = ws.active_tab_id;
+                                                            if let Some(t) = ws.tabs.iter_mut().find(|t| t.id == active_id) {
+                                                                t.request.headers.remove(i);
+                                                            }
+                                                        },
+                                                        "✕"
                                                     }
                                                 }
-                                            }
-                                            input {
-                                                class: "bg-slate-800 border border-slate-700 text-slate-200 px-3 py-1 rounded focus:outline-none focus:border-blue-500 font-mono flex-1",
-                                                placeholder: "Value",
-                                                value: "{v}",
-                                                oninput: move |evt| {
-                                                    let mut ws = workspace.write();
-                                                    let active_id = ws.active_tab_id;
-                                                    if let Some(t) = ws.tabs.iter_mut().find(|t| t.id == active_id) {
-                                                        t.request.headers[i].1 = evt.value();
-                                                    }
-                                                }
-                                            }
-                                            button {
-                                                class: "text-red-400 hover:text-red-300 px-2",
-                                                onclick: move |_| {
-                                                    let mut ws = workspace.write();
-                                                    let active_id = ws.active_tab_id;
-                                                    if let Some(t) = ws.tabs.iter_mut().find(|t| t.id == active_id) {
-                                                        t.request.headers.remove(i);
-                                                    }
-                                                },
-                                                "✕"
                                             }
                                         }
                                     }
@@ -533,7 +530,7 @@ pub fn Workbench() -> Element {
                                                                 }
                                                             }
                                                             select {
-                                                                class: "bg-slate-800 border border-slate-700 text-slate-400 px-1 py-1 rounded focus:outline-none text-[0.65rem]",
+                                                                class: "bg-slate-800 border border-slate-700 text-slate-400 px-2 py-1 rounded focus:outline-none text-xs",
                                                                 value: if field.is_file { "File" } else { "Text" },
                                                                 onchange: move |evt| {
                                                                     let mut ws = workspace.write();

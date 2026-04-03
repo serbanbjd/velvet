@@ -1,10 +1,11 @@
 use dioxus::prelude::*;
-use crate::engine::models::{AppData, Workspace, AppView, HttpMethod, CollectionItem, Tab, Environment, switch_workspace, create_workspace};
+use crate::engine::models::{AppData, Workspace, AppView, HttpMethod, CollectionItem, Environment, switch_workspace, create_workspace};
 use crate::engine::openapi::parse_openapi;
 use crate::icons::*;
 use crate::components::import_modal::ImportModal;
 use crate::components::collection_modal::CollectionModal;
 use crate::components::environment_modal::EnvironmentModal;
+use crate::engine::models::{RequestState, add_item_to_path};
 
 #[component]
 pub fn Sidebar(on_resize: EventHandler<MouseEvent>) -> Element {
@@ -25,10 +26,12 @@ pub fn Sidebar(on_resize: EventHandler<MouseEvent>) -> Element {
     let mut is_importing_collection = use_signal(|| false);
     let mut is_history_expanded = use_signal(|| false);
     let mut is_environments_expanded = use_signal(|| false);
-    let mut menu_open_collection = use_signal(|| Option::<usize>::None);
+    let menu_open_collection = use_signal(|| Option::<String>::None);
     let mut collection_to_delete = use_signal(|| Option::<usize>::None);
-    let mut is_updating_collection = use_signal(|| Option::<usize>::None);
+    let is_updating_collection = use_signal(|| Option::<usize>::None);
     let mut update_error = use_signal(|| Option::<String>::None);
+    let mut is_creating_nested_folder = use_signal(|| Option::<String>::None);
+    let mut is_creating_nested_request = use_signal(|| Option::<String>::None);
     let active_view = workspace.read().active_view.clone();
 
     let error_toast = if let Some(error) = update_error.read().as_ref() {
@@ -143,12 +146,57 @@ pub fn Sidebar(on_resize: EventHandler<MouseEvent>) -> Element {
         rsx! {}
     };
 
+    let nested_folder_modal = if let Some(path) = is_creating_nested_folder.read().clone() {
+        let path_clone = path.clone();
+        rsx! {
+            CollectionModal {
+                title: "New Folder".to_string(),
+                button_label: "Create Folder".to_string(),
+                on_close: move |_| is_creating_nested_folder.set(None),
+                on_create: move |name: String| {
+                    let new_item = CollectionItem::Folder { name: name.clone(), items: vec![], source_url: None };
+                    let mut data = app_data.write();
+                    add_item_to_path(&mut data.collections, &path_clone, "", new_item);
+                    expanded_collections.write().insert(format!("{}/{}", path_clone, name));
+                    is_creating_nested_folder.set(None);
+                }
+            }
+        }
+    } else {
+        rsx! {}
+    };
+
+    let nested_request_modal = if let Some(path) = is_creating_nested_request.read().clone() {
+        let path_clone = path.clone();
+        rsx! {
+            CollectionModal {
+                title: "New Request".to_string(),
+                button_label: "Create Request".to_string(),
+                on_close: move |_| is_creating_nested_request.set(None),
+                on_create: move |name: String| {
+                    let mut new_req = RequestState::new(HttpMethod::GET);
+                    new_req.name = name.clone();
+                    let new_item = CollectionItem::Request(name.clone(), new_req.clone());
+                    let mut data = app_data.write();
+                    add_item_to_path(&mut data.collections, &path_clone, "", new_item);
+                    expanded_collections.write().insert(path_clone.clone());
+                    workspace.write().add_tab(new_req, Some((path_clone.clone(), name.clone())));
+                    is_creating_nested_request.set(None);
+                }
+            }
+        }
+    } else {
+        rsx! {}
+    };
+
     rsx! {
         {modal}
         {error_toast}
         {import_modal}
         {collection_modal}
         {environment_modal}
+        {nested_folder_modal}
+        {nested_request_modal}
         div { 
             class: "flex shrink-0 h-full relative group/sidebar",
             style: "width: {workspace.read().sidebar_width}px",
@@ -305,152 +353,20 @@ pub fn Sidebar(on_resize: EventHandler<MouseEvent>) -> Element {
                     if active_view == AppView::Collections {
                         div { class: "mt-2 flex flex-col gap-0.5",
                             for (idx, item) in collections.iter().cloned().enumerate() {
-                                match item {
-                                    CollectionItem::Folder { name: folder_name, items: folder_items, source_url } => {
-                                        let is_exp = expanded_collections.read().contains(&folder_name);
-                                        let fn_toggle = folder_name.clone();
-                                        let fn_req_folder = folder_name.clone();
-                                        let is_updating = is_updating_collection.read().as_ref() == Some(&idx);
-                                        let current_source_url = source_url.clone();
-                                        rsx! {
-                                            div { class: "flex flex-col",
-                                                key: "{idx}",
-                                                div {
-                                                    class: "flex items-center gap-1 px-2 py-1.5 cursor-pointer rounded text-[0.7rem] text-slate-300 hover:bg-slate-700/50 select-none group",
-                                                    onclick: move |_| {
-                                                        let mut exp = expanded_collections.write();
-                                                        if exp.contains(&fn_toggle) { exp.remove(&fn_toggle); } else { exp.insert(fn_toggle.clone()); }
-                                                    },
-                                                    if is_exp { ChevronDown { size: 12 } } else { ChevronRight { size: 12 } }
-                                                    span { class: "font-medium truncate flex-1", "{folder_name}" }
-                                                    div { class: "relative",
-                                                        if is_updating {
-                                                            div { class: "p-1 text-blue-500 animate-spin",
-                                                                RotateCw { size: 12 }
-                                                            }
-                                                        } else {
-                                                            button {
-                                                                class: "opacity-0 group-hover:opacity-100 p-0.5 hover:bg-slate-600 rounded transition-all text-slate-400 hover:text-slate-100",
-                                                                onclick: move |e| {
-                                                                    e.stop_propagation();
-                                                                    let mut current = menu_open_collection.write();
-                                                                    if current.as_ref() == Some(&idx) {
-                                                                        *current = None;
-                                                                    } else {
-                                                                        *current = Some(idx);
-                                                                    }
-                                                                },
-                                                                MoreVertical { size: 12 }
-                                                            }
-                                                        }
-                                                        if menu_open_collection.read().as_ref() == Some(&idx) {
-                                                            div {
-                                                                class: "absolute right-0 top-full mt-1 w-32 bg-slate-800 border border-slate-700 rounded-md shadow-lg z-20 py-1",
-                                                                onmouseleave: move |_| menu_open_collection.set(None),
-                                                                
-                                                                if let Some(url) = current_source_url.clone() {
-                                                                    button {
-                                                                        class: "w-full text-left px-2 py-1 text-[0.65rem] text-blue-400 hover:bg-slate-700 flex items-center gap-2",
-                                                                        onclick: move |e| {
-                                                                            e.stop_propagation();
-                                                                            let url = url.clone();
-                                                                            is_updating_collection.set(Some(idx));
-                                                                            menu_open_collection.set(None);
-                                                                            
-                                                                            spawn(async move {
-                                                                                match reqwest::get(&url).await {
-                                                                                    Ok(resp) => {
-                                                                                        match resp.text().await {
-                                                                                            Ok(text) => {
-                                                                                                match parse_openapi(&text, Some(url)) {
-                                                                                                    Ok(new_col) => {
-                                                                                                        let mut data = app_data.write();
-                                                                                                        if idx < data.collections.len() {
-                                                                                                            data.collections[idx] = new_col;
-                                                                                                        }
-                                                                                                    }
-                                                                                                    Err(e) => {
-                                                                                                        update_error.set(Some(format!("Failed to parse: {}", e)));
-                                                                                                    }
-                                                                                                }
-                                                                                            }
-                                                                                            Err(e) => {
-                                                                                                update_error.set(Some(format!("Failed to read: {}", e)));
-                                                                                            }
-                                                                                        }
-                                                                                    }
-                                                                                    Err(e) => {
-                                                                                        update_error.set(Some(format!("Failed to fetch: {}", e)));
-                                                                                    }
-                                                                                }
-                                                                                is_updating_collection.set(None);
-                                                                            });
-                                                                        },
-                                                                        RotateCw { size: 10 }
-                                                                        "Update"
-                                                                    }
-                                                                }
-                                                                button {
-                                                                    class: "w-full text-left px-2 py-1 text-[0.65rem] text-red-400 hover:bg-slate-700 flex items-center gap-2",
-                                                                    onclick: move |e| {
-                                                                        e.stop_propagation();
-                                                                        collection_to_delete.set(Some(idx));
-                                                                        menu_open_collection.set(None);
-                                                                    },
-                                                                    Trash2 { size: 10 }
-                                                                    "Delete"
-                                                                }
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                                if is_exp {
-                                                    div { class: "ml-4 border-l border-slate-700/50 pl-2 flex flex-col gap-0.5 mb-1",
-                                                        for req_item in folder_items.iter().cloned() {
-                                                            if let CollectionItem::Request(req_name, req) = req_item {
-                                                                {
-                                                                    let method_str = match req.method {
-                                                                        HttpMethod::GET => "GET",
-                                                                        HttpMethod::POST => "POST",
-                                                                        HttpMethod::PUT => "PUT",
-                                                                        HttpMethod::DELETE => "DEL",
-                                                                        HttpMethod::PATCH => "PTC",
-                                                                    };
-                                                                    let method_class = match req.method {
-                                                                        HttpMethod::GET => "text-blue-400",
-                                                                        HttpMethod::POST => "text-green-400",
-                                                                        HttpMethod::PUT => "text-orange-400",
-                                                                        HttpMethod::DELETE => "text-red-400",
-                                                                        HttpMethod::PATCH => "text-purple-400",
-                                                                    };
-                                                                    let cref = (fn_req_folder.clone(), req_name.clone());
-                                                                    rsx! {
-                                                                        div {
-                                                                            key: "{req_name}",
-                                                                            class: "flex items-center gap-1.5 px-2 py-0.5 text-[0.7rem] text-slate-400 hover:bg-slate-700/50 rounded cursor-pointer",
-                                                                            onclick: move |_| {
-                                                                                let mut ws = workspace.write();
-                                                                                let next_id = ws.next_tab_id;
-                                                                                ws.tabs.push(Tab { id: next_id, request: req.clone(), collection_ref: Some(cref.clone()) });
-                                                                                ws.active_tab_id = next_id;
-                                                                                ws.next_tab_id += 1;
-                                                                            },
-                                                                            span { class: "font-bold text-[0.6rem] {method_class} shrink-0", "{method_str}" }
-                                                                            span { class: "truncate", "{req_name}" }
-                                                                        }
-                                                                    }
-                                                                }
-                                                            }
-                                                        }
-                                                        if folder_items.iter().all(|i| !matches!(i, CollectionItem::Request(_, _))) {
-                                                            div { class: "px-2 py-1 text-[0.65rem] text-slate-600 italic", "No requests" }
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                    CollectionItem::Request(_, _) => rsx! {}
+                                CollectionEntry {
+                                    item: item,
+                                    parent_path: String::new(),
+                                    depth: 0,
+                                    app_data: app_data,
+                                    workspace: workspace,
+                                    expanded_collections: expanded_collections,
+                                    root_idx: Some(idx),
+                                    menu_open_collection: menu_open_collection,
+                                    is_updating_collection: is_updating_collection,
+                                    collection_to_delete: collection_to_delete,
+                                    update_error: update_error,
+                                    is_creating_nested_folder: is_creating_nested_folder,
+                                    is_creating_nested_request: is_creating_nested_request,
                                 }
                             }
                         }
@@ -567,12 +483,8 @@ pub fn Sidebar(on_resize: EventHandler<MouseEvent>) -> Element {
                                                     key: "{i}",
                                                     class: "pl-2 text-[0.65rem] text-slate-400 py-0.5 hover:bg-slate-700 rounded cursor-pointer flex items-center space-x-2 truncate",
                                                     onclick: move |_| {
-                                                        let mut ws = workspace.write();
-                                                        let next_id = ws.next_tab_id;
-                                                        ws.tabs.push(Tab { id: next_id, request: req_clone.clone(), collection_ref: None });
-                                                        ws.active_tab_id = next_id;
-                                                        ws.next_tab_id += 1;
-                                                        ws.active_view = AppView::Collections;
+                                                        workspace.write().add_tab(req_clone.clone(), None);
+                                                        workspace.write().active_view = AppView::Collections;
                                                     },
                                                     span { class: "font-bold text-[0.6rem] {method_class} shrink-0", "{method_str}" }
                                                     span { class: "truncate text-[0.6rem]", "{label}" }
@@ -589,6 +501,222 @@ pub fn Sidebar(on_resize: EventHandler<MouseEvent>) -> Element {
                 onmousedown: move |e| {
                     on_resize.call(e);
                 },
+            }
+        }
+    }
+}
+
+#[component]
+fn CollectionEntry(
+    item: CollectionItem,
+    parent_path: String,
+    depth: usize,
+    app_data: Signal<AppData>,
+    workspace: Signal<Workspace>,
+    expanded_collections: Signal<std::collections::HashSet<String>>,
+    root_idx: Option<usize>,
+    menu_open_collection: Signal<Option<String>>,
+    is_updating_collection: Signal<Option<usize>>,
+    collection_to_delete: Signal<Option<usize>>,
+    update_error: Signal<Option<String>>,
+    is_creating_nested_folder: Signal<Option<String>>,
+    is_creating_nested_request: Signal<Option<String>>,
+) -> Element {
+    match item {
+        CollectionItem::Folder { name: folder_name, items: folder_items, source_url } => {
+            let full_path = if parent_path.is_empty() { folder_name.clone() } else { format!("{}/{}", parent_path, folder_name) };
+            let is_exp = expanded_collections.read().contains(&full_path);
+            let fn_toggle = full_path.clone();
+            let is_updating = root_idx.is_some() && is_updating_collection.read().as_ref() == root_idx.as_ref();
+            let current_source_url = source_url.clone();
+            
+            let fp_for_menu_toggle = full_path.clone();
+            let fp_for_menu_check = full_path.clone();
+            let fp_for_new_folder = full_path.clone();
+            let fp_for_new_req = full_path.clone();
+
+            rsx! {
+                div { class: "flex flex-col",
+                    div {
+                        class: "flex items-center gap-1 px-2 py-1.5 cursor-pointer rounded text-[0.7rem] text-slate-300 hover:bg-slate-700/50 select-none group",
+                        style: "padding-left: {depth * 16 + 8}px",
+                        onclick: move |_| {
+                            let mut exp = expanded_collections.write();
+                            if exp.contains(&fn_toggle) { 
+                                exp.remove(&fn_toggle); 
+                            } else { 
+                                exp.insert(fn_toggle.clone()); 
+                            }
+                        },
+                        if is_exp { 
+                            ChevronDown { size: 12 } 
+                        } else { 
+                            ChevronRight { size: 12 } 
+                        }
+                        span { class: "font-medium truncate flex-1", "{folder_name}" }
+                        
+                        div { class: "relative",
+                            if is_updating {
+                                div { class: "p-1 text-blue-500 animate-spin",
+                                    RotateCw { size: 12 }
+                                }
+                            } else {
+                                button {
+                                    class: "opacity-0 group-hover:opacity-100 p-0.5 hover:bg-slate-600 rounded transition-all text-slate-400 hover:text-slate-100",
+                                    onclick: move |e| {
+                                        e.stop_propagation();
+                                        let mut current = menu_open_collection.write();
+                                        if current.as_ref() == Some(&fp_for_menu_toggle) {
+                                            *current = None;
+                                        } else {
+                                            *current = Some(fp_for_menu_toggle.clone());
+                                        }
+                                    },
+                                    MoreVertical { size: 12 }
+                                }
+                            }
+                            if menu_open_collection.read().as_ref() == Some(&fp_for_menu_check) {
+                                div {
+                                    class: "absolute right-0 top-full mt-1 w-36 bg-slate-800 border border-slate-700 rounded-md shadow-lg z-20 py-1",
+                                    onmouseleave: move |_| menu_open_collection.set(None),
+                                    
+                                    button {
+                                        class: "w-full text-left px-3 py-1.5 text-[0.65rem] text-slate-300 hover:bg-slate-700 flex items-center gap-2",
+                                        onclick: move |e| {
+                                            e.stop_propagation();
+                                            is_creating_nested_folder.set(Some(fp_for_new_folder.clone()));
+                                            menu_open_collection.set(None);
+                                        },
+                                        FolderPlus { size: 10 }
+                                        "New Folder"
+                                    }
+                                    button {
+                                        class: "w-full text-left px-3 py-1.5 text-[0.65rem] text-slate-300 hover:bg-slate-700 flex items-center gap-2 border-b border-slate-700",
+                                        onclick: move |e| {
+                                            e.stop_propagation();
+                                            is_creating_nested_request.set(Some(fp_for_new_req.clone()));
+                                            menu_open_collection.set(None);
+                                        },
+                                        Plus { size: 10 }
+                                        "New Request"
+                                    }
+
+                                    if let Some(idx) = root_idx {
+                                        if let Some(url) = current_source_url.clone() {
+                                            button {
+                                                class: "w-full text-left px-3 py-1.5 text-[0.65rem] text-blue-400 hover:bg-slate-700 flex items-center gap-2",
+                                                onclick: move |e| {
+                                                    e.stop_propagation();
+                                                    let url = url.clone();
+                                                    is_updating_collection.set(Some(idx));
+                                                    menu_open_collection.set(None);
+                                                    
+                                                    spawn(async move {
+                                                        match reqwest::get(&url).await {
+                                                            Ok(resp) => {
+                                                                match resp.text().await {
+                                                                    Ok(text) => {
+                                                                        match parse_openapi(&text, Some(url)) {
+                                                                            Ok(new_col) => {
+                                                                                let mut data = app_data.write();
+                                                                                if idx < data.collections.len() {
+                                                                                    data.collections[idx] = new_col;
+                                                                                }
+                                                                            }
+                                                                            Err(e) => {
+                                                                                update_error.set(Some(format!("Failed to parse: {}", e)));
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                    Err(e) => {
+                                                                        update_error.set(Some(format!("Failed to read: {}", e)));
+                                                                    }
+                                                                }
+                                                            }
+                                                            Err(e) => {
+                                                                update_error.set(Some(format!("Failed to fetch: {}", e)));
+                                                            }
+                                                        }
+                                                        is_updating_collection.set(None);
+                                                    });
+                                                },
+                                                RotateCw { size: 10 }
+                                                "Update"
+                                            }
+                                        }
+                                        button {
+                                            class: "w-full text-left px-3 py-1.5 text-[0.65rem] text-red-400 hover:bg-slate-700 flex items-center gap-2",
+                                            onclick: move |e| {
+                                                e.stop_propagation();
+                                                collection_to_delete.set(Some(idx));
+                                                menu_open_collection.set(None);
+                                            },
+                                            Trash2 { size: 10 }
+                                            "Delete"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if is_exp {
+                        div { class: "flex flex-col gap-0.5",
+                            for child in folder_items.iter().cloned() {
+                                CollectionEntry {
+                                    item: child,
+                                    parent_path: full_path.clone(),
+                                    depth: depth + 1,
+                                    app_data: app_data,
+                                    workspace: workspace,
+                                    expanded_collections: expanded_collections,
+                                    root_idx: None,
+                                    menu_open_collection: menu_open_collection,
+                                    is_updating_collection: is_updating_collection,
+                                    collection_to_delete: collection_to_delete,
+                                    update_error: update_error,
+                                    is_creating_nested_folder: is_creating_nested_folder,
+                                    is_creating_nested_request: is_creating_nested_request,
+                                }
+                            }
+                            if folder_items.is_empty() {
+                                div { 
+                                    class: "px-2 py-1 text-[0.65rem] text-slate-600 italic", 
+                                    style: "padding-left: {(depth + 1) * 16 + 24}px",
+                                    "No items" 
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        CollectionItem::Request(req_name, req) => {
+            let method_str = match req.method {
+                HttpMethod::GET => "GET",
+                HttpMethod::POST => "POST",
+                HttpMethod::PUT => "PUT",
+                HttpMethod::DELETE => "DEL",
+                HttpMethod::PATCH => "PTC",
+            };
+            let method_class = match req.method {
+                HttpMethod::GET => "text-blue-400",
+                HttpMethod::POST => "text-green-400",
+                HttpMethod::PUT => "text-orange-400",
+                HttpMethod::DELETE => "text-red-400",
+                HttpMethod::PATCH => "text-purple-400",
+            };
+            let cref = (parent_path.clone(), req_name.clone());
+            rsx! {
+                div {
+                    key: "{req_name}",
+                    class: "flex items-center gap-1.5 px-2 py-0.5 text-[0.7rem] text-slate-400 hover:bg-slate-700/50 rounded cursor-pointer",
+                    style: "padding-left: {depth * 16 + 24}px",
+                    onclick: move |_| {
+                        workspace.write().add_tab(req.clone(), Some(cref.clone()));
+                    },
+                    span { class: "font-bold text-[0.6rem] {method_class} shrink-0", "{method_str}" }
+                    span { class: "truncate", "{req_name}" }
+                }
             }
         }
     }

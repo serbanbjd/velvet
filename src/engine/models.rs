@@ -165,7 +165,7 @@ impl RequestState {
 pub struct Tab {
     pub id: usize,
     pub request: RequestState,
-    /// (collection_folder_name, request_name)
+    /// (full_collection_path, request_name)
     pub collection_ref: Option<(String, String)>,
 }
 
@@ -208,6 +208,19 @@ pub struct Workspace {
     pub selected_env_index: Option<usize>,
     pub sidebar_width: f64,
     pub response_height: f64,
+}
+
+impl Workspace {
+    pub fn add_tab(&mut self, request: RequestState, collection_ref: Option<(String, String)>) {
+        let id = self.next_tab_id;
+        self.tabs.push(Tab {
+            id,
+            request,
+            collection_ref,
+        });
+        self.active_tab_id = id;
+        self.next_tab_id += 1;
+    }
 }
 
 pub fn switch_workspace(app_data: &mut AppData, workspace: &mut Workspace, target_id: &str) {
@@ -273,4 +286,80 @@ pub fn create_workspace(app_data: &mut AppData, workspace: &mut Workspace, name:
     workspace.next_tab_id = 2;
     workspace.selected_env_index = None;
     workspace.active_view = AppView::Collections;
+}
+
+pub fn add_item_to_path(items: &mut Vec<CollectionItem>, target_path: &str, current_path: &str, new_item: CollectionItem) -> bool {
+    let mut parts = target_path.strip_prefix(if current_path.is_empty() { "" } else { current_path }).unwrap_or(target_path).trim_start_matches('/').splitn(2, '/');
+    let next_folder = parts.next().unwrap_or("");
+    let remaining_path = parts.next().unwrap_or("");
+
+    for item in items.iter_mut() {
+        if let CollectionItem::Folder { name, items: folder_items, .. } = item {
+            if name == next_folder {
+                if remaining_path.is_empty() {
+                    folder_items.push(new_item);
+                    return true;
+                } else {
+                    let next_current_path = if current_path.is_empty() { name.clone() } else { format!("{}/{}", current_path, name) };
+                    return add_item_to_path(folder_items, target_path, &next_current_path, new_item);
+                }
+            }
+        }
+    }
+    false
+}
+
+pub fn update_request_at_path(items: &mut Vec<CollectionItem>, folder_path: &str, current_path: &str, req_name: &str, updated_req: RequestState) -> bool {
+    let mut parts = folder_path.strip_prefix(if current_path.is_empty() { "" } else { current_path }).unwrap_or(folder_path).trim_start_matches('/').splitn(2, '/');
+    let next_folder = parts.next().unwrap_or("");
+    let remaining_path = parts.next().unwrap_or("");
+
+    for item in items.iter_mut() {
+        if let CollectionItem::Folder { name, items: folder_items, .. } = item {
+            if name == next_folder {
+                if remaining_path.is_empty() {
+                    for child in folder_items.iter_mut() {
+                        if let CollectionItem::Request(n, r) = child {
+                            if *n == req_name {
+                                *r = updated_req;
+                                return true;
+                            }
+                        }
+                    }
+                } else {
+                    let next_current_path = if current_path.is_empty() { name.clone() } else { format!("{}/{}", current_path, name) };
+                    return update_request_at_path(folder_items, folder_path, &next_current_path, req_name, updated_req);
+                }
+            }
+        }
+    }
+    false
+}
+
+pub fn update_request_name_at_path(items: &mut Vec<CollectionItem>, folder_path: &str, current_path: &str, old_req_name: &str, new_req_name: &str) -> bool {
+    let mut parts = folder_path.strip_prefix(if current_path.is_empty() { "" } else { current_path }).unwrap_or(folder_path).trim_start_matches('/').splitn(2, '/');
+    let next_folder = parts.next().unwrap_or("");
+    let remaining_path = parts.next().unwrap_or("");
+
+    for item in items.iter_mut() {
+        if let CollectionItem::Folder { name, items: folder_items, .. } = item {
+            if name == next_folder {
+                if remaining_path.is_empty() {
+                    for child in folder_items.iter_mut() {
+                        if let CollectionItem::Request(n, r) = child {
+                            if *n == old_req_name {
+                                *n = new_req_name.to_string();
+                                r.name = new_req_name.to_string();
+                                return true;
+                            }
+                        }
+                    }
+                } else {
+                    let next_current_path = if current_path.is_empty() { name.clone() } else { format!("{}/{}", current_path, name) };
+                    return update_request_name_at_path(folder_items, folder_path, &next_current_path, old_req_name, new_req_name);
+                }
+            }
+        }
+    }
+    false
 }

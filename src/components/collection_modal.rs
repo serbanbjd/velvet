@@ -2,7 +2,12 @@ use dioxus::prelude::*;
 use crate::icons::*;
 
 #[component]
-pub fn CollectionModal(on_close: EventHandler<()>, on_create: EventHandler<String>) -> Element {
+pub fn CollectionModal(
+    on_close: EventHandler<()>, 
+    on_create: EventHandler<String>,
+    #[props(default = "New Collection".to_string())] title: String,
+    #[props(default = "Create Collection".to_string())] button_label: String,
+) -> Element {
     let mut name = use_signal(|| String::new());
 
     let handle_submit = move |_: MouseEvent| {
@@ -25,7 +30,7 @@ pub fn CollectionModal(on_close: EventHandler<()>, on_create: EventHandler<Strin
                 div { class: "p-4 border-b border-slate-700 flex items-center justify-between bg-slate-800/50",
                     div { class: "flex items-center gap-2",
                         FolderPlus { size: 20, class: "text-blue-500" }
-                        h3 { class: "font-bold text-sm text-slate-100", "New Collection" }
+                        h3 { class: "font-bold text-sm text-slate-100", "{title}" }
                     }
                     button {
                         class: "text-slate-400 hover:text-white transition-colors",
@@ -37,10 +42,10 @@ pub fn CollectionModal(on_close: EventHandler<()>, on_create: EventHandler<Strin
                 // Body
                 div { class: "p-6 flex flex-col gap-4",
                     div { class: "flex flex-col gap-2",
-                        label { class: "text-xs font-semibold text-slate-400 uppercase tracking-wider", "Collection Name" }
+                        label { class: "text-xs font-semibold text-slate-400 uppercase tracking-wider", "Name" }
                         input {
                             class: "w-full bg-slate-700 border border-slate-600 text-white text-sm rounded-lg px-3 py-2.5 focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500 placeholder:text-slate-500",
-                            placeholder: "Enter collection name...",
+                            placeholder: "Enter name...",
                             autofocus: true,
                             value: "{name}",
                             oninput: move |evt| name.set(evt.value()),
@@ -70,7 +75,7 @@ pub fn CollectionModal(on_close: EventHandler<()>, on_create: EventHandler<Strin
                         class: "px-6 py-2 bg-blue-600 hover:bg-blue-500 text-white rounded-lg text-sm font-bold transition-all flex items-center gap-2",
                         onclick: handle_submit,
                         Check { size: 16 }
-                        "Create Collection"
+                        "{button_label}"
                     }
                 }
             }

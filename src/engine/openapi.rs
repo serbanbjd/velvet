@@ -1,5 +1,42 @@
 use serde_json::Value;
+use std::collections::BTreeMap;
 use crate::engine::models::{CollectionItem, RequestState, HttpMethod, BodyType, MultipartField, RequestBody};
+
+struct FolderBuilder {
+    name: String,
+    subfolders: BTreeMap<String, FolderBuilder>,
+    requests: Vec<CollectionItem>,
+}
+
+impl FolderBuilder {
+    fn new(name: String) -> Self {
+        Self {
+            name,
+            subfolders: BTreeMap::new(),
+            requests: Vec::new(),
+        }
+    }
+
+    fn get_or_create_subfolder(&mut self, name: &str) -> &mut FolderBuilder {
+        self.subfolders.entry(name.to_string())
+            .or_insert_with(|| FolderBuilder::new(name.to_string()))
+    }
+
+    fn build(self, source_url: Option<String>) -> CollectionItem {
+        let mut items = Vec::new();
+        for (_, sub) in self.subfolders {
+            items.push(sub.build(None));
+        }
+        for req in self.requests {
+            items.push(req);
+        }
+        CollectionItem::Folder {
+            name: self.name,
+            items,
+            source_url,
+        }
+    }
+}
 
 pub fn parse_openapi(content: &str, source_url: Option<String>) -> Result<CollectionItem, String> {
     let v: Value = serde_json::from_str(content)
@@ -10,7 +47,7 @@ pub fn parse_openapi(content: &str, source_url: Option<String>) -> Result<Collec
         .map_err(|e| format!("Failed to parse JSON: {}", e))?;
 
     let title = v["info"]["title"].as_str().unwrap_or("Imported Collection").to_string();
-    let mut items = Vec::new();
+    let mut root_builder = FolderBuilder::new(title);
 
     if let Some(paths) = v["paths"].as_object() {
         for (path, methods) in paths {
@@ -18,7 +55,12 @@ pub fn parse_openapi(content: &str, source_url: Option<String>) -> Result<Collec
                 Some(obj) => obj,
                 None => continue,
             };
+
+            let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+
             for (method_name, op_details) in methods_obj {
+                if method_name == "parameters" { continue; }
+
                 let method_name_lower = method_name.to_lowercase();
                 let method = match method_name_lower.as_str() {
                     "get" => HttpMethod::GET,
@@ -114,12 +156,16 @@ pub fn parse_openapi(content: &str, source_url: Option<String>) -> Result<Collec
                     request.headers.push(("Content-Type".to_string(), ct.to_string()));
                 }
 
-                items.push(CollectionItem::Request(summary.to_string(), request));
+                let mut current = &mut root_builder;
+                for segment in &segments {
+                    current = current.get_or_create_subfolder(segment);
+                }
+                current.requests.push(CollectionItem::Request(summary.to_string(), request));
             }
         }
     }
 
-    Ok(CollectionItem::Folder { name: title, items, source_url })
+    Ok(root_builder.build(source_url))
 }
 
 fn swagger_content_type<'a>(op_details: &'a Value, root: &'a Value) -> &'a str {
@@ -446,18 +492,25 @@ mod tests {
         let result = parse_openapi(content, None).unwrap();
         if let CollectionItem::Folder { items, .. } = result {
             assert_eq!(items.len(), 1);
-            if let CollectionItem::Request(_, request) = &items[0] {
-                assert_eq!(request.body.body_type, BodyType::Multipart);
-                assert_eq!(request.body.multipart_fields.len(), 2);
-                
-                let file_field = request.body.multipart_fields.iter().find(|f| f.key == "file").unwrap();
-                assert!(file_field.is_file);
-                
-                let desc_field = request.body.multipart_fields.iter().find(|f| f.key == "description").unwrap();
-                assert!(!desc_field.is_file);
-                assert_eq!(desc_field.value, "A test file");
+            // Check for "upload" folder
+            if let CollectionItem::Folder { name, items, .. } = &items[0] {
+                assert_eq!(name, "upload");
+                assert_eq!(items.len(), 1);
+                if let CollectionItem::Request(_, request) = &items[0] {
+                    assert_eq!(request.body.body_type, BodyType::Multipart);
+                    assert_eq!(request.body.multipart_fields.len(), 2);
+                    
+                    let file_field = request.body.multipart_fields.iter().find(|f| f.key == "file").unwrap();
+                    assert!(file_field.is_file);
+                    
+                    let desc_field = request.body.multipart_fields.iter().find(|f| f.key == "description").unwrap();
+                    assert!(!desc_field.is_file);
+                    assert_eq!(desc_field.value, "A test file");
+                } else {
+                    panic!("Expected Request item");
+                }
             } else {
-                panic!("Expected Request item");
+                panic!("Expected Folder 'upload'");
             }
         } else {
             panic!("Expected Folder");
@@ -506,20 +559,79 @@ mod tests {
         let result = parse_openapi(content, None).unwrap();
         if let CollectionItem::Folder { items, .. } = result {
             assert_eq!(items.len(), 1);
-            if let CollectionItem::Request(_, request) = &items[0] {
-                assert_eq!(request.body.body_type, BodyType::UrlEncoded);
-                assert_eq!(request.body.url_encoded_fields.len(), 2);
-                
-                let username_field = request.body.url_encoded_fields.iter().find(|(k, _)| k == "username").unwrap();
-                assert_eq!(username_field.1, "user1");
-                
-                let password_field = request.body.url_encoded_fields.iter().find(|(k, _)| k == "password").unwrap();
-                assert_eq!(password_field.1, "pass");
+            // Check for "login" folder
+            if let CollectionItem::Folder { name, items, .. } = &items[0] {
+                assert_eq!(name, "login");
+                assert_eq!(items.len(), 1);
+                if let CollectionItem::Request(_, request) = &items[0] {
+                    assert_eq!(request.body.body_type, BodyType::UrlEncoded);
+                    assert_eq!(request.body.url_encoded_fields.len(), 2);
+                    
+                    let username_field = request.body.url_encoded_fields.iter().find(|(k, _)| k == "username").unwrap();
+                    assert_eq!(username_field.1, "user1");
+                    
+                    let password_field = request.body.url_encoded_fields.iter().find(|(k, _)| k == "password").unwrap();
+                    assert_eq!(password_field.1, "pass");
+                } else {
+                    panic!("Expected Request item");
+                }
             } else {
-                panic!("Expected Request item");
+                panic!("Expected Folder 'login'");
             }
         } else {
             panic!("Expected Folder");
+        }
+    }
+
+    #[test]
+    fn test_parse_nested_paths() {
+        let content = r#"{
+          "openapi": "3.0.0",
+          "info": { "title": "Nested API", "version": "1.0.0" },
+          "paths": {
+            "/api/v1/users": {
+              "get": { "summary": "List Users", "responses": { "200": { "description": "OK" } } }
+            }
+          }
+        }"#;
+        let result = parse_openapi(content, None).unwrap();
+        
+        if let CollectionItem::Folder { name, items, .. } = result {
+            assert_eq!(name, "Nested API");
+            assert_eq!(items.len(), 1);
+            
+            // Check for "api" folder
+            if let CollectionItem::Folder { name, items, .. } = &items[0] {
+                assert_eq!(name, "api");
+                assert_eq!(items.len(), 1);
+                
+                // Check for "v1" folder
+                if let CollectionItem::Folder { name, items, .. } = &items[0] {
+                    assert_eq!(name, "v1");
+                    assert_eq!(items.len(), 1);
+                    
+                    // Check for "users" folder
+                    if let CollectionItem::Folder { name, items, .. } = &items[0] {
+                        assert_eq!(name, "users");
+                        assert_eq!(items.len(), 1);
+                        
+                        // Check for "List Users" request
+                        if let CollectionItem::Request(name, _) = &items[0] {
+                            assert_eq!(name, "List Users");
+                        } else {
+                            panic!("Expected Request 'List Users', got {:?}", items[0]);
+                        }
+                    } else {
+                        panic!("Expected Folder 'users', got {:?}", items[0]);
+                    }
+                } else {
+                    panic!("Expected Folder 'v1', got {:?}", items[0]);
+                }
+            } else {
+                panic!("Expected Folder 'api', got {:?}", items[0]);
+            }
+        } else {
+            panic!("Expected root Folder 'Nested API'");
         }
     }
 }

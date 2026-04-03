@@ -140,13 +140,8 @@ fn App() -> Element {
                     if active_view == AppView::Collections {
                         TabList {
                             on_new_tab: move |_| {
-                                let mut ws = workspace.write();
-                                let next = ws.next_tab_id;
-                                ws.tabs.push(Tab { id: next, request: RequestState::new(HttpMethod::GET), collection_ref: None });
-                                ws.active_tab_id = next;
-                                ws.next_tab_id += 1;
-                            }
-                        }
+                                workspace.write().add_tab(RequestState::new(HttpMethod::GET), None);
+                            }                        }
                         Workbench {}
                         ResponseViewer {
                             on_resize: move |e: MouseEvent| {
