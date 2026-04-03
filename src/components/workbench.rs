@@ -328,10 +328,10 @@ pub fn Workbench() -> Element {
                                         }
                                     }
                                     if auth.auth_type == AuthType::Bearer {
-                                        div { class: "flex flex-col space-y-2",
-                                            span { "Token:" }
+                                        div { class: "flex items-center gap-2",
+                                            span { class: "text-slate-400 whitespace-nowrap", "Token:" }
                                             input {
-                                                class: "bg-slate-800 border border-slate-700 text-slate-200 px-3 py-2 rounded focus:outline-none focus:border-blue-500 font-mono",
+                                                class: "flex-1 bg-slate-800 border border-slate-700 text-slate-200 px-3 py-2 rounded focus:outline-none focus:border-blue-500 font-mono",
                                                 value: "{auth.bearer_token}",
                                                 oninput: move |evt| {
                                                     let mut ws = workspace.write();
