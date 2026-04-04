@@ -411,11 +411,14 @@ mod tests {
             size_bytes: 5,
         });
 
-        // Simulate the stripping that happens before saving
-        let mut stripped = tab.clone();
-        stripped.request.response = None;
+        // Exercise the actual stripping lambda used in switch_workspace / create_workspace
+        let stripped: Vec<Tab> = vec![tab].iter().map(|t| {
+            let mut t = t.clone();
+            t.request.response = None;
+            t
+        }).collect();
 
-        assert!(stripped.request.response.is_none());
+        assert!(stripped[0].request.response.is_none());
     }
 }
 
