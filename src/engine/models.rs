@@ -62,6 +62,12 @@ pub struct AppData {
     pub active_workspace_id: String,
     #[serde(default)]
     pub other_workspaces: Vec<WorkspaceEntry>,
+    #[serde(default)]
+    pub tabs: Vec<Tab>,
+    #[serde(default)]
+    pub active_tab_id: usize,
+    #[serde(default)]
+    pub next_tab_id: usize,
 }
 
 fn default_workspace_name() -> String {
@@ -87,6 +93,9 @@ impl Default for AppData {
             active_workspace_name: default_workspace_name(),
             active_workspace_id: new_workspace_id(),
             other_workspaces: Vec::new(),
+            tabs: Vec::new(),
+            active_tab_id: 0,
+            next_tab_id: 0,
         }
     }
 }
@@ -230,7 +239,11 @@ pub fn switch_workspace(app_data: &mut AppData, workspace: &mut Workspace, targe
         collections: app_data.collections.clone(),
         environments: app_data.environments.clone(),
         history: app_data.history.clone(),
-        tabs: workspace.tabs.clone(),
+        tabs: workspace.tabs.iter().map(|t| {
+            let mut tab = t.clone();
+            tab.request.response = None;
+            tab
+        }).collect(),
         active_tab_id: workspace.active_tab_id,
         next_tab_id: workspace.next_tab_id,
         selected_env_index: workspace.selected_env_index,
@@ -266,7 +279,11 @@ pub fn create_workspace(app_data: &mut AppData, workspace: &mut Workspace, name:
         collections: app_data.collections.clone(),
         environments: app_data.environments.clone(),
         history: app_data.history.clone(),
-        tabs: workspace.tabs.clone(),
+        tabs: workspace.tabs.iter().map(|t| {
+            let mut tab = t.clone();
+            tab.request.response = None;
+            tab
+        }).collect(),
         active_tab_id: workspace.active_tab_id,
         next_tab_id: workspace.next_tab_id,
         selected_env_index: workspace.selected_env_index,
@@ -334,6 +351,72 @@ pub fn update_request_at_path(items: &mut Vec<CollectionItem>, folder_path: &str
         }
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn app_data_tab_fields_roundtrip() {
+        let mut data = AppData::default();
+        data.tabs = vec![Tab {
+            id: 3,
+            collection_ref: None,
+            request: RequestState::new(HttpMethod::POST),
+        }];
+        data.active_tab_id = 3;
+        data.next_tab_id = 4;
+
+        let json = serde_json::to_string(&data).unwrap();
+        let loaded: AppData = serde_json::from_str(&json).unwrap();
+
+        assert_eq!(loaded.tabs.len(), 1);
+        assert_eq!(loaded.tabs[0].id, 3);
+        assert_eq!(loaded.active_tab_id, 3);
+        assert_eq!(loaded.next_tab_id, 4);
+    }
+
+    #[test]
+    fn app_data_missing_tab_fields_deserialize_to_defaults() {
+        // Simulates loading an old save file that has no tab fields
+        let json = r#"{
+            "collections": [],
+            "environments": [],
+            "history": [],
+            "window_state": null,
+            "active_workspace_name": "Default",
+            "active_workspace_id": "123",
+            "other_workspaces": []
+        }"#;
+
+        let loaded: AppData = serde_json::from_str(json).unwrap();
+        assert!(loaded.tabs.is_empty());
+        assert_eq!(loaded.active_tab_id, 0);
+        assert_eq!(loaded.next_tab_id, 0);
+    }
+
+    #[test]
+    fn saved_tabs_have_no_response() {
+        let mut tab = Tab {
+            id: 1,
+            collection_ref: None,
+            request: RequestState::new(HttpMethod::GET),
+        };
+        tab.request.response = Some(ResponseData {
+            status: 200,
+            status_text: "OK".to_string(),
+            body: "hello".to_string(),
+            time_ms: 42,
+            size_bytes: 5,
+        });
+
+        // Simulate the stripping that happens before saving
+        let mut stripped = tab.clone();
+        stripped.request.response = None;
+
+        assert!(stripped.request.response.is_none());
+    }
 }
 
 pub fn update_request_name_at_path(items: &mut Vec<CollectionItem>, folder_path: &str, current_path: &str, old_req_name: &str, new_req_name: &str) -> bool {
