@@ -60,37 +60,6 @@ fn App() -> Element {
         initial_set.set(true);
     });
 
-    use_effect(move || {
-        // Periodically save window state
-        spawn(async move {
-            loop {
-                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-                let window = dioxus::desktop::window();
-                let size = window.inner_size();
-                let pos = window.outer_position().map(|p| p.to_logical::<f64>(window.scale_factor())).unwrap_or(dioxus::desktop::LogicalPosition::new(0.0, 0.0));
-                
-                let new_state = WindowState {
-                    width: size.width as f64,
-                    height: size.height as f64,
-                    x: pos.x,
-                    y: pos.y,
-                };
-
-                let mut needs_update = false;
-                {
-                    let current = app_data.read();
-                    if current.window_state.as_ref() != Some(&new_state) {
-                        needs_update = true;
-                    }
-                }
-
-                if needs_update {
-                    app_data.write().window_state = Some(new_state);
-                }
-            }
-        });
-    });
-
     let mut resizing_state = use_signal(|| ResizingState::None);
     let mut workspace = use_signal(|| {
         // Load independently from app_data: use_signal closures run during component
@@ -116,6 +85,52 @@ fn App() -> Element {
         }
     });
     use_context_provider(|| workspace);
+
+    use_effect(move || {
+        // Periodically save window state and tabs
+        spawn(async move {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                let window = dioxus::desktop::window();
+                let size = window.inner_size();
+                let pos = window.outer_position().map(|p| p.to_logical::<f64>(window.scale_factor())).unwrap_or(dioxus::desktop::LogicalPosition::new(0.0, 0.0));
+
+                let new_state = WindowState {
+                    width: size.width as f64,
+                    height: size.height as f64,
+                    x: pos.x,
+                    y: pos.y,
+                };
+
+                let mut needs_update = false;
+                {
+                    let current = app_data.read();
+                    if current.window_state.as_ref() != Some(&new_state) {
+                        needs_update = true;
+                    }
+                }
+
+                if needs_update {
+                    app_data.write().window_state = Some(new_state);
+                }
+
+                // Snapshot current tabs (strip responses before persisting)
+                let tabs_snapshot: Vec<Tab> = workspace.read().tabs.iter().map(|t| {
+                    let mut tab = t.clone();
+                    tab.request.response = None;
+                    tab
+                }).collect();
+                let active_tab_id = workspace.read().active_tab_id;
+                let next_tab_id = workspace.read().next_tab_id;
+                {
+                    let mut data = app_data.write();
+                    data.tabs = tabs_snapshot;
+                    data.active_tab_id = active_tab_id;
+                    data.next_tab_id = next_tab_id;
+                }
+            }
+        });
+    });
 
     use_effect(move || {
         let data = app_data.read().clone();
