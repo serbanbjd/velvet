@@ -115,14 +115,22 @@ fn App() -> Element {
                 }
 
                 // Snapshot current tabs (strip responses before persisting)
-                let tabs_snapshot: Vec<Tab> = workspace.read().tabs.iter().map(|t| {
-                    let mut tab = t.clone();
-                    tab.request.response = None;
-                    tab
-                }).collect();
-                let active_tab_id = workspace.read().active_tab_id;
-                let next_tab_id = workspace.read().next_tab_id;
-                {
+                let (tabs_snapshot, active_tab_id, next_tab_id) = {
+                    let ws = workspace.read();
+                    let tabs = ws.tabs.iter().map(|t| {
+                        let mut tab = t.clone();
+                        tab.request.response = None;
+                        tab
+                    }).collect();
+                    (tabs, ws.active_tab_id, ws.next_tab_id)
+                };
+                let tabs_changed = {
+                    let current = app_data.read();
+                    current.tabs != tabs_snapshot
+                        || current.active_tab_id != active_tab_id
+                        || current.next_tab_id != next_tab_id
+                };
+                if tabs_changed {
                     let mut data = app_data.write();
                     data.tabs = tabs_snapshot;
                     data.active_tab_id = active_tab_id;
