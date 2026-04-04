@@ -93,6 +93,8 @@ fn App() -> Element {
 
     let mut resizing_state = use_signal(|| ResizingState::None);
     let mut workspace = use_signal(|| {
+        // Load independently from app_data: use_signal closures run during component
+        // init before signals are readable, so we can't read app_data here.
         let saved = load_app_data();
         let (tabs, active_tab_id, next_tab_id) = if saved.tabs.is_empty() {
             (
