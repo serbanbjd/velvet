@@ -92,14 +92,26 @@ fn App() -> Element {
     });
 
     let mut resizing_state = use_signal(|| ResizingState::None);
-    let mut workspace = use_signal(|| Workspace {
-        tabs: vec![Tab { id: 1, request: RequestState::new(HttpMethod::GET), collection_ref: None }],
-        active_tab_id: 1,
-        next_tab_id: 2,
-        active_view: AppView::Collections,
-        selected_env_index: None,
-        sidebar_width: 256.0,
-        response_height: 300.0,
+    let mut workspace = use_signal(|| {
+        let saved = load_app_data();
+        let (tabs, active_tab_id, next_tab_id) = if saved.tabs.is_empty() {
+            (
+                vec![Tab { id: 1, request: RequestState::new(HttpMethod::GET), collection_ref: None }],
+                1usize,
+                2usize,
+            )
+        } else {
+            (saved.tabs, saved.active_tab_id, saved.next_tab_id)
+        };
+        Workspace {
+            tabs,
+            active_tab_id,
+            next_tab_id,
+            active_view: AppView::Collections,
+            selected_env_index: None,
+            sidebar_width: 256.0,
+            response_height: 300.0,
+        }
     });
     use_context_provider(|| workspace);
 
