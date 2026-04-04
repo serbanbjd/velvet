@@ -72,7 +72,12 @@ fn App() -> Element {
                 2usize,
             )
         } else {
-            (saved.tabs, saved.active_tab_id, saved.next_tab_id)
+            let active_tab_id = if saved.tabs.iter().any(|t| t.id == saved.active_tab_id) {
+                saved.active_tab_id
+            } else {
+                saved.tabs[0].id
+            };
+            (saved.tabs, active_tab_id, saved.next_tab_id)
         };
         Workspace {
             tabs,
@@ -117,12 +122,7 @@ fn App() -> Element {
                 // Snapshot current tabs (strip responses before persisting)
                 let (tabs_snapshot, active_tab_id, next_tab_id) = {
                     let ws = workspace.read();
-                    let tabs = ws.tabs.iter().map(|t| {
-                        let mut tab = t.clone();
-                        tab.request.response = None;
-                        tab
-                    }).collect();
-                    (tabs, ws.active_tab_id, ws.next_tab_id)
+                    (strip_responses(&ws.tabs), ws.active_tab_id, ws.next_tab_id)
                 };
                 let tabs_changed = {
                     let current = app_data.read();

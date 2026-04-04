@@ -232,6 +232,14 @@ impl Workspace {
     }
 }
 
+pub fn strip_responses(tabs: &[Tab]) -> Vec<Tab> {
+    tabs.iter().map(|t| {
+        let mut tab = t.clone();
+        tab.request.response = None;
+        tab
+    }).collect()
+}
+
 pub fn switch_workspace(app_data: &mut AppData, workspace: &mut Workspace, target_id: &str) {
     let current = WorkspaceEntry {
         id: app_data.active_workspace_id.clone(),
@@ -239,11 +247,7 @@ pub fn switch_workspace(app_data: &mut AppData, workspace: &mut Workspace, targe
         collections: app_data.collections.clone(),
         environments: app_data.environments.clone(),
         history: app_data.history.clone(),
-        tabs: workspace.tabs.iter().map(|t| {
-            let mut tab = t.clone();
-            tab.request.response = None;
-            tab
-        }).collect(),
+        tabs: strip_responses(&workspace.tabs),
         active_tab_id: workspace.active_tab_id,
         next_tab_id: workspace.next_tab_id,
         selected_env_index: workspace.selected_env_index,
@@ -279,11 +283,7 @@ pub fn create_workspace(app_data: &mut AppData, workspace: &mut Workspace, name:
         collections: app_data.collections.clone(),
         environments: app_data.environments.clone(),
         history: app_data.history.clone(),
-        tabs: workspace.tabs.iter().map(|t| {
-            let mut tab = t.clone();
-            tab.request.response = None;
-            tab
-        }).collect(),
+        tabs: strip_responses(&workspace.tabs),
         active_tab_id: workspace.active_tab_id,
         next_tab_id: workspace.next_tab_id,
         selected_env_index: workspace.selected_env_index,
