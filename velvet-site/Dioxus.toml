@@ -1,0 +1,11 @@
+[application]
+name = "velvet-site"
+default_platform = "web"
+out_dir = "dist"
+
+[web.app]
+title = "Velvet — Native HTTP Client for macOS"
+
+[web.watcher]
+reload_html = true
+watch_path = ["src", "assets"]
