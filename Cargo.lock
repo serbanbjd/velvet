@@ -4883,6 +4883,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "velvet-site"
+version = "0.1.0"
+
+[[package]]
 name = "version-compare"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
