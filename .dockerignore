@@ -1,0 +1,9 @@
+target/
+velvet/dist/
+velvet-site/dist/
+velvet-site/node_modules/
+.git/
+.idea/
+.DS_Store
+*.log
+docs/
