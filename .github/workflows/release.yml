@@ -49,7 +49,7 @@ jobs:
         uses: cargo-bins/cargo-binstall@main
 
       - name: Install dioxus-cli
-        run: cargo binstall dioxus-cli@0.7.4 --no-confirm
+        run: cargo binstall dioxus-cli@0.7.4 --no-confirm --force
 
       - name: Build bundle
         working-directory: velvet
