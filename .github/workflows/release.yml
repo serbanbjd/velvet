@@ -27,10 +27,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install Rust 1.85
+      - name: Install Rust (stable)
         uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: 1.85.0
 
       - name: Cache Rust artifacts
         uses: Swatinem/rust-cache@v2
@@ -54,9 +52,7 @@ jobs:
 
       - name: Build bundle
         working-directory: velvet
-        run: |
-          cargo build --release 2>&1
-          dx bundle --release 2>&1
+        run: dx bundle --release 2>&1
 
       - name: Package (macOS)
         if: runner.os == 'macOS'
