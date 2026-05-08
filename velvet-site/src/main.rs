@@ -12,6 +12,7 @@ fn App() -> Element {
             Nav {}
             Hero {}
             Screenshot {}
+            Download {}
             Features {}
             BottomCta {}
             Footer {}
@@ -26,7 +27,7 @@ fn Nav() -> Element {
             span { class: "text-indigo-500 font-bold text-sm tracking-widest uppercase", "Velvet" }
             div { class: "flex items-center gap-5",
                 a {
-                    href: "https://github.com/serban/velvet",
+                    href: "https://github.com/serbanbjd/velvet",
                     class: "text-slate-400 text-sm hover:text-slate-200 transition-colors",
                     "GitHub"
                 }
@@ -51,20 +52,51 @@ fn Hero() -> Element {
                 "The HTTP client that doesn't eat your RAM."
             }
             p { class: "text-slate-400 text-lg max-w-xl mx-auto mb-8",
-                "200MB. Not 1GB. Velvet is a native macOS app — no Electron, no browser overhead. Just fast."
+                "200MB. Not 1GB. Built with Rust — no Electron, no browser overhead. macOS and Windows. Just fast."
             }
             div { class: "flex gap-3 justify-center",
                 a {
-                    id: "download",
                     href: "#download",
                     class: "bg-indigo-500 hover:bg-indigo-400 text-white font-semibold px-6 py-3 rounded-md text-sm transition-colors",
-                    "Download for macOS — Free"
+                    "Download — Free"
                 }
                 a {
-                    href: "https://github.com/serban/velvet",
+                    href: "https://github.com/serbanbjd/velvet",
                     class: "border border-slate-700 text-slate-400 hover:text-slate-200 hover:border-slate-500 font-semibold px-6 py-3 rounded-md text-sm transition-colors",
                     "View on GitHub"
                 }
+            }
+        }
+    }
+}
+
+#[component]
+fn Download() -> Element {
+    const BASE: &str = "https://pub-4ae941e8ecfc43248b5e50ababaf498b.r2.dev/latest";
+
+    rsx! {
+        section { id: "download", class: "px-8 pb-16 text-center",
+            h2 { class: "text-2xl font-bold mb-2", "Download Velvet" }
+            p { class: "text-slate-400 text-sm mb-8", "Free and open source" }
+            div { class: "flex flex-wrap gap-3 justify-center mb-5",
+                a {
+                    href: "{BASE}/Velvet-macos-arm64.zip",
+                    class: "bg-indigo-500 hover:bg-indigo-400 text-white font-semibold px-5 py-3 rounded-md text-sm transition-colors",
+                    "↓  macOS (Apple Silicon)"
+                }
+                a {
+                    href: "{BASE}/Velvet-macos-x86_64.zip",
+                    class: "bg-indigo-500 hover:bg-indigo-400 text-white font-semibold px-5 py-3 rounded-md text-sm transition-colors",
+                    "↓  macOS (Intel)"
+                }
+                a {
+                    href: "{BASE}/Velvet-windows-x86_64.exe",
+                    class: "bg-indigo-500 hover:bg-indigo-400 text-white font-semibold px-5 py-3 rounded-md text-sm transition-colors",
+                    "↓  Windows (x86_64)"
+                }
+            }
+            p { class: "text-slate-600 text-xs",
+                "macOS: right-click → Open on first launch  ·  Windows: More info → Run anyway"
             }
         }
     }
@@ -131,7 +163,7 @@ fn BottomCta() -> Element {
             a {
                 href: "#download",
                 class: "bg-indigo-500 hover:bg-indigo-400 text-white font-semibold px-8 py-3 rounded-md text-sm transition-colors",
-                "Download for macOS — Free"
+                "Download — Free"
             }
         }
     }
@@ -143,7 +175,7 @@ fn Footer() -> Element {
         footer { class: "text-center px-8 py-8 border-t border-slate-800 text-slate-600 text-xs",
             div { class: "flex items-center justify-center gap-6",
                 a {
-                    href: "https://github.com/serban/velvet",
+                    href: "https://github.com/serbanbjd/velvet",
                     class: "hover:text-slate-400 transition-colors",
                     "GitHub"
                 }
