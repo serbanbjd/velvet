@@ -1,0 +1,115 @@
+name: Release Desktop App
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            label: macos-arm64
+          - os: macos-13
+            label: macos-x86_64
+          - os: windows-latest
+            label: windows-x86_64
+
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust 1.85
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.85.0
+
+      - name: Cache Rust artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: velvet/package-lock.json
+
+      - name: Install npm deps
+        working-directory: velvet
+        run: npm ci
+
+      - name: Install cargo-binstall
+        uses: cargo-bins/cargo-binstall@main
+
+      - name: Install dioxus-cli
+        run: cargo binstall dioxus-cli --no-confirm
+
+      - name: Build bundle
+        working-directory: velvet
+        run: dx bundle --release
+
+      - name: Package (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          APP=$(find -L . -name "Velvet.app" -type d 2>/dev/null | head -1)
+          echo "Bundled app: $APP"
+          zip -r "Velvet-${{ matrix.label }}.zip" "$APP"
+
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          # Prefer bundle installer; fall back to raw release exe
+          $pkg = Get-ChildItem -Recurse -File |
+                 Where-Object { $_.Name -match "setup\.exe$|\.msi$" } |
+                 Select-Object -First 1
+          if ($pkg) {
+            Copy-Item $pkg.FullName "Velvet-${{ matrix.label }}.exe"
+          } else {
+            $exe = Get-ChildItem -Path target -Recurse -Filter "velvet.exe" |
+                   Where-Object { $_.FullName -match "\\release\\" } |
+                   Select-Object -First 1
+            Copy-Item $exe.FullName "Velvet-${{ matrix.label }}.exe"
+          }
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Velvet-${{ matrix.label }}
+          path: Velvet-${{ matrix.label }}*
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+
+      - name: Upload to Cloudflare R2
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
+          VERSION: ${{ github.ref_name }}
+        run: |
+          for f in Velvet-*; do
+            npx wrangler r2 object put "velvet-downloads/$VERSION/$f" --file "$f"
+            npx wrangler r2 object put "velvet-downloads/latest/$f" --file "$f"
+          done
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          draft: true
+          generate_release_notes: true
+          files: Velvet-*
