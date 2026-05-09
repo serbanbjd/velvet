@@ -45,7 +45,17 @@ jobs:
         working-directory: velvet
         run: npm ci
 
+      - name: Cache dioxus-cli binary
+        id: cache-dx
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/dx
+            ~/.cargo/bin/dx.exe
+          key: dioxus-cli-0.7.4-${{ runner.os }}-${{ runner.arch }}
+
       - name: Install dioxus-cli
+        if: steps.cache-dx.outputs.cache-hit != 'true'
         run: cargo install dioxus-cli@0.7.4 --locked
 
       - name: Build bundle
