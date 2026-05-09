@@ -45,11 +45,8 @@ jobs:
         working-directory: velvet
         run: npm ci
 
-      - name: Install cargo-binstall
-        uses: cargo-bins/cargo-binstall@main
-
       - name: Install dioxus-cli
-        run: cargo binstall dioxus-cli@0.7.4 --no-confirm --force
+        run: cargo install dioxus-cli@0.7.4 --locked
 
       - name: Build bundle
         working-directory: velvet
