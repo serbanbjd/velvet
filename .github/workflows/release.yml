@@ -17,8 +17,6 @@ jobs:
         include:
           - os: macos-latest
             label: macos-arm64
-          - os: macos-13
-            label: macos-x86_64
           - os: windows-latest
             label: windows-x86_64
 
