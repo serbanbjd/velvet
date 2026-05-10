@@ -61,7 +61,7 @@ jobs:
         run: |
           APP=$(find -L . -name "Velvet.app" -type d 2>/dev/null | head -1)
           echo "Bundled app: $APP"
-          zip -r "Velvet-${{ matrix.label }}.zip" "$APP"
+          hdiutil create -volname "Velvet" -srcfolder "$APP" -ov -format UDZO "Velvet-${{ matrix.label }}.dmg"
 
       - name: Package (Windows)
         if: runner.os == 'Windows'

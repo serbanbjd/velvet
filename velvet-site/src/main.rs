@@ -80,7 +80,7 @@ fn Download() -> Element {
             p { class: "text-slate-400 text-sm mb-8", "Free and open source" }
             div { class: "flex flex-wrap gap-3 justify-center mb-5",
                 a {
-                    href: "{BASE}/Velvet-macos-arm64.zip",
+                    href: "{BASE}/Velvet-macos-arm64.dmg",
                     class: "bg-indigo-500 hover:bg-indigo-400 text-white font-semibold px-5 py-3 rounded-md text-sm transition-colors",
                     "↓  macOS (Apple Silicon)"
                 }
