@@ -72,7 +72,7 @@ fn Hero() -> Element {
 
 #[component]
 fn Download() -> Element {
-    const BASE: &str = "https://pub-4ae941e8ecfc43248b5e50ababaf498b.r2.dev/latest";
+    const BASE: &str = "https://downloads.velvetapp.dev/latest";
 
     rsx! {
         section { id: "download", class: "px-8 pb-16 text-center",

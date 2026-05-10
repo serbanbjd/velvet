@@ -102,8 +102,8 @@ jobs:
           VERSION: ${{ github.ref_name }}
         run: |
           for f in Velvet-*; do
-            npx wrangler r2 object put "velvet-downloads/$VERSION/$f" --file "$f"
-            npx wrangler r2 object put "velvet-downloads/latest/$f" --file "$f"
+            npx wrangler r2 object put "velvet-downloads/$VERSION/$f" --file "$f" --remote
+            npx wrangler r2 object put "velvet-downloads/latest/$f" --file "$f" --remote
           done
 
       - name: Create GitHub Release
