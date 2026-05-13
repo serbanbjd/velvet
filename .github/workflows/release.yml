@@ -67,16 +67,23 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          # Prefer bundle installer; fall back to raw release exe
+          Write-Host "=== dx bundle output ==="
+          Get-ChildItem -Path velvet/dist -Recurse -ErrorAction SilentlyContinue | Select-Object FullName
+          Write-Host "=== target/dx output ==="
+          Get-ChildItem -Path target/dx -Recurse -ErrorAction SilentlyContinue | Select-Object FullName
+          Write-Host "=== searching for installer ==="
           $pkg = Get-ChildItem -Recurse -File |
                  Where-Object { $_.Name -match "setup\.exe$|\.msi$" } |
                  Select-Object -First 1
           if ($pkg) {
+            Write-Host "Found installer: $($pkg.FullName)"
             Copy-Item $pkg.FullName "Velvet-${{ matrix.label }}.exe"
           } else {
+            Write-Host "No installer found, using raw exe"
             $exe = Get-ChildItem -Path target -Recurse -Filter "velvet.exe" |
                    Where-Object { $_.FullName -match "\\release\\" } |
                    Select-Object -First 1
+            Write-Host "Found exe: $($exe.FullName)"
             Copy-Item $exe.FullName "Velvet-${{ matrix.label }}.exe"
           }
 
