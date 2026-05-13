@@ -63,6 +63,10 @@ jobs:
           echo "Bundled app: $APP"
           hdiutil create -volname "Velvet" -srcfolder "$APP" -ov -format UDZO "Velvet-${{ matrix.label }}.dmg"
 
+      - name: Install NSIS
+        if: runner.os == 'Windows'
+        run: choco install nsis -y
+
       - name: Package (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
