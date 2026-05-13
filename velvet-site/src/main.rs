@@ -85,13 +85,13 @@ fn Download() -> Element {
                     "↓  macOS (Apple Silicon)"
                 }
                 a {
-                    href: "{BASE}/Velvet-windows-x86_64.zip",
+                    href: "{BASE}/Velvet-windows-x86_64.exe",
                     class: "bg-indigo-500 hover:bg-indigo-400 text-white font-semibold px-5 py-3 rounded-md text-sm transition-colors",
                     "↓  Windows (x86_64)"
                 }
             }
             p { class: "text-slate-600 text-xs",
-                "macOS: right-click → Open on first launch  ·  Windows: extract ZIP, then run velvet.exe"
+                "macOS: right-click → Open on first launch  ·  Windows: run installer, click More info → Run anyway"
             }
         }
     }

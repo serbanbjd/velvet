@@ -67,8 +67,8 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $appDir = "target\dx\velvet\release\windows\app"
-          Compress-Archive -Path "$appDir\*" -DestinationPath "Velvet-${{ matrix.label }}.zip"
+          cd velvet
+          & 'C:\Program Files (x86)\NSIS\makensis.exe' installer.nsi
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
