@@ -564,15 +564,20 @@ pub fn Workbench() -> Element {
                                                         if is_json_mode {
                                                             button {
                                                                 class: "px-2 py-0.5 rounded text-xs text-slate-400 hover:text-slate-200 hover:bg-slate-700",
-                                                                onclick: {
-                                                                    let raw_content_clone = raw_content.clone();
-                                                                    move |_| {
-                                                                        if let Some(pretty) = beautify_json(&raw_content_clone) {
-                                                                            let mut ws = workspace.write();
-                                                                            let active_id = ws.active_tab_id;
-                                                                            if let Some(t) = ws.tabs.iter_mut().find(|t| t.id == active_id) {
-                                                                                t.request.body.raw_content = pretty;
-                                                                            }
+                                                                onclick: move |_| {
+                                                                    let current = {
+                                                                        let ws = workspace.read();
+                                                                        let active_id = ws.active_tab_id;
+                                                                        ws.tabs.iter()
+                                                                            .find(|t| t.id == active_id)
+                                                                            .map(|t| t.request.body.raw_content.clone())
+                                                                            .unwrap_or_default()
+                                                                    };
+                                                                    if let Some(pretty) = beautify_json(&current) {
+                                                                        let mut ws = workspace.write();
+                                                                        let active_id = ws.active_tab_id;
+                                                                        if let Some(t) = ws.tabs.iter_mut().find(|t| t.id == active_id) {
+                                                                            t.request.body.raw_content = pretty;
                                                                         }
                                                                     }
                                                                 },
@@ -585,11 +590,12 @@ pub fn Workbench() -> Element {
                                                         div { class: "relative h-64 rounded border border-slate-700 bg-slate-800",
                                                             pre {
                                                                 id: "raw-body-pre-{tab_id}",
-                                                                class: "absolute inset-0 px-3 py-2 font-mono text-sm overflow-auto pointer-events-none whitespace-pre-wrap break-words text-slate-200",
+                                                                class: "absolute inset-0 px-3 py-2 font-mono text-sm overflow-hidden pointer-events-none whitespace-pre-wrap break-words text-slate-200",
                                                                 dangerous_inner_html: "{highlighted}"
                                                             }
                                                             textarea {
                                                                 id: "raw-body-textarea-{tab_id}",
+                                                                autocorrect: "off",
                                                                 class: "absolute inset-0 px-3 py-2 font-mono text-sm bg-transparent text-transparent caret-white resize-none overflow-y-auto focus:outline-none z-10",
                                                                 value: "{raw_content}",
                                                                 oninput: move |evt| {
@@ -613,6 +619,7 @@ pub fn Workbench() -> Element {
                                                         }
                                                     } else {
                                                         textarea {
+                                                            autocorrect: "off",
                                                             class: "h-64 bg-slate-800 border border-slate-700 text-slate-200 px-3 py-2 rounded focus:outline-none focus:border-blue-500 font-mono text-sm resize-none",
                                                             placeholder: "Request body (e.g. JSON)...",
                                                             value: "{raw_content}",
