@@ -32,3 +32,17 @@ dx serve
 cd velvet-site
 dx bundle --web --release
 ```
+
+
+## Release Builds
+
+To create release builds for both the desktop app and the website, run the following commands from the root of the project:
+
+```bash
+git tag vx.y.z && git push origin vx.y.z
+```
+
+for example 
+```bash
+git tag v0.3.3 && git push origin v0.3.3
+```

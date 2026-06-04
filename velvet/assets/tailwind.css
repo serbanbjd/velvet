@@ -929,6 +929,9 @@
     --tw-tracking: var(--tracking-wider);
     letter-spacing: var(--tracking-wider);
   }
+  .break-words {
+    overflow-wrap: break-word;
+  }
   .whitespace-nowrap {
     white-space: nowrap;
   }
@@ -974,6 +977,9 @@
   .text-slate-600 {
     color: var(--color-slate-600);
   }
+  .text-transparent {
+    color: transparent;
+  }
   .text-white {
     color: var(--color-white);
   }
@@ -982,6 +988,9 @@
   }
   .italic {
     font-style: italic;
+  }
+  .caret-white {
+    caret-color: var(--color-white);
   }
   .opacity-0 {
     opacity: 0%;
