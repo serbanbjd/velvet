@@ -2,6 +2,19 @@ use dioxus::prelude::*;
 use crate::engine::models::{Workspace, AppData, HttpMethod, CollectionItem, AuthType, BodyType, MultipartField, update_request_at_path, update_request_name_at_path, split_url, build_url_with_params};
 use crate::engine::networking::send_request;
 
+pub fn detect_json_mode(headers: &[(String, String)]) -> bool {
+    headers.iter().any(|(key, value)| {
+        key.to_lowercase() == "content-type"
+            && value.to_lowercase().contains("application/json")
+    })
+}
+
+pub fn beautify_json(input: &str) -> Option<String> {
+    serde_json::from_str::<serde_json::Value>(input)
+        .ok()
+        .and_then(|value| serde_json::to_string_pretty(&value).ok())
+}
+
 #[component]
 pub fn Workbench() -> Element {
     let mut workspace = use_context::<Signal<Workspace>>();
@@ -712,5 +725,61 @@ pub fn Workbench() -> Element {
         rsx! {
             div { class: "flex-1 flex items-center justify-center text-slate-500", "No tab selected" }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detect_json_mode_matches_application_json() {
+        let headers = vec![
+            ("Content-Type".to_string(), "application/json".to_string()),
+        ];
+        assert!(detect_json_mode(&headers));
+    }
+
+    #[test]
+    fn detect_json_mode_is_case_insensitive() {
+        let headers = vec![
+            ("content-type".to_string(), "Application/JSON; charset=utf-8".to_string()),
+        ];
+        assert!(detect_json_mode(&headers));
+    }
+
+    #[test]
+    fn detect_json_mode_returns_false_for_other_content_types() {
+        let headers = vec![
+            ("Content-Type".to_string(), "text/plain".to_string()),
+            ("Accept".to_string(), "application/json".to_string()),
+        ];
+        assert!(!detect_json_mode(&headers));
+    }
+
+    #[test]
+    fn detect_json_mode_returns_false_for_empty_headers() {
+        assert!(!detect_json_mode(&[]));
+    }
+
+    #[test]
+    fn beautify_json_formats_compact_json() {
+        let result = beautify_json(r#"{"a":1,"b":"hello"}"#).unwrap();
+        assert!(result.contains("  \"a\": 1"));
+        assert!(result.contains("  \"b\": \"hello\""));
+    }
+
+    #[test]
+    fn beautify_json_returns_none_for_invalid_input() {
+        assert!(beautify_json("not json").is_none());
+        assert!(beautify_json("").is_none());
+        assert!(beautify_json("{bad: json}").is_none());
+    }
+
+    #[test]
+    fn beautify_json_handles_already_pretty_json() {
+        let input = "{\n  \"a\": 1\n}";
+        let result = beautify_json(input).unwrap();
+        assert!(result.contains("\"a\": 1"));
     }
 }
