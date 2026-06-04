@@ -536,6 +536,7 @@ pub fn Workbench() -> Element {
                                             } else {
                                                 String::new()
                                             };
+                                            let raw_content_for_mount = raw_content.clone();
 
                                             rsx! {
                                                 div { class: "flex flex-col gap-2",
@@ -577,8 +578,13 @@ pub fn Workbench() -> Element {
                                                                         let mut ws = workspace.write();
                                                                         let active_id = ws.active_tab_id;
                                                                         if let Some(t) = ws.tabs.iter_mut().find(|t| t.id == active_id) {
-                                                                            t.request.body.raw_content = pretty;
+                                                                            t.request.body.raw_content = pretty.clone();
                                                                         }
+                                                                        let js_value = serde_json::to_string(&pretty)
+                                                                            .unwrap_or_else(|_| "\"\"".to_string());
+                                                                        let _ = eval(&format!(
+                                                                            "const ta = document.getElementById('raw-body-textarea-{tab_id}'); if (ta) ta.value = {js_value};"
+                                                                        ));
                                                                     }
                                                                 },
                                                                 "Beautify"
@@ -587,7 +593,9 @@ pub fn Workbench() -> Element {
                                                     }
                                                     // Editor: overlay (JSON mode) or plain textarea (Text mode)
                                                     if is_json_mode {
-                                                        div { class: "relative h-64 rounded border border-slate-700 bg-slate-800",
+                                                        div {
+                                                            key: "overlay-{tab_id}",
+                                                            class: "relative h-64 rounded border border-slate-700 bg-slate-800",
                                                             pre {
                                                                 id: "raw-body-pre-{tab_id}",
                                                                 class: "absolute inset-0 px-3 py-2 font-mono text-sm overflow-hidden pointer-events-none whitespace-pre-wrap break-words text-slate-200",
@@ -597,7 +605,13 @@ pub fn Workbench() -> Element {
                                                                 id: "raw-body-textarea-{tab_id}",
                                                                 autocorrect: "off",
                                                                 class: "absolute inset-0 px-3 py-2 font-mono text-sm bg-transparent text-transparent caret-white resize-none overflow-y-auto focus:outline-none z-10",
-                                                                value: "{raw_content}",
+                                                                onmounted: move |_| {
+                                                                    let js_value = serde_json::to_string(&raw_content_for_mount)
+                                                                        .unwrap_or_else(|_| "\"\"".to_string());
+                                                                    let _ = eval(&format!(
+                                                                        "const ta = document.getElementById('raw-body-textarea-{tab_id}'); if (ta) ta.value = {js_value};"
+                                                                    ));
+                                                                },
                                                                 oninput: move |evt| {
                                                                     let mut ws = workspace.write();
                                                                     let active_id = ws.active_tab_id;
