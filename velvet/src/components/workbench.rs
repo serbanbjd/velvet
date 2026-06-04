@@ -584,12 +584,12 @@ pub fn Workbench() -> Element {
                                                     if is_json_mode {
                                                         div { class: "relative h-64 rounded border border-slate-700 bg-slate-800",
                                                             pre {
-                                                                id: "raw-body-pre",
-                                                                class: "absolute inset-0 px-3 py-2 font-mono text-sm overflow-hidden pointer-events-none whitespace-pre-wrap break-words text-slate-200",
+                                                                id: "raw-body-pre-{tab_id}",
+                                                                class: "absolute inset-0 px-3 py-2 font-mono text-sm overflow-auto pointer-events-none whitespace-pre-wrap break-words text-slate-200",
                                                                 dangerous_inner_html: "{highlighted}"
                                                             }
                                                             textarea {
-                                                                id: "raw-body-textarea",
+                                                                id: "raw-body-textarea-{tab_id}",
                                                                 class: "absolute inset-0 px-3 py-2 font-mono text-sm bg-transparent text-transparent caret-white resize-none overflow-y-auto focus:outline-none z-10",
                                                                 value: "{raw_content}",
                                                                 oninput: move |evt| {
@@ -600,14 +600,14 @@ pub fn Workbench() -> Element {
                                                                     }
                                                                 },
                                                                 onscroll: move |_| {
-                                                                    let _ = eval(r"
-                                                                        const ta = document.getElementById('raw-body-textarea');
-                                                                        const pre = document.getElementById('raw-body-pre');
-                                                                        if (ta && pre) {
+                                                                    let _ = eval(&format!(r"
+                                                                        const ta = document.getElementById('raw-body-textarea-{tab_id}');
+                                                                        const pre = document.getElementById('raw-body-pre-{tab_id}');
+                                                                        if (ta && pre) {{
                                                                             pre.scrollTop = ta.scrollTop;
                                                                             pre.scrollLeft = ta.scrollLeft;
-                                                                        }
-                                                                    ");
+                                                                        }}
+                                                                    "));
                                                                 }
                                                             }
                                                         }
