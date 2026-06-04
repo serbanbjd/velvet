@@ -539,7 +539,7 @@ pub fn Workbench() -> Element {
                                             let raw_content_for_mount = raw_content.clone();
 
                                             rsx! {
-                                                div { class: "flex flex-col gap-2",
+                                                div { class: "flex-1 flex flex-col gap-2 min-h-0",
                                                     // Sub-toolbar
                                                     div { class: "flex items-center justify-between",
                                                         div { class: "flex gap-1",
@@ -595,7 +595,7 @@ pub fn Workbench() -> Element {
                                                     if is_json_mode {
                                                         div {
                                                             key: "overlay-{tab_id}",
-                                                            class: "relative h-64 rounded border border-slate-700 bg-slate-800",
+                                                            class: "relative flex-1 min-h-0 rounded border border-slate-700 bg-slate-800",
                                                             pre {
                                                                 id: "raw-body-pre-{tab_id}",
                                                                 class: "absolute inset-0 px-3 py-2 font-mono text-sm overflow-hidden pointer-events-none whitespace-pre-wrap break-words text-slate-200",
@@ -651,7 +651,7 @@ pub fn Workbench() -> Element {
                                                     } else {
                                                         textarea {
                                                             autocorrect: "off",
-                                                            class: "h-64 bg-slate-800 border border-slate-700 text-slate-200 px-3 py-2 rounded focus:outline-none focus:border-blue-500 font-mono text-sm resize-none",
+                                                            class: "flex-1 min-h-0 bg-slate-800 border border-slate-700 text-slate-200 px-3 py-2 rounded focus:outline-none focus:border-blue-500 font-mono text-sm resize-none",
                                                             placeholder: "Request body (e.g. JSON)...",
                                                             value: "{raw_content}",
                                                             oninput: move |evt| {
