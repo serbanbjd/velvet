@@ -613,10 +613,27 @@ pub fn Workbench() -> Element {
                                                                     ));
                                                                 },
                                                                 oninput: move |evt| {
-                                                                    let mut ws = workspace.write();
-                                                                    let active_id = ws.active_tab_id;
-                                                                    if let Some(t) = ws.tabs.iter_mut().find(|t| t.id == active_id) {
-                                                                        t.request.body.raw_content = evt.value();
+                                                                    let raw = evt.value();
+                                                                    let fixed = raw
+                                                                        .replace('\u{201C}', "\"")
+                                                                        .replace('\u{201D}', "\"")
+                                                                        .replace('\u{2018}', "'")
+                                                                        .replace('\u{2019}', "'");
+
+                                                                    {
+                                                                        let mut ws = workspace.write();
+                                                                        let active_id = ws.active_tab_id;
+                                                                        if let Some(t) = ws.tabs.iter_mut().find(|t| t.id == active_id) {
+                                                                            t.request.body.raw_content = fixed.clone();
+                                                                        }
+                                                                    }
+
+                                                                    if fixed != raw {
+                                                                        let js_value = serde_json::to_string(&fixed)
+                                                                            .unwrap_or_else(|_| "\"\"".to_string());
+                                                                        let _ = eval(&format!(
+                                                                            "const ta = document.getElementById('raw-body-textarea-{tab_id}'); if (ta) {{ const pos = ta.selectionStart; ta.value = {js_value}; ta.setSelectionRange(pos, pos); }}"
+                                                                        ));
                                                                     }
                                                                 },
                                                                 onscroll: move |_| {
@@ -638,10 +655,16 @@ pub fn Workbench() -> Element {
                                                             placeholder: "Request body (e.g. JSON)...",
                                                             value: "{raw_content}",
                                                             oninput: move |evt| {
+                                                                let raw = evt.value();
+                                                                let fixed = raw
+                                                                    .replace('\u{201C}', "\"")
+                                                                    .replace('\u{201D}', "\"")
+                                                                    .replace('\u{2018}', "'")
+                                                                    .replace('\u{2019}', "'");
                                                                 let mut ws = workspace.write();
                                                                 let active_id = ws.active_tab_id;
                                                                 if let Some(t) = ws.tabs.iter_mut().find(|t| t.id == active_id) {
-                                                                    t.request.body.raw_content = evt.value();
+                                                                    t.request.body.raw_content = fixed;
                                                                 }
                                                             }
                                                         }
