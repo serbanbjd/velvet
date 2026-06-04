@@ -1,10 +1,11 @@
 use dioxus::prelude::*;
 use crate::engine::models::{Workspace, AppData, HttpMethod, CollectionItem, AuthType, BodyType, MultipartField, update_request_at_path, update_request_name_at_path, split_url, build_url_with_params};
 use crate::engine::networking::send_request;
+use crate::components::response_viewer::highlight_json;
 
 pub fn detect_json_mode(headers: &[(String, String)]) -> bool {
     headers.iter().any(|(key, value)| {
-        key.to_lowercase() == "content-type"
+        key.eq_ignore_ascii_case("content-type")
             && value.to_lowercase().contains("application/json")
     })
 }
@@ -24,6 +25,7 @@ pub fn Workbench() -> Element {
     let mut save_collection = use_signal(|| String::new());
     let mut active_sub_tab = use_signal(|| "Params");
     let mut is_editing_name = use_signal(|| false);
+    let mut raw_format = use_signal(|| (usize::MAX, None::<bool>));
     let ws_read = workspace.read();
     let selected_tab = ws_read.tabs.iter().find(|t| t.id == ws_read.active_tab_id).cloned();
 
@@ -517,16 +519,78 @@ pub fn Workbench() -> Element {
                                                 "This request does not have a body"
                                             }
                                         },
-                                        BodyType::Raw => rsx! {
-                                            textarea {
-                                                class: "flex-1 bg-slate-800 border border-slate-700 text-slate-200 px-3 py-2 rounded focus:outline-none focus:border-blue-500 font-mono resize-none h-64",
-                                                placeholder: "Request body (e.g. JSON)...",
-                                                value: "{tab.request.body.raw_content}",
-                                                oninput: move |evt| {
-                                                    let mut ws = workspace.write();
-                                                    let active_id = ws.active_tab_id;
-                                                    if let Some(t) = ws.tabs.iter_mut().find(|t| t.id == active_id) {
-                                                        t.request.body.raw_content = evt.value();
+                                        BodyType::Raw => {
+                                            let raw_content = tab.request.body.raw_content.clone();
+                                            let tab_id = tab.id;
+                                            let tab_headers = tab.request.headers.clone();
+
+                                            let (last_tab_id, user_override) = *raw_format.read();
+                                            let is_json_mode = if last_tab_id == tab_id {
+                                                user_override.unwrap_or_else(|| detect_json_mode(&tab_headers))
+                                            } else {
+                                                detect_json_mode(&tab_headers)
+                                            };
+
+                                            rsx! {
+                                                div { class: "flex flex-col gap-2",
+                                                    // Sub-toolbar
+                                                    div { class: "flex items-center justify-between",
+                                                        div { class: "flex gap-1",
+                                                            button {
+                                                                class: if is_json_mode {
+                                                                    "px-2 py-0.5 rounded text-xs bg-blue-600/30 text-blue-400"
+                                                                } else {
+                                                                    "px-2 py-0.5 rounded text-xs text-slate-400 hover:text-slate-200 hover:bg-slate-700"
+                                                                },
+                                                                onclick: move |_| { raw_format.set((tab_id, Some(true))); },
+                                                                "JSON"
+                                                            }
+                                                            button {
+                                                                class: if !is_json_mode {
+                                                                    "px-2 py-0.5 rounded text-xs bg-blue-600/30 text-blue-400"
+                                                                } else {
+                                                                    "px-2 py-0.5 rounded text-xs text-slate-400 hover:text-slate-200 hover:bg-slate-700"
+                                                                },
+                                                                onclick: move |_| { raw_format.set((tab_id, Some(false))); },
+                                                                "Text"
+                                                            }
+                                                        }
+                                                        if is_json_mode {
+                                                            button {
+                                                                class: "px-2 py-0.5 rounded text-xs text-slate-400 hover:text-slate-200 hover:bg-slate-700",
+                                                                onclick: move |_| {
+                                                                    let current = {
+                                                                        let ws = workspace.read();
+                                                                        let active_id = ws.active_tab_id;
+                                                                        ws.tabs.iter()
+                                                                            .find(|t| t.id == active_id)
+                                                                            .map(|t| t.request.body.raw_content.clone())
+                                                                            .unwrap_or_default()
+                                                                    };
+                                                                    if let Some(pretty) = beautify_json(&current) {
+                                                                        let mut ws = workspace.write();
+                                                                        let active_id = ws.active_tab_id;
+                                                                        if let Some(t) = ws.tabs.iter_mut().find(|t| t.id == active_id) {
+                                                                            t.request.body.raw_content = pretty;
+                                                                        }
+                                                                    }
+                                                                },
+                                                                "Beautify"
+                                                            }
+                                                        }
+                                                    }
+                                                    // Placeholder editor — will be replaced in Task 3
+                                                    textarea {
+                                                        class: "h-64 bg-slate-800 border border-slate-700 text-slate-200 px-3 py-2 rounded focus:outline-none focus:border-blue-500 font-mono text-sm resize-none",
+                                                        placeholder: "Request body...",
+                                                        value: "{raw_content}",
+                                                        oninput: move |evt| {
+                                                            let mut ws = workspace.write();
+                                                            let active_id = ws.active_tab_id;
+                                                            if let Some(t) = ws.tabs.iter_mut().find(|t| t.id == active_id) {
+                                                                t.request.body.raw_content = evt.value();
+                                                            }
+                                                        }
                                                     }
                                                 }
                                             }
