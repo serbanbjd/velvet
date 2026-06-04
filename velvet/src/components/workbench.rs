@@ -1,6 +1,7 @@
 use dioxus::prelude::*;
 use crate::engine::models::{Workspace, AppData, HttpMethod, CollectionItem, AuthType, BodyType, MultipartField, update_request_at_path, update_request_name_at_path, split_url, build_url_with_params};
 use crate::engine::networking::send_request;
+#[allow(unused_imports)]
 use crate::components::response_viewer::highlight_json;
 
 pub fn detect_json_mode(headers: &[(String, String)]) -> bool {
@@ -558,20 +559,15 @@ pub fn Workbench() -> Element {
                                                         if is_json_mode {
                                                             button {
                                                                 class: "px-2 py-0.5 rounded text-xs text-slate-400 hover:text-slate-200 hover:bg-slate-700",
-                                                                onclick: move |_| {
-                                                                    let current = {
-                                                                        let ws = workspace.read();
-                                                                        let active_id = ws.active_tab_id;
-                                                                        ws.tabs.iter()
-                                                                            .find(|t| t.id == active_id)
-                                                                            .map(|t| t.request.body.raw_content.clone())
-                                                                            .unwrap_or_default()
-                                                                    };
-                                                                    if let Some(pretty) = beautify_json(&current) {
-                                                                        let mut ws = workspace.write();
-                                                                        let active_id = ws.active_tab_id;
-                                                                        if let Some(t) = ws.tabs.iter_mut().find(|t| t.id == active_id) {
-                                                                            t.request.body.raw_content = pretty;
+                                                                onclick: {
+                                                                    let raw_content_clone = raw_content.clone();
+                                                                    move |_| {
+                                                                        if let Some(pretty) = beautify_json(&raw_content_clone) {
+                                                                            let mut ws = workspace.write();
+                                                                            let active_id = ws.active_tab_id;
+                                                                            if let Some(t) = ws.tabs.iter_mut().find(|t| t.id == active_id) {
+                                                                                t.request.body.raw_content = pretty;
+                                                                            }
                                                                         }
                                                                     }
                                                                 },
@@ -582,7 +578,7 @@ pub fn Workbench() -> Element {
                                                     // Placeholder editor — will be replaced in Task 3
                                                     textarea {
                                                         class: "h-64 bg-slate-800 border border-slate-700 text-slate-200 px-3 py-2 rounded focus:outline-none focus:border-blue-500 font-mono text-sm resize-none",
-                                                        placeholder: "Request body...",
+                                                        placeholder: "Request body (e.g. JSON)...",
                                                         value: "{raw_content}",
                                                         oninput: move |evt| {
                                                             let mut ws = workspace.write();
