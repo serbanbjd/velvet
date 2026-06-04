@@ -1,4 +1,4 @@
-use crate::engine::models::{RequestState, ResponseData, Environment, HttpMethod, AuthType, BodyType};
+use crate::engine::models::{RequestState, ResponseData, Environment, HttpMethod, AuthType, BodyType, split_url};
 use crate::engine::resolver::resolve_variables;
 
 pub async fn send_request(client: reqwest::Client, req: RequestState, active_env: Option<Environment>) -> ResponseData {
@@ -42,10 +42,58 @@ pub async fn send_request(client: reqwest::Client, req: RequestState, active_env
         HttpMethod::PATCH => reqwest::Method::PATCH,
     };
 
-    let mut request_builder = client.request(method, &resolved_url);
+    // Strip the query string from the URL; params are the source of truth.
+    // For backward compat, merge: req.params non-empty value wins, URL query fills in empty values,
+    // and URL-only params are appended so old saved requests keep working.
+    let (base_url, url_params) = split_url(&resolved_url);
+    let mut request_builder = client.request(method, &base_url);
 
-    let mut query_params = Vec::new();
+    let mut query_params: Vec<(String, String)> = Vec::new();
+    let mut seen_keys: Vec<String> = Vec::new();
+
     for (k, v) in &req.params {
+        if k.is_empty() {
+            continue;
+        }
+        let resolved_k = match resolve_variables(k, active_env.as_ref()) {
+            Ok(val) => val,
+            Err(missing) => {
+                return ResponseData {
+                    status: 0,
+                    status_text: "Error".to_string(),
+                    body: format!("Request failed: the following variables are not defined: {}", missing.join(", ")),
+                    time_ms: 0,
+                    size_bytes: 0,
+                };
+            }
+        };
+        // When params tab has an empty value, fall back to the value in the URL query string.
+        let effective_v = if v.is_empty() {
+            url_params.iter().find(|(uk, _)| uk == k).map(|(_, uv)| uv.as_str()).unwrap_or("").to_string()
+        } else {
+            v.clone()
+        };
+        let resolved_v = match resolve_variables(&effective_v, active_env.as_ref()) {
+            Ok(val) => val,
+            Err(missing) => {
+                return ResponseData {
+                    status: 0,
+                    status_text: "Error".to_string(),
+                    body: format!("Request failed: the following variables are not defined: {}", missing.join(", ")),
+                    time_ms: 0,
+                    size_bytes: 0,
+                };
+            }
+        };
+        seen_keys.push(resolved_k.clone());
+        query_params.push((resolved_k, resolved_v));
+    }
+
+    // Include URL-only params not already handled via req.params (backward compat for old saves).
+    for (k, v) in &url_params {
+        if k.is_empty() || seen_keys.iter().any(|sk| sk == k) {
+            continue;
+        }
         let resolved_k = match resolve_variables(k, active_env.as_ref()) {
             Ok(val) => val,
             Err(missing) => {
@@ -72,6 +120,7 @@ pub async fn send_request(client: reqwest::Client, req: RequestState, active_env
         };
         query_params.push((resolved_k, resolved_v));
     }
+
     if !query_params.is_empty() {
         request_builder = request_builder.query(&query_params);
     }

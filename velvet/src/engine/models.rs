@@ -221,6 +221,7 @@ pub struct Workspace {
 
 impl Workspace {
     pub fn add_tab(&mut self, request: RequestState, collection_ref: Option<(String, String)>) {
+        let request = normalize_request_url_params(request);
         let id = self.next_tab_id;
         self.tabs.push(Tab {
             id,
@@ -230,6 +231,29 @@ impl Workspace {
         self.active_tab_id = id;
         self.next_tab_id += 1;
     }
+}
+
+// Synchronise req.url and req.params so they always agree when a tab opens.
+// Rules:
+//   - URL-only params (no matching key in req.params) are appended to req.params.
+//   - req.params entries whose value is empty get their value from the URL query string.
+//   - req.url is rebuilt from the base URL + the final merged params list.
+fn normalize_request_url_params(mut request: RequestState) -> RequestState {
+    let (base, url_params) = split_url(&request.url);
+
+    // Fill in empty req.params values and append URL-only keys.
+    for (url_key, url_val) in &url_params {
+        if let Some(param) = request.params.iter_mut().find(|(k, _)| k == url_key) {
+            if param.1.is_empty() {
+                param.1 = url_val.clone();
+            }
+        } else {
+            request.params.push((url_key.clone(), url_val.clone()));
+        }
+    }
+
+    request.url = build_url_with_params(&base, &request.params);
+    request
 }
 
 pub fn strip_responses(tabs: &[Tab]) -> Vec<Tab> {
@@ -420,6 +444,37 @@ mod tests {
 
         assert!(stripped[0].request.response.is_none());
     }
+}
+
+pub fn split_url(url: &str) -> (String, Vec<(String, String)>) {
+    if let Some(q_pos) = url.find('?') {
+        let base = url[..q_pos].to_string();
+        let query = &url[q_pos + 1..];
+        let params = query
+            .split('&')
+            .filter(|s| !s.is_empty())
+            .map(|segment| match segment.find('=') {
+                Some(eq) => (segment[..eq].to_string(), segment[eq + 1..].to_string()),
+                None => (segment.to_string(), String::new()),
+            })
+            .collect();
+        (base, params)
+    } else {
+        (url.to_string(), Vec::new())
+    }
+}
+
+pub fn build_url_with_params(base: &str, params: &[(String, String)]) -> String {
+    let non_empty: Vec<_> = params.iter().filter(|(k, _)| !k.is_empty()).collect();
+    if non_empty.is_empty() {
+        return base.to_string();
+    }
+    let query = non_empty
+        .iter()
+        .map(|(k, v)| if v.is_empty() { k.clone() } else { format!("{}={}", k, v) })
+        .collect::<Vec<_>>()
+        .join("&");
+    format!("{}?{}", base, query)
 }
 
 pub fn update_request_name_at_path(items: &mut Vec<CollectionItem>, folder_path: &str, current_path: &str, old_req_name: &str, new_req_name: &str) -> bool {

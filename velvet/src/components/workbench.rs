@@ -1,5 +1,5 @@
 use dioxus::prelude::*;
-use crate::engine::models::{Workspace, AppData, HttpMethod, CollectionItem, AuthType, BodyType, MultipartField, update_request_at_path, update_request_name_at_path};
+use crate::engine::models::{Workspace, AppData, HttpMethod, CollectionItem, AuthType, BodyType, MultipartField, update_request_at_path, update_request_name_at_path, split_url, build_url_with_params};
 use crate::engine::networking::send_request;
 
 #[component]
@@ -89,10 +89,13 @@ pub fn Workbench() -> Element {
                         placeholder: "Enter URL or paste text",
                         value: "{tab.request.url}",
                         oninput: move |evt| {
+                            let new_url = evt.value();
+                            let (_, new_params) = split_url(&new_url);
                             let mut ws = workspace.write();
                             let active_id = ws.active_tab_id;
                             if let Some(t) = ws.tabs.iter_mut().find(|t| t.id == active_id) {
-                                t.request.url = evt.value();
+                                t.request.url = new_url;
+                                t.request.params = new_params;
                             }
                         }
                     }
@@ -255,6 +258,8 @@ pub fn Workbench() -> Element {
                                                     let active_id = ws.active_tab_id;
                                                     if let Some(t) = ws.tabs.iter_mut().find(|t| t.id == active_id) {
                                                         t.request.params[i].0 = evt.value();
+                                                        let (base, _) = split_url(&t.request.url);
+                                                        t.request.url = build_url_with_params(&base, &t.request.params);
                                                     }
                                                 }
                                             }
@@ -267,6 +272,8 @@ pub fn Workbench() -> Element {
                                                     let active_id = ws.active_tab_id;
                                                     if let Some(t) = ws.tabs.iter_mut().find(|t| t.id == active_id) {
                                                         t.request.params[i].1 = evt.value();
+                                                        let (base, _) = split_url(&t.request.url);
+                                                        t.request.url = build_url_with_params(&base, &t.request.params);
                                                     }
                                                 }
                                             }
@@ -277,6 +284,8 @@ pub fn Workbench() -> Element {
                                                     let active_id = ws.active_tab_id;
                                                     if let Some(t) = ws.tabs.iter_mut().find(|t| t.id == active_id) {
                                                         t.request.params.remove(i);
+                                                        let (base, _) = split_url(&t.request.url);
+                                                        t.request.url = build_url_with_params(&base, &t.request.params);
                                                     }
                                                 },
                                                 "✕"
