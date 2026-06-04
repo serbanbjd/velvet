@@ -1,7 +1,7 @@
 use dioxus::prelude::*;
+use dioxus::document::eval;
 use crate::engine::models::{Workspace, AppData, HttpMethod, CollectionItem, AuthType, BodyType, MultipartField, update_request_at_path, update_request_name_at_path, split_url, build_url_with_params};
 use crate::engine::networking::send_request;
-#[allow(unused_imports)]
 use crate::components::response_viewer::highlight_json;
 
 pub fn detect_json_mode(headers: &[(String, String)]) -> bool {
@@ -531,6 +531,11 @@ pub fn Workbench() -> Element {
                                             } else {
                                                 detect_json_mode(&tab_headers)
                                             };
+                                            let highlighted = if is_json_mode {
+                                                highlight_json(&raw_content)
+                                            } else {
+                                                String::new()
+                                            };
 
                                             rsx! {
                                                 div { class: "flex flex-col gap-2",
@@ -575,16 +580,48 @@ pub fn Workbench() -> Element {
                                                             }
                                                         }
                                                     }
-                                                    // Placeholder editor — will be replaced in Task 3
-                                                    textarea {
-                                                        class: "h-64 bg-slate-800 border border-slate-700 text-slate-200 px-3 py-2 rounded focus:outline-none focus:border-blue-500 font-mono text-sm resize-none",
-                                                        placeholder: "Request body (e.g. JSON)...",
-                                                        value: "{raw_content}",
-                                                        oninput: move |evt| {
-                                                            let mut ws = workspace.write();
-                                                            let active_id = ws.active_tab_id;
-                                                            if let Some(t) = ws.tabs.iter_mut().find(|t| t.id == active_id) {
-                                                                t.request.body.raw_content = evt.value();
+                                                    // Editor: overlay (JSON mode) or plain textarea (Text mode)
+                                                    if is_json_mode {
+                                                        div { class: "relative h-64 rounded border border-slate-700 bg-slate-800",
+                                                            pre {
+                                                                id: "raw-body-pre",
+                                                                class: "absolute inset-0 px-3 py-2 font-mono text-sm overflow-hidden pointer-events-none whitespace-pre-wrap break-words text-slate-200",
+                                                                dangerous_inner_html: "{highlighted}"
+                                                            }
+                                                            textarea {
+                                                                id: "raw-body-textarea",
+                                                                class: "absolute inset-0 px-3 py-2 font-mono text-sm bg-transparent text-transparent caret-white resize-none overflow-y-auto focus:outline-none z-10",
+                                                                value: "{raw_content}",
+                                                                oninput: move |evt| {
+                                                                    let mut ws = workspace.write();
+                                                                    let active_id = ws.active_tab_id;
+                                                                    if let Some(t) = ws.tabs.iter_mut().find(|t| t.id == active_id) {
+                                                                        t.request.body.raw_content = evt.value();
+                                                                    }
+                                                                },
+                                                                onscroll: move |_| {
+                                                                    let _ = eval(r"
+                                                                        const ta = document.getElementById('raw-body-textarea');
+                                                                        const pre = document.getElementById('raw-body-pre');
+                                                                        if (ta && pre) {
+                                                                            pre.scrollTop = ta.scrollTop;
+                                                                            pre.scrollLeft = ta.scrollLeft;
+                                                                        }
+                                                                    ");
+                                                                }
+                                                            }
+                                                        }
+                                                    } else {
+                                                        textarea {
+                                                            class: "h-64 bg-slate-800 border border-slate-700 text-slate-200 px-3 py-2 rounded focus:outline-none focus:border-blue-500 font-mono text-sm resize-none",
+                                                            placeholder: "Request body (e.g. JSON)...",
+                                                            value: "{raw_content}",
+                                                            oninput: move |evt| {
+                                                                let mut ws = workspace.write();
+                                                                let active_id = ws.active_tab_id;
+                                                                if let Some(t) = ws.tabs.iter_mut().find(|t| t.id == active_id) {
+                                                                    t.request.body.raw_content = evt.value();
+                                                                }
                                                             }
                                                         }
                                                     }
