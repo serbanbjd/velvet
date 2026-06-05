@@ -517,6 +517,14 @@ mod tests {
         ];
         assert!(!rename_folder_at_index_path(&mut items, &[], "B".to_string()));
     }
+
+    #[test]
+    fn rename_folder_returns_false_on_request() {
+        let mut items = vec![
+            CollectionItem::Request("MyReq".to_string(), RequestState::new(HttpMethod::GET)),
+        ];
+        assert!(!rename_folder_at_index_path(&mut items, &[0], "NewName".to_string()));
+    }
 }
 
 pub fn split_url(url: &str) -> (String, Vec<(String, String)>) {
