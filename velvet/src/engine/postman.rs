@@ -1,0 +1,273 @@
+use serde_json::Value;
+use crate::engine::models::{CollectionItem, RequestState, HttpMethod, BodyType, MultipartField, RequestBody};
+
+pub fn is_postman_collection(v: &Value) -> bool {
+    if let Some(schema) = v["info"]["schema"].as_str() {
+        return schema.contains("getpostman.com");
+    }
+    v["item"].is_array() && v["openapi"].is_null() && v["swagger"].is_null()
+}
+
+pub fn parse_postman(content: &str) -> Result<CollectionItem, String> {
+    let v: Value = serde_json::from_str(content)
+        .map_err(|e| format!("Failed to parse JSON: {}", e))?;
+
+    let title = v["info"]["name"].as_str().unwrap_or("Imported Collection").to_string();
+
+    let items_val = v["item"].as_array()
+        .ok_or_else(|| "No 'item' array found in Postman collection".to_string())?;
+
+    let items = parse_items(items_val);
+
+    Ok(CollectionItem::Folder {
+        name: title,
+        items,
+        source_url: None,
+    })
+}
+
+fn parse_items(items: &[Value]) -> Vec<CollectionItem> {
+    let mut result = Vec::new();
+    for item in items {
+        if let Some(sub_items) = item["item"].as_array() {
+            let folder_name = item["name"].as_str().unwrap_or("Folder").to_string();
+            result.push(CollectionItem::Folder {
+                name: folder_name,
+                items: parse_items(sub_items),
+                source_url: None,
+            });
+        } else if let Some(request_val) = item.get("request") {
+            let request_name = item["name"].as_str().unwrap_or("Request").to_string();
+            if let Some(req) = parse_request(request_val, &request_name) {
+                result.push(CollectionItem::Request(request_name, req));
+            }
+        }
+    }
+    result
+}
+
+fn parse_request(request_val: &Value, name: &str) -> Option<RequestState> {
+    let method_str = request_val["method"].as_str().unwrap_or("GET");
+    let method = match method_str.to_uppercase().as_str() {
+        "GET" => HttpMethod::GET,
+        "POST" => HttpMethod::POST,
+        "PUT" => HttpMethod::PUT,
+        "DELETE" => HttpMethod::DELETE,
+        "PATCH" => HttpMethod::PATCH,
+        _ => HttpMethod::GET,
+    };
+
+    let mut req = RequestState::new(method);
+    req.name = name.to_string();
+
+    let url_val = &request_val["url"];
+    req.url = if let Some(s) = url_val.as_str() {
+        s.to_string()
+    } else if let Some(raw) = url_val["raw"].as_str() {
+        raw.to_string()
+    } else {
+        String::new()
+    };
+
+    if let Some(query) = url_val["query"].as_array() {
+        for q in query {
+            if q["disabled"].as_bool() == Some(true) { continue; }
+            let key = q["key"].as_str().unwrap_or("").to_string();
+            let value = q["value"].as_str().unwrap_or("").to_string();
+            if !key.is_empty() {
+                req.params.push((key, value));
+            }
+        }
+    }
+
+    if let Some(headers) = request_val["header"].as_array() {
+        for h in headers {
+            if h["disabled"].as_bool() == Some(true) { continue; }
+            let key = h["key"].as_str().unwrap_or("").to_string();
+            let value = h["value"].as_str().unwrap_or("").to_string();
+            if !key.is_empty() {
+                req.headers.push((key, value));
+            }
+        }
+    }
+
+    if let Some(body_val) = request_val.get("body") {
+        if !body_val.is_null() {
+            req.body = parse_body(body_val);
+        }
+    }
+
+    Some(req)
+}
+
+fn parse_body(body_val: &Value) -> RequestBody {
+    let mut body = RequestBody::default();
+    match body_val["mode"].as_str().unwrap_or("") {
+        "raw" => {
+            body.body_type = BodyType::Raw;
+            body.raw_content = body_val["raw"].as_str().unwrap_or("").to_string();
+        }
+        "urlencoded" => {
+            body.body_type = BodyType::UrlEncoded;
+            if let Some(fields) = body_val["urlencoded"].as_array() {
+                for f in fields {
+                    if f["disabled"].as_bool() == Some(true) { continue; }
+                    let key = f["key"].as_str().unwrap_or("").to_string();
+                    let value = f["value"].as_str().unwrap_or("").to_string();
+                    if !key.is_empty() {
+                        body.url_encoded_fields.push((key, value));
+                    }
+                }
+            }
+        }
+        "formdata" => {
+            body.body_type = BodyType::Multipart;
+            if let Some(fields) = body_val["formdata"].as_array() {
+                for f in fields {
+                    if f["disabled"].as_bool() == Some(true) { continue; }
+                    let key = f["key"].as_str().unwrap_or("").to_string();
+                    let value = f["value"].as_str().unwrap_or("").to_string();
+                    let is_file = f["type"].as_str() == Some("file");
+                    if !key.is_empty() {
+                        body.multipart_fields.push(MultipartField { key, value, is_file });
+                    }
+                }
+            }
+        }
+        "file" => {
+            body.body_type = BodyType::Binary;
+        }
+        _ => {}
+    }
+    body
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::models::{BodyType, CollectionItem};
+
+    fn sample_collection() -> &'static str {
+        r#"{
+          "info": {
+            "name": "Test API",
+            "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+          },
+          "item": [
+            {
+              "name": "auth",
+              "item": [
+                {
+                  "name": "Get token",
+                  "request": {
+                    "method": "POST",
+                    "header": [
+                      { "key": "Content-Type", "value": "application/json" }
+                    ],
+                    "body": {
+                      "mode": "raw",
+                      "raw": "{\"username\": \"user\", \"password\": \"pass\"}"
+                    },
+                    "url": {
+                      "raw": "{{baseUrl}}/auth/token",
+                      "host": ["{{baseUrl}}"],
+                      "path": ["auth", "token"]
+                    }
+                  }
+                }
+              ]
+            },
+            {
+              "name": "List items",
+              "request": {
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/items?page=1&size=20",
+                  "host": ["{{baseUrl}}"],
+                  "path": ["items"],
+                  "query": [
+                    { "key": "page", "value": "1" },
+                    { "key": "size", "value": "20" }
+                  ]
+                }
+              }
+            }
+          ]
+        }"#
+    }
+
+    #[test]
+    fn test_is_postman_collection() {
+        let v: Value = serde_json::from_str(sample_collection()).unwrap();
+        assert!(is_postman_collection(&v));
+    }
+
+    #[test]
+    fn test_parse_folder_structure() {
+        let result = parse_postman(sample_collection()).unwrap();
+        if let CollectionItem::Folder { name, items, .. } = result {
+            assert_eq!(name, "Test API");
+            assert_eq!(items.len(), 2);
+
+            if let CollectionItem::Folder { name, items, .. } = &items[0] {
+                assert_eq!(name, "auth");
+                assert_eq!(items.len(), 1);
+                if let CollectionItem::Request(req_name, req) = &items[0] {
+                    assert_eq!(req_name, "Get token");
+                    assert_eq!(req.url, "{{baseUrl}}/auth/token");
+                    assert_eq!(req.body.body_type, BodyType::Raw);
+                    assert!(req.body.raw_content.contains("username"));
+                    assert!(req.headers.iter().any(|(k, _)| k == "Content-Type"));
+                } else {
+                    panic!("expected Request");
+                }
+            } else {
+                panic!("expected Folder 'auth'");
+            }
+
+            if let CollectionItem::Request(req_name, req) = &items[1] {
+                assert_eq!(req_name, "List items");
+                assert_eq!(req.url, "{{baseUrl}}/items?page=1&size=20");
+                assert!(req.params.iter().any(|(k, v)| k == "page" && v == "1"));
+                assert!(req.params.iter().any(|(k, v)| k == "size" && v == "20"));
+            } else {
+                panic!("expected Request 'List items'");
+            }
+        } else {
+            panic!("expected root Folder");
+        }
+    }
+
+    #[test]
+    fn test_is_not_postman_openapi() {
+        let openapi = r#"{"openapi": "3.0.0", "info": {"title": "Test"}}"#;
+        let v: Value = serde_json::from_str(openapi).unwrap();
+        assert!(!is_postman_collection(&v));
+    }
+
+    #[test]
+    fn test_disabled_header_skipped() {
+        let content = r#"{
+          "info": { "name": "T", "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json" },
+          "item": [{
+            "name": "req",
+            "request": {
+              "method": "GET",
+              "header": [
+                { "key": "X-Active", "value": "yes" },
+                { "key": "X-Disabled", "value": "no", "disabled": true }
+              ],
+              "url": { "raw": "{{baseUrl}}/test" }
+            }
+          }]
+        }"#;
+        let result = parse_postman(content).unwrap();
+        if let CollectionItem::Folder { items, .. } = result {
+            if let CollectionItem::Request(_, req) = &items[0] {
+                assert_eq!(req.headers.len(), 1);
+                assert_eq!(req.headers[0].0, "X-Active");
+            } else { panic!("expected Request"); }
+        } else { panic!("expected Folder"); }
+    }
+}
