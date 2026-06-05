@@ -86,6 +86,7 @@ pub fn Sidebar(on_resize: EventHandler<MouseEvent>) -> Element {
                             onclick: move |_| {
                                 delete_folder_at_index_path(&mut app_data.write().collections, &path_for_delete);
                                 folder_to_delete.set(None);
+                                renaming_folder.set(None);
                             },
                             "Delete"
                         }
@@ -559,6 +560,7 @@ fn CollectionEntry(
             let index_path_for_display = index_path.clone();
             let index_path_for_confirm = index_path.clone();
             let index_path_for_delete = index_path.clone();
+            let index_path_for_blur = index_path.clone();
 
             let folder_name_display = folder_name.clone();
             let index_path_for_toggle_guard = index_path.clone();
@@ -586,7 +588,11 @@ fn CollectionEntry(
                                 renaming_folder.set(None);
                             }
                         },
-                        onblur: move |_| renaming_folder.set(None),
+                        onblur: move |_| {
+                            if renaming_folder.read().as_ref() == Some(&index_path_for_blur) {
+                                renaming_folder.set(None);
+                            }
+                        },
                     }
                 }
             } else {
