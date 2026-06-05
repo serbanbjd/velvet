@@ -554,6 +554,44 @@ fn CollectionEntry(
             let sk_for_new_folder = state_key.clone();
             let nav_for_new_req = nav_path.clone();
             let sk_for_new_req = state_key.clone();
+            let index_path_for_rename = index_path.clone();
+            let folder_name_for_rename = folder_name.clone();
+            let index_path_for_display = index_path.clone();
+            let index_path_for_confirm = index_path.clone();
+
+            let folder_name_display = folder_name.clone();
+            let is_renaming_this = renaming_folder.read().as_ref() == Some(&index_path_for_display);
+            let name_element: Element = if is_renaming_this {
+                rsx! {
+                    input {
+                        class: "font-medium flex-1 bg-slate-700 text-slate-100 text-[0.7rem] rounded px-1 outline-none border border-blue-500 min-w-0",
+                        autofocus: true,
+                        value: "{rename_value}",
+                        onclick: move |e| e.stop_propagation(),
+                        oninput: move |e| rename_value.set(e.value()),
+                        onkeydown: move |e| {
+                            if e.key() == Key::Enter {
+                                let trimmed = rename_value.read().trim().to_string();
+                                if !trimmed.is_empty() {
+                                    rename_folder_at_index_path(
+                                        &mut app_data.write().collections,
+                                        &index_path_for_confirm,
+                                        trimmed,
+                                    );
+                                }
+                                renaming_folder.set(None);
+                            } else if e.key() == Key::Escape {
+                                renaming_folder.set(None);
+                            }
+                        },
+                        onblur: move |_| renaming_folder.set(None),
+                    }
+                }
+            } else {
+                rsx! {
+                    span { class: "font-medium truncate flex-1", "{folder_name_display}" }
+                }
+            };
 
             rsx! {
                 div { class: "flex flex-col",
@@ -573,8 +611,8 @@ fn CollectionEntry(
                         } else { 
                             ChevronRight { size: 12 } 
                         }
-                        span { class: "font-medium truncate flex-1", "{folder_name}" }
-                        
+                        {name_element}
+
                         div { class: "relative",
                             if is_updating {
                                 div { class: "p-1 text-blue-500 animate-spin",
@@ -600,6 +638,17 @@ fn CollectionEntry(
                                     class: "absolute right-0 top-full mt-1 w-36 bg-slate-800 border border-slate-700 rounded-md shadow-lg z-20 py-1",
                                     onmouseleave: move |_| menu_open_collection.set(None),
                                     
+                                    button {
+                                        class: "w-full text-left px-3 py-1.5 text-[0.65rem] text-slate-300 hover:bg-slate-700 flex items-center gap-2 border-b border-slate-700",
+                                        onclick: move |e| {
+                                            e.stop_propagation();
+                                            rename_value.set(folder_name_for_rename.clone());
+                                            renaming_folder.set(Some(index_path_for_rename.clone()));
+                                            menu_open_collection.set(None);
+                                        },
+                                        Pencil { size: 10 }
+                                        "Rename"
+                                    }
                                     button {
                                         class: "w-full text-left px-3 py-1.5 text-[0.65rem] text-slate-300 hover:bg-slate-700 flex items-center gap-2",
                                         onclick: move |e| {
