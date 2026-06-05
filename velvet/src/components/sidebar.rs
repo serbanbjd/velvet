@@ -1,5 +1,5 @@
 use dioxus::prelude::*;
-use crate::engine::models::{AppData, Workspace, AppView, HttpMethod, CollectionItem, Environment, switch_workspace, create_workspace};
+use crate::engine::models::{AppData, Workspace, AppView, HttpMethod, CollectionItem, Environment, switch_workspace, create_workspace, rename_folder_at_index_path, delete_folder_at_index_path, get_folder_name_at_index_path};
 use crate::engine::openapi::parse_openapi;
 use crate::icons::*;
 use crate::components::import_modal::ImportModal;
@@ -27,7 +27,9 @@ pub fn Sidebar(on_resize: EventHandler<MouseEvent>) -> Element {
     let mut is_history_expanded = use_signal(|| false);
     let mut is_environments_expanded = use_signal(|| false);
     let menu_open_collection = use_signal(|| Option::<String>::None);
-    let mut collection_to_delete = use_signal(|| Option::<usize>::None);
+    let mut folder_to_delete = use_signal(|| Option::<Vec<usize>>::None);
+    let mut renaming_folder = use_signal(|| Option::<Vec<usize>>::None);
+    let mut rename_value = use_signal(|| String::new());
     let is_updating_collection = use_signal(|| Option::<usize>::None);
     let mut update_error = use_signal(|| Option::<String>::None);
     let mut is_creating_nested_folder = use_signal(|| Option::<(String, String)>::None);
@@ -51,22 +53,21 @@ pub fn Sidebar(on_resize: EventHandler<MouseEvent>) -> Element {
         rsx! {}
     };
 
-    let modal = if let Some(idx_to_del) = collection_to_delete.read().clone() {
-        let col_name = match collections.get(idx_to_del) {
-            Some(CollectionItem::Folder { name, .. }) => name.clone(),
-            _ => "Unknown".to_string(),
-        };
+    let modal = if let Some(path) = folder_to_delete.read().clone() {
+        let col_name = get_folder_name_at_index_path(&app_data.read().collections, &path)
+            .unwrap_or_else(|| "Unknown".to_string());
+        let path_for_delete = path.clone();
         rsx! {
             div {
                 class: "fixed inset-0 bg-slate-900/80 backdrop-blur-sm z-[60] flex items-center justify-center p-4",
-                onclick: move |_| collection_to_delete.set(None),
+                onclick: move |_| folder_to_delete.set(None),
                 div {
                     class: "bg-slate-800 border border-slate-700 w-full max-w-sm rounded-xl shadow-2xl overflow-hidden flex flex-col",
                     onclick: move |e| e.stop_propagation(),
                     div { class: "p-6 flex flex-col gap-4",
                         div { class: "flex items-center gap-3 text-red-500",
                             Trash2 { size: 24 }
-                            h3 { class: "font-bold text-lg text-slate-100", "Delete Collection" }
+                            h3 { class: "font-bold text-lg text-slate-100", "Delete Folder" }
                         }
                         p { class: "text-sm text-slate-400",
                             "Are you sure you want to delete '"
@@ -77,17 +78,14 @@ pub fn Sidebar(on_resize: EventHandler<MouseEvent>) -> Element {
                     div { class: "p-4 bg-slate-800/50 border-t border-slate-700 flex justify-end gap-3",
                         button {
                             class: "px-4 py-2 text-sm font-medium text-slate-400 hover:text-slate-200 transition-colors",
-                            onclick: move |_| collection_to_delete.set(None),
+                            onclick: move |_| folder_to_delete.set(None),
                             "Cancel"
                         }
                         button {
                             class: "px-4 py-2 bg-red-600 hover:bg-red-500 text-white rounded-lg text-sm font-bold transition-colors",
                             onclick: move |_| {
-                                let mut data = app_data.write();
-                                if idx_to_del < data.collections.len() {
-                                    data.collections.remove(idx_to_del);
-                                }
-                                collection_to_delete.set(None);
+                                delete_folder_at_index_path(&mut app_data.write().collections, &path_for_delete);
+                                folder_to_delete.set(None);
                             },
                             "Delete"
                         }
@@ -367,10 +365,13 @@ pub fn Sidebar(on_resize: EventHandler<MouseEvent>) -> Element {
                                     root_idx: Some(idx),
                                     menu_open_collection: menu_open_collection,
                                     is_updating_collection: is_updating_collection,
-                                    collection_to_delete: collection_to_delete,
+                                    folder_to_delete: folder_to_delete,
                                     update_error: update_error,
                                     is_creating_nested_folder: is_creating_nested_folder,
                                     is_creating_nested_request: is_creating_nested_request,
+                                    index_path: vec![idx],
+                                    renaming_folder: renaming_folder,
+                                    rename_value: rename_value,
                                 }
                             }
                         }
@@ -522,10 +523,13 @@ fn CollectionEntry(
     root_idx: Option<usize>,
     menu_open_collection: Signal<Option<String>>,
     is_updating_collection: Signal<Option<usize>>,
-    collection_to_delete: Signal<Option<usize>>,
+    folder_to_delete: Signal<Option<Vec<usize>>>,
     update_error: Signal<Option<String>>,
     is_creating_nested_folder: Signal<Option<(String, String)>>,
     is_creating_nested_request: Signal<Option<(String, String)>>,
+    index_path: Vec<usize>,
+    renaming_folder: Signal<Option<Vec<usize>>>,
+    rename_value: Signal<String>,
 ) -> Element {
     match item {
         CollectionItem::Folder { name: folder_name, items: folder_items, source_url } => {
@@ -662,10 +666,13 @@ fn CollectionEntry(
                                         }
                                         button {
                                             class: "w-full text-left px-3 py-1.5 text-[0.65rem] text-red-400 hover:bg-slate-700 flex items-center gap-2",
-                                            onclick: move |e| {
-                                                e.stop_propagation();
-                                                collection_to_delete.set(Some(idx));
-                                                menu_open_collection.set(None);
+                                            onclick: {
+                                                let index_path_for_delete = index_path.clone();
+                                                move |e: Event<MouseData>| {
+                                                    e.stop_propagation();
+                                                    folder_to_delete.set(Some(index_path_for_delete.clone()));
+                                                    menu_open_collection.set(None);
+                                                }
                                             },
                                             Trash2 { size: 10 }
                                             "Delete"
@@ -677,22 +684,31 @@ fn CollectionEntry(
                     }
                     if is_exp {
                         div { class: "flex flex-col gap-0.5",
-                            for child in folder_items.iter().cloned() {
-                                CollectionEntry {
-                                    item: child,
-                                    parent_path: nav_path.clone(),
-                                    parent_state_key: state_key.clone(),
-                                    depth: depth + 1,
-                                    app_data: app_data,
-                                    workspace: workspace,
-                                    expanded_collections: expanded_collections,
-                                    root_idx: None,
-                                    menu_open_collection: menu_open_collection,
-                                    is_updating_collection: is_updating_collection,
-                                    collection_to_delete: collection_to_delete,
-                                    update_error: update_error,
-                                    is_creating_nested_folder: is_creating_nested_folder,
-                                    is_creating_nested_request: is_creating_nested_request,
+                            for (child_idx, child) in folder_items.iter().cloned().enumerate() {
+                                {
+                                    let mut child_path = index_path.clone();
+                                    child_path.push(child_idx);
+                                    rsx! {
+                                        CollectionEntry {
+                                            item: child,
+                                            parent_path: nav_path.clone(),
+                                            parent_state_key: state_key.clone(),
+                                            depth: depth + 1,
+                                            app_data: app_data,
+                                            workspace: workspace,
+                                            expanded_collections: expanded_collections,
+                                            root_idx: None,
+                                            menu_open_collection: menu_open_collection,
+                                            is_updating_collection: is_updating_collection,
+                                            folder_to_delete: folder_to_delete,
+                                            update_error: update_error,
+                                            is_creating_nested_folder: is_creating_nested_folder,
+                                            is_creating_nested_request: is_creating_nested_request,
+                                            index_path: child_path,
+                                            renaming_folder: renaming_folder,
+                                            rename_value: rename_value,
+                                        }
+                                    }
                                 }
                             }
                             if folder_items.is_empty() {
