@@ -145,6 +145,19 @@ jobs:
             npx wrangler r2 object put "velvet-downloads/latest/$f" --file "$f" --remote
           done
 
+      - name: Purge Cloudflare cache for latest
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+          CLOUDFLARE_ZONE_ID: ${{ secrets.CF_ZONE_ID }}
+          PUBLIC_BASE_URL: ${{ secrets.CF_PUBLIC_BASE_URL }}
+        run: |
+          FILES=$(ls Velvet-* | jq -R . | jq -sc "map(\"$PUBLIC_BASE_URL/latest/\" + .)")
+          curl -s -X POST \
+            "https://api.cloudflare.com/client/v4/zones/$CLOUDFLARE_ZONE_ID/purge_cache" \
+            -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
+            -H "Content-Type: application/json" \
+            --data "{\"files\": $FILES}" | jq .
+
       - name: Create GitHub Release
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
