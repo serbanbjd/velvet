@@ -377,6 +377,31 @@ pub fn update_request_at_path(items: &mut Vec<CollectionItem>, folder_path: &str
     false
 }
 
+pub fn rename_folder_at_index_path(
+    items: &mut Vec<CollectionItem>,
+    index_path: &[usize],
+    new_name: String,
+) -> bool {
+    if index_path.is_empty() {
+        return false;
+    }
+    let idx = index_path[0];
+    if idx >= items.len() {
+        return false;
+    }
+    if index_path.len() == 1 {
+        if let CollectionItem::Folder { name, .. } = &mut items[idx] {
+            *name = new_name;
+            return true;
+        }
+        return false;
+    }
+    if let CollectionItem::Folder { items: sub_items, .. } = &mut items[idx] {
+        return rename_folder_at_index_path(sub_items, &index_path[1..], new_name);
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -443,6 +468,54 @@ mod tests {
         }).collect();
 
         assert!(stripped[0].request.response.is_none());
+    }
+
+    #[test]
+    fn rename_folder_root_by_index() {
+        let mut items = vec![
+            CollectionItem::Folder { name: "A".to_string(), items: vec![], source_url: None },
+            CollectionItem::Folder { name: "A".to_string(), items: vec![], source_url: None },
+        ];
+        assert!(rename_folder_at_index_path(&mut items, &[1], "B".to_string()));
+        // index 0 is untouched
+        assert!(matches!(&items[0], CollectionItem::Folder { name, .. } if name == "A"));
+        // index 1 is renamed
+        assert!(matches!(&items[1], CollectionItem::Folder { name, .. } if name == "B"));
+    }
+
+    #[test]
+    fn rename_folder_nested_by_index() {
+        let mut items = vec![
+            CollectionItem::Folder {
+                name: "Root".to_string(),
+                items: vec![
+                    CollectionItem::Folder { name: "Child".to_string(), items: vec![], source_url: None },
+                ],
+                source_url: None,
+            },
+        ];
+        assert!(rename_folder_at_index_path(&mut items, &[0, 0], "NewChild".to_string()));
+        if let CollectionItem::Folder { items: children, .. } = &items[0] {
+            assert!(matches!(&children[0], CollectionItem::Folder { name, .. } if name == "NewChild"));
+        } else {
+            panic!("expected folder");
+        }
+    }
+
+    #[test]
+    fn rename_folder_out_of_bounds_returns_false() {
+        let mut items = vec![
+            CollectionItem::Folder { name: "A".to_string(), items: vec![], source_url: None },
+        ];
+        assert!(!rename_folder_at_index_path(&mut items, &[5], "B".to_string()));
+    }
+
+    #[test]
+    fn rename_folder_empty_path_returns_false() {
+        let mut items = vec![
+            CollectionItem::Folder { name: "A".to_string(), items: vec![], source_url: None },
+        ];
+        assert!(!rename_folder_at_index_path(&mut items, &[], "B".to_string()));
     }
 }
 
