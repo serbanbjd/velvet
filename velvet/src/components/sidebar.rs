@@ -558,6 +558,7 @@ fn CollectionEntry(
             let folder_name_for_rename = folder_name.clone();
             let index_path_for_display = index_path.clone();
             let index_path_for_confirm = index_path.clone();
+            let index_path_for_delete = index_path.clone();
 
             let folder_name_display = folder_name.clone();
             let index_path_for_toggle_guard = index_path.clone();
@@ -682,7 +683,7 @@ fn CollectionEntry(
                                                     let url = url.clone();
                                                     is_updating_collection.set(Some(idx));
                                                     menu_open_collection.set(None);
-                                                    
+
                                                     spawn(async move {
                                                         match reqwest::get(&url).await {
                                                             Ok(resp) => {
@@ -716,19 +717,16 @@ fn CollectionEntry(
                                                 "Update"
                                             }
                                         }
-                                        button {
-                                            class: "w-full text-left px-3 py-1.5 text-[0.65rem] text-red-400 hover:bg-slate-700 flex items-center gap-2",
-                                            onclick: {
-                                                let index_path_for_delete = index_path.clone();
-                                                move |e: Event<MouseData>| {
-                                                    e.stop_propagation();
-                                                    folder_to_delete.set(Some(index_path_for_delete.clone()));
-                                                    menu_open_collection.set(None);
-                                                }
-                                            },
-                                            Trash2 { size: 10 }
-                                            "Delete"
-                                        }
+                                    }
+                                    button {
+                                        class: "w-full text-left px-3 py-1.5 text-[0.65rem] text-red-400 hover:bg-slate-700 flex items-center gap-2",
+                                        onclick: move |e| {
+                                            e.stop_propagation();
+                                            folder_to_delete.set(Some(index_path_for_delete.clone()));
+                                            menu_open_collection.set(None);
+                                        },
+                                        Trash2 { size: 10 }
+                                        "Delete"
                                     }
                                 }
                             }
