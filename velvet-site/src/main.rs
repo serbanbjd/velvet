@@ -73,6 +73,7 @@ fn Hero() -> Element {
 #[component]
 fn Download() -> Element {
     const BASE: &str = "https://downloads.velvetapp.dev/latest";
+    const VERSION: &str = env!("CARGO_PKG_VERSION");
 
     rsx! {
         section { id: "download", class: "px-8 pb-16 text-center",
@@ -80,12 +81,12 @@ fn Download() -> Element {
             p { class: "text-slate-400 text-sm mb-8", "Free and open source" }
             div { class: "flex flex-wrap gap-3 justify-center mb-5",
                 a {
-                    href: "{BASE}/Velvet-macos-arm64.dmg",
+                    href: "{BASE}/Velvet-macos-arm64.dmg?v={VERSION}",
                     class: "bg-indigo-500 hover:bg-indigo-400 text-white font-semibold px-5 py-3 rounded-md text-sm transition-colors",
                     "↓  macOS (Apple Silicon)"
                 }
                 a {
-                    href: "{BASE}/Velvet-windows-x86_64.exe",
+                    href: "{BASE}/Velvet-windows-x86_64.exe?v={VERSION}",
                     class: "bg-indigo-500 hover:bg-indigo-400 text-white font-semibold px-5 py-3 rounded-md text-sm transition-colors",
                     "↓  Windows (x86_64)"
                 }
