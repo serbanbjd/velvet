@@ -2,6 +2,7 @@ use dioxus::prelude::*;
 use dioxus::html::HasFileData;
 use crate::icons::*;
 use crate::engine::openapi::parse_openapi;
+use crate::engine::postman::{is_postman_collection, parse_postman};
 use crate::engine::models::AppData;
 
 #[component]
@@ -14,13 +15,22 @@ pub fn ImportModal(on_close: EventHandler<()>) -> Element {
     let mut hovered = use_signal(|| false);
 
     let mut handle_import = move |content: String, url: Option<String>| {
-        match parse_openapi(&content, url) {
+        let result = if let Ok(v) = serde_json::from_str::<serde_json::Value>(&content) {
+            if is_postman_collection(&v) {
+                parse_postman(&content).map_err(|e| format!("Failed to parse Postman collection: {}", e))
+            } else {
+                parse_openapi(&content, url).map_err(|e| format!("Failed to parse OpenAPI: {}", e))
+            }
+        } else {
+            parse_openapi(&content, url).map_err(|e| format!("Failed to parse: {}", e))
+        };
+        match result {
             Ok(collection) => {
                 app_data.write().collections.push(collection);
                 on_close.call(());
             }
             Err(e) => {
-                error_message.set(Some(format!("Failed to parse OpenAPI: {}", e)));
+                error_message.set(Some(e));
             }
         }
     };
@@ -129,9 +139,10 @@ pub fn ImportModal(on_close: EventHandler<()>) -> Element {
                                 br {}
                                 "OpenAPI "
                                 span { class: "text-slate-200", "JSON" }
-                                " or "
+                                " / "
                                 span { class: "text-slate-200", "YAML" }
-                                " files"
+                                " or Postman "
+                                span { class: "text-slate-200", "Collection v2.1" }
                             }
                         }
                     }
@@ -152,10 +163,10 @@ pub fn ImportModal(on_close: EventHandler<()>) -> Element {
 
                     // Raw Content Import
                     div { class: "flex flex-col gap-2",
-                        label { class: "text-xs font-bold text-slate-500 uppercase tracking-wider", "Paste OpenAPI Content" }
+                        label { class: "text-xs font-bold text-slate-500 uppercase tracking-wider", "Paste Collection Content" }
                         textarea {
                             class: "w-full bg-slate-900 border border-slate-700 rounded-lg text-sm px-3 py-2 text-slate-200 focus:ring-1 focus:ring-blue-500 focus:border-blue-500 outline-none min-h-[120px] font-mono",
-                            placeholder: "{{ \"openapi\": \"3.0.0\", ... }}",
+                            placeholder: "Paste OpenAPI or Postman collection JSON / YAML...",
                             value: "{import_content}",
                             oninput: move |e| import_content.set(e.value())
                         }

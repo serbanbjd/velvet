@@ -30,8 +30,8 @@ pub fn Sidebar(on_resize: EventHandler<MouseEvent>) -> Element {
     let mut collection_to_delete = use_signal(|| Option::<usize>::None);
     let is_updating_collection = use_signal(|| Option::<usize>::None);
     let mut update_error = use_signal(|| Option::<String>::None);
-    let mut is_creating_nested_folder = use_signal(|| Option::<String>::None);
-    let mut is_creating_nested_request = use_signal(|| Option::<String>::None);
+    let mut is_creating_nested_folder = use_signal(|| Option::<(String, String)>::None);
+    let mut is_creating_nested_request = use_signal(|| Option::<(String, String)>::None);
     let active_view = workspace.read().active_view.clone();
 
     let error_toast = if let Some(error) = update_error.read().as_ref() {
@@ -114,8 +114,9 @@ pub fn Sidebar(on_resize: EventHandler<MouseEvent>) -> Element {
             CollectionModal {
                 on_close: move |_| is_creating_collection.set(false),
                 on_create: move |name: String| {
+                    let new_idx = app_data.read().collections.len();
                     app_data.write().collections.push(CollectionItem::Folder { name: name.clone(), items: vec![], source_url: None });
-                    expanded_collections.write().insert(name);
+                    expanded_collections.write().insert(format!("{}:{}", new_idx, name));
                     is_creating_collection.set(false);
                 }
             }
@@ -146,8 +147,9 @@ pub fn Sidebar(on_resize: EventHandler<MouseEvent>) -> Element {
         rsx! {}
     };
 
-    let nested_folder_modal = if let Some(path) = is_creating_nested_folder.read().clone() {
-        let path_clone = path.clone();
+    let nested_folder_modal = if let Some((nav_path, state_key)) = is_creating_nested_folder.read().clone() {
+        let nav_path_clone = nav_path.clone();
+        let state_key_clone = state_key.clone();
         rsx! {
             CollectionModal {
                 title: "New Folder".to_string(),
@@ -156,8 +158,8 @@ pub fn Sidebar(on_resize: EventHandler<MouseEvent>) -> Element {
                 on_create: move |name: String| {
                     let new_item = CollectionItem::Folder { name: name.clone(), items: vec![], source_url: None };
                     let mut data = app_data.write();
-                    add_item_to_path(&mut data.collections, &path_clone, "", new_item);
-                    expanded_collections.write().insert(format!("{}/{}", path_clone, name));
+                    add_item_to_path(&mut data.collections, &nav_path_clone, "", new_item);
+                    expanded_collections.write().insert(format!("{}/{}", state_key_clone, name));
                     is_creating_nested_folder.set(None);
                 }
             }
@@ -166,8 +168,9 @@ pub fn Sidebar(on_resize: EventHandler<MouseEvent>) -> Element {
         rsx! {}
     };
 
-    let nested_request_modal = if let Some(path) = is_creating_nested_request.read().clone() {
-        let path_clone = path.clone();
+    let nested_request_modal = if let Some((nav_path, state_key)) = is_creating_nested_request.read().clone() {
+        let nav_path_clone = nav_path.clone();
+        let state_key_clone = state_key.clone();
         rsx! {
             CollectionModal {
                 title: "New Request".to_string(),
@@ -178,9 +181,9 @@ pub fn Sidebar(on_resize: EventHandler<MouseEvent>) -> Element {
                     new_req.name = name.clone();
                     let new_item = CollectionItem::Request(name.clone(), new_req.clone());
                     let mut data = app_data.write();
-                    add_item_to_path(&mut data.collections, &path_clone, "", new_item);
-                    expanded_collections.write().insert(path_clone.clone());
-                    workspace.write().add_tab(new_req, Some((path_clone.clone(), name.clone())));
+                    add_item_to_path(&mut data.collections, &nav_path_clone, "", new_item);
+                    expanded_collections.write().insert(state_key_clone.clone());
+                    workspace.write().add_tab(new_req, Some((nav_path_clone.clone(), name.clone())));
                     is_creating_nested_request.set(None);
                 }
             }
@@ -356,6 +359,7 @@ pub fn Sidebar(on_resize: EventHandler<MouseEvent>) -> Element {
                                 CollectionEntry {
                                     item: item,
                                     parent_path: String::new(),
+                                    parent_state_key: String::new(),
                                     depth: 0,
                                     app_data: app_data,
                                     workspace: workspace,
@@ -510,6 +514,7 @@ pub fn Sidebar(on_resize: EventHandler<MouseEvent>) -> Element {
 fn CollectionEntry(
     item: CollectionItem,
     parent_path: String,
+    parent_state_key: String,
     depth: usize,
     app_data: Signal<AppData>,
     workspace: Signal<Workspace>,
@@ -519,21 +524,32 @@ fn CollectionEntry(
     is_updating_collection: Signal<Option<usize>>,
     collection_to_delete: Signal<Option<usize>>,
     update_error: Signal<Option<String>>,
-    is_creating_nested_folder: Signal<Option<String>>,
-    is_creating_nested_request: Signal<Option<String>>,
+    is_creating_nested_folder: Signal<Option<(String, String)>>,
+    is_creating_nested_request: Signal<Option<(String, String)>>,
 ) -> Element {
     match item {
         CollectionItem::Folder { name: folder_name, items: folder_items, source_url } => {
-            let full_path = if parent_path.is_empty() { folder_name.clone() } else { format!("{}/{}", parent_path, folder_name) };
-            let is_exp = expanded_collections.read().contains(&full_path);
-            let fn_toggle = full_path.clone();
+            let nav_path = if parent_path.is_empty() { folder_name.clone() } else { format!("{}/{}", parent_path, folder_name) };
+            let state_key = if parent_state_key.is_empty() {
+                if let Some(idx) = root_idx {
+                    format!("{}:{}", idx, folder_name)
+                } else {
+                    folder_name.clone()
+                }
+            } else {
+                format!("{}/{}", parent_state_key, folder_name)
+            };
+            let is_exp = expanded_collections.read().contains(&state_key);
+            let sk_for_toggle = state_key.clone();
             let is_updating = root_idx.is_some() && is_updating_collection.read().as_ref() == root_idx.as_ref();
             let current_source_url = source_url.clone();
-            
-            let fp_for_menu_toggle = full_path.clone();
-            let fp_for_menu_check = full_path.clone();
-            let fp_for_new_folder = full_path.clone();
-            let fp_for_new_req = full_path.clone();
+
+            let sk_for_menu_toggle = state_key.clone();
+            let sk_for_menu_check = state_key.clone();
+            let nav_for_new_folder = nav_path.clone();
+            let sk_for_new_folder = state_key.clone();
+            let nav_for_new_req = nav_path.clone();
+            let sk_for_new_req = state_key.clone();
 
             rsx! {
                 div { class: "flex flex-col",
@@ -542,10 +558,10 @@ fn CollectionEntry(
                         style: "padding-left: {depth * 16 + 8}px",
                         onclick: move |_| {
                             let mut exp = expanded_collections.write();
-                            if exp.contains(&fn_toggle) { 
-                                exp.remove(&fn_toggle); 
-                            } else { 
-                                exp.insert(fn_toggle.clone()); 
+                            if exp.contains(&sk_for_toggle) {
+                                exp.remove(&sk_for_toggle);
+                            } else {
+                                exp.insert(sk_for_toggle.clone());
                             }
                         },
                         if is_exp { 
@@ -566,16 +582,16 @@ fn CollectionEntry(
                                     onclick: move |e| {
                                         e.stop_propagation();
                                         let mut current = menu_open_collection.write();
-                                        if current.as_ref() == Some(&fp_for_menu_toggle) {
+                                        if current.as_ref() == Some(&sk_for_menu_toggle) {
                                             *current = None;
                                         } else {
-                                            *current = Some(fp_for_menu_toggle.clone());
+                                            *current = Some(sk_for_menu_toggle.clone());
                                         }
                                     },
                                     MoreVertical { size: 12 }
                                 }
                             }
-                            if menu_open_collection.read().as_ref() == Some(&fp_for_menu_check) {
+                            if menu_open_collection.read().as_ref() == Some(&sk_for_menu_check) {
                                 div {
                                     class: "absolute right-0 top-full mt-1 w-36 bg-slate-800 border border-slate-700 rounded-md shadow-lg z-20 py-1",
                                     onmouseleave: move |_| menu_open_collection.set(None),
@@ -584,7 +600,7 @@ fn CollectionEntry(
                                         class: "w-full text-left px-3 py-1.5 text-[0.65rem] text-slate-300 hover:bg-slate-700 flex items-center gap-2",
                                         onclick: move |e| {
                                             e.stop_propagation();
-                                            is_creating_nested_folder.set(Some(fp_for_new_folder.clone()));
+                                            is_creating_nested_folder.set(Some((nav_for_new_folder.clone(), sk_for_new_folder.clone())));
                                             menu_open_collection.set(None);
                                         },
                                         FolderPlus { size: 10 }
@@ -594,7 +610,7 @@ fn CollectionEntry(
                                         class: "w-full text-left px-3 py-1.5 text-[0.65rem] text-slate-300 hover:bg-slate-700 flex items-center gap-2 border-b border-slate-700",
                                         onclick: move |e| {
                                             e.stop_propagation();
-                                            is_creating_nested_request.set(Some(fp_for_new_req.clone()));
+                                            is_creating_nested_request.set(Some((nav_for_new_req.clone(), sk_for_new_req.clone())));
                                             menu_open_collection.set(None);
                                         },
                                         Plus { size: 10 }
@@ -664,7 +680,8 @@ fn CollectionEntry(
                             for child in folder_items.iter().cloned() {
                                 CollectionEntry {
                                     item: child,
-                                    parent_path: full_path.clone(),
+                                    parent_path: nav_path.clone(),
+                                    parent_state_key: state_key.clone(),
                                     depth: depth + 1,
                                     app_data: app_data,
                                     workspace: workspace,
