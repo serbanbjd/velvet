@@ -560,6 +560,7 @@ fn CollectionEntry(
             let index_path_for_confirm = index_path.clone();
 
             let folder_name_display = folder_name.clone();
+            let index_path_for_toggle_guard = index_path.clone();
             let is_renaming_this = renaming_folder.read().as_ref() == Some(&index_path_for_display);
             let name_element: Element = if is_renaming_this {
                 rsx! {
@@ -599,11 +600,13 @@ fn CollectionEntry(
                         class: "flex items-center gap-1 px-2 py-1.5 cursor-pointer rounded text-[0.7rem] text-slate-300 hover:bg-slate-700/50 select-none group",
                         style: "padding-left: {depth * 16 + 8}px",
                         onclick: move |_| {
-                            let mut exp = expanded_collections.write();
-                            if exp.contains(&sk_for_toggle) {
-                                exp.remove(&sk_for_toggle);
-                            } else {
-                                exp.insert(sk_for_toggle.clone());
+                            if renaming_folder.read().as_ref() != Some(&index_path_for_toggle_guard) {
+                                let mut exp = expanded_collections.write();
+                                if exp.contains(&sk_for_toggle) {
+                                    exp.remove(&sk_for_toggle);
+                                } else {
+                                    exp.insert(sk_for_toggle.clone());
+                                }
                             }
                         },
                         if is_exp { 
