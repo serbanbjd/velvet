@@ -650,10 +650,18 @@ pub fn Workbench() -> Element {
                                                         }
                                                     } else {
                                                         textarea {
+                                                            key: "text-{tab_id}",
                                                             autocorrect: "off",
                                                             class: "flex-1 min-h-0 bg-slate-800 border border-slate-700 text-slate-200 px-3 py-2 rounded focus:outline-none focus:border-blue-500 font-mono text-sm resize-none",
                                                             placeholder: "Request body (e.g. JSON)...",
-                                                            value: "{raw_content}",
+                                                            onmounted: move |_| {
+                                                                let js_value = serde_json::to_string(&raw_content)
+                                                                    .unwrap_or_else(|_| "\"\"".to_string());
+                                                                let _ = eval(&format!(
+                                                                    "const ta = document.getElementById('raw-body-textarea-text-{tab_id}'); if (ta) ta.value = {js_value};"
+                                                                ));
+                                                            },
+                                                            id: "raw-body-textarea-text-{tab_id}",
                                                             oninput: move |evt| {
                                                                 let raw = evt.value();
                                                                 let fixed = raw
@@ -661,10 +669,19 @@ pub fn Workbench() -> Element {
                                                                     .replace('\u{201D}', "\"")
                                                                     .replace('\u{2018}', "'")
                                                                     .replace('\u{2019}', "'");
-                                                                let mut ws = workspace.write();
-                                                                let active_id = ws.active_tab_id;
-                                                                if let Some(t) = ws.tabs.iter_mut().find(|t| t.id == active_id) {
-                                                                    t.request.body.raw_content = fixed;
+                                                                {
+                                                                    let mut ws = workspace.write();
+                                                                    let active_id = ws.active_tab_id;
+                                                                    if let Some(t) = ws.tabs.iter_mut().find(|t| t.id == active_id) {
+                                                                        t.request.body.raw_content = fixed.clone();
+                                                                    }
+                                                                }
+                                                                if fixed != raw {
+                                                                    let js_value = serde_json::to_string(&fixed)
+                                                                        .unwrap_or_else(|_| "\"\"".to_string());
+                                                                    let _ = eval(&format!(
+                                                                        "const ta = document.getElementById('raw-body-textarea-text-{tab_id}'); if (ta) {{ const pos = ta.selectionStart; ta.value = {js_value}; ta.setSelectionRange(pos, pos); }}"
+                                                                    ));
                                                                 }
                                                             }
                                                         }
