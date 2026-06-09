@@ -43,7 +43,7 @@ RUN cd velvet-site && npm ci
 COPY . .
 
 WORKDIR /app/velvet-site
-RUN dx bundle --web --release
+RUN dx bundle --web --release --debug-symbols=false
 
 # ── Serve stage ───────────────────────────────────────────────────────────────
 FROM nginx:alpine
