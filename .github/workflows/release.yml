@@ -17,10 +17,13 @@ jobs:
         include:
           - os: macos-latest
             label: macos-arm64
+            bundle_flags: ""
           - os: windows-latest
             label: windows-x86_64
+            bundle_flags: ""
           - os: ubuntu-latest
             label: linux-x86_64
+            bundle_flags: "--package-types appimage"
 
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
@@ -67,18 +70,14 @@ jobs:
 
       - name: Build bundle
         working-directory: velvet
-        run: dx bundle --release 2>&1
+        run: dx bundle --release ${{ matrix.bundle_flags }} 2>&1
 
       - name: Package (Linux)
         if: runner.os == 'Linux'
         run: |
           BUNDLE=$(find -L velvet/dist -name "*.AppImage" 2>/dev/null | head -1)
-          if [ -z "$BUNDLE" ]; then
-            BUNDLE=$(find -L velvet/dist -name "*.deb" 2>/dev/null | head -1)
-          fi
           echo "Found bundle: $BUNDLE"
-          EXT="${BUNDLE##*.}"
-          cp "$BUNDLE" "Velvet-${{ matrix.label }}.$EXT"
+          cp "$BUNDLE" "Velvet-${{ matrix.label }}.AppImage"
 
       - name: Import certificate (macOS)
         if: runner.os == 'macOS'

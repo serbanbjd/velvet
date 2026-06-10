@@ -52,7 +52,7 @@ fn Hero() -> Element {
                 "The HTTP client that doesn't eat your RAM."
             }
             p { class: "text-slate-400 text-lg max-w-xl mx-auto mb-8",
-                "200MB. Not 1GB. Built with Rust — no Electron, no browser overhead. macOS and Windows. Just fast."
+                "200MB. Not 1GB. Built with Rust — no Electron, no browser overhead. macOS, Windows, and Linux. Just fast."
             }
             div { class: "flex gap-3 justify-center",
                 a {
@@ -90,9 +90,14 @@ fn Download() -> Element {
                     class: "bg-indigo-500 hover:bg-indigo-400 text-white font-semibold px-5 py-3 rounded-md text-sm transition-colors",
                     "↓  Windows (x86_64)"
                 }
+                a {
+                    href: "{BASE}/Velvet-linux-x86_64.AppImage?v={VERSION}",
+                    class: "bg-indigo-500 hover:bg-indigo-400 text-white font-semibold px-5 py-3 rounded-md text-sm transition-colors",
+                    "↓  Linux (x86_64)"
+                }
             }
             p { class: "text-slate-600 text-xs",
-                "macOS: right-click → Open on first launch  ·  Windows: run installer, click More info → Run anyway"
+                "macOS: right-click → Open on first launch  ·  Windows: click More info → Run anyway  ·  Linux: chmod +x, then run"
             }
         }
     }
