@@ -3,6 +3,7 @@ use dioxus::html::HasFileData;
 use crate::icons::*;
 use crate::engine::openapi::parse_openapi;
 use crate::engine::postman::{is_postman_collection, parse_postman};
+use crate::engine::insomnia::{is_insomnia_collection, parse_insomnia};
 use crate::engine::models::AppData;
 
 #[component]
@@ -18,6 +19,8 @@ pub fn ImportModal(on_close: EventHandler<()>) -> Element {
         let result = if let Ok(v) = serde_json::from_str::<serde_json::Value>(&content) {
             if is_postman_collection(&v) {
                 parse_postman(&content).map_err(|e| format!("Failed to parse Postman collection: {}", e))
+            } else if is_insomnia_collection(&v) {
+                parse_insomnia(&content).map_err(|e| format!("Failed to parse Insomnia collection: {}", e))
             } else {
                 parse_openapi(&content, url).map_err(|e| format!("Failed to parse OpenAPI: {}", e))
             }
@@ -141,8 +144,10 @@ pub fn ImportModal(on_close: EventHandler<()>) -> Element {
                                 span { class: "text-slate-200", "JSON" }
                                 " / "
                                 span { class: "text-slate-200", "YAML" }
-                                " or Postman "
+                                ", Postman "
                                 span { class: "text-slate-200", "Collection v2.1" }
+                                " or Insomnia "
+                                span { class: "text-slate-200", "v4 export" }
                             }
                         }
                     }
@@ -166,7 +171,7 @@ pub fn ImportModal(on_close: EventHandler<()>) -> Element {
                         label { class: "text-xs font-bold text-slate-500 uppercase tracking-wider", "Paste Collection Content" }
                         textarea {
                             class: "w-full bg-slate-900 border border-slate-700 rounded-lg text-sm px-3 py-2 text-slate-200 focus:ring-1 focus:ring-blue-500 focus:border-blue-500 outline-none min-h-[120px] font-mono",
-                            placeholder: "Paste OpenAPI or Postman collection JSON / YAML...",
+                            placeholder: "Paste OpenAPI, Postman, or Insomnia collection JSON / YAML...",
                             value: "{import_content}",
                             oninput: move |e| import_content.set(e.value())
                         }
