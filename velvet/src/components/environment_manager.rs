@@ -73,6 +73,9 @@ pub fn EnvironmentManager() -> Element {
                             p { class: "text-xs font-semibold text-slate-500 uppercase tracking-wider mb-1", "Environment Name" }
                             div { class: "group flex items-center gap-2 mb-3",
                                 input {
+                                    autocorrect: "off",
+                                    autocapitalize: "off",
+                                    spellcheck: false,
                                     class: "text-xl font-bold bg-transparent text-white focus:outline-none border-b-2 border-transparent focus:border-blue-500 hover:border-slate-600 transition-colors w-full pb-0.5",
                                     value: "{env_name}",
                                     placeholder: "Enter environment name...",
@@ -117,6 +120,9 @@ pub fn EnvironmentManager() -> Element {
                                                         }
                                                         td { class: "px-4 py-3",
                                                             input {
+                                                                autocorrect: "off",
+                                                                autocapitalize: "off",
+                                                                spellcheck: false,
                                                                 class: "w-full bg-slate-800/50 border border-slate-700 rounded px-3 py-1 text-slate-300 font-mono text-xs focus:border-blue-500 focus:ring-1 focus:ring-blue-500",
                                                                 value: "{val_clone}",
                                                                 oninput: move |evt| {
@@ -147,6 +153,9 @@ pub fn EnvironmentManager() -> Element {
                                     tr {
                                         td { class: "px-4 py-3",
                                             input {
+                                                autocorrect: "off",
+                                                autocapitalize: "off",
+                                                spellcheck: false,
                                                 class: "w-full bg-transparent border-none p-0 focus:ring-0 text-slate-500 italic",
                                                 placeholder: "Add variable...",
                                                 onchange: move |evt| {

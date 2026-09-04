@@ -37,6 +37,9 @@ pub fn Workbench() -> Element {
                 div { class: "mb-2 flex items-center group",
                     if *is_editing_name.read() {
                         input {
+                            autocorrect: "off",
+                            autocapitalize: "off",
+                            spellcheck: false,
                             class: "bg-transparent text-slate-100 font-semibold text-lg border-b border-blue-500 focus:outline-none w-full",
                             value: "{tab.request.name}",
                             autofocus: true,
@@ -101,6 +104,9 @@ pub fn Workbench() -> Element {
                         option { value: "PATCH", "PATCH" }
                     }
                     input {
+                        autocorrect: "off",
+                        autocapitalize: "off",
+                        spellcheck: false,
                         class: "flex-1 bg-slate-800 border border-slate-700 text-slate-200 px-2 py-1.5 text-[0.7rem] rounded focus:outline-none focus:border-blue-500 font-mono",
                         placeholder: "Enter URL or paste text",
                         value: "{tab.request.url}",
@@ -189,6 +195,9 @@ pub fn Workbench() -> Element {
                                     span { class: "text-xs text-slate-500 self-center", "Create a collection first" }
                                 } else {
                                     input {
+                                        autocorrect: "off",
+                                        autocapitalize: "off",
+                                        spellcheck: false,
                                         class: "bg-slate-800 border border-slate-700 text-slate-200 px-2 py-1.5 text-[0.7rem] rounded focus:outline-none focus:border-blue-500 w-32",
                                         placeholder: "Request name...",
                                         value: "{save_name}",
@@ -267,6 +276,9 @@ pub fn Workbench() -> Element {
                                             key: "param-{i}",
                                             class: "flex space-x-2",
                                             input {
+                                                autocorrect: "off",
+                                                autocapitalize: "off",
+                                                spellcheck: false,
                                                 class: "bg-slate-800 border border-slate-700 text-slate-200 px-3 py-1 rounded focus:outline-none focus:border-blue-500 font-mono w-1/3",
                                                 placeholder: "Key",
                                                 value: "{k}",
@@ -281,6 +293,9 @@ pub fn Workbench() -> Element {
                                                 }
                                             }
                                             input {
+                                                autocorrect: "off",
+                                                autocapitalize: "off",
+                                                spellcheck: false,
                                                 class: "bg-slate-800 border border-slate-700 text-slate-200 px-3 py-1 rounded focus:outline-none focus:border-blue-500 font-mono flex-1",
                                                 placeholder: "Value",
                                                 value: "{v}",
@@ -340,6 +355,9 @@ pub fn Workbench() -> Element {
                                                     readonly: true,
                                                 }
                                                 input {
+                                                    autocorrect: "off",
+                                                    autocapitalize: "off",
+                                                    spellcheck: false,
                                                     class: "bg-slate-800 border border-slate-700 text-slate-200 px-3 py-1 rounded focus:outline-none focus:border-blue-500 font-mono flex-1",
                                                     placeholder: "Value",
                                                     value: "{v}",
@@ -391,6 +409,9 @@ pub fn Workbench() -> Element {
                                         div { class: "flex items-center gap-2",
                                             span { class: "text-slate-400 whitespace-nowrap", "Token:" }
                                             input {
+                                                autocorrect: "off",
+                                                autocapitalize: "off",
+                                                spellcheck: false,
                                                 class: "flex-1 bg-slate-800 border border-slate-700 text-slate-200 px-3 py-2 rounded focus:outline-none focus:border-blue-500 font-mono",
                                                 value: "{auth.bearer_token}",
                                                 oninput: move |evt| {
@@ -406,6 +427,9 @@ pub fn Workbench() -> Element {
                                         div { class: "flex flex-col space-y-2",
                                             span { "Username:" }
                                             input {
+                                                autocorrect: "off",
+                                                autocapitalize: "off",
+                                                spellcheck: false,
                                                 class: "bg-slate-800 border border-slate-700 text-slate-200 px-3 py-2 rounded focus:outline-none focus:border-blue-500 font-mono",
                                                 value: "{auth.basic_username}",
                                                 oninput: move |evt| {
@@ -418,6 +442,9 @@ pub fn Workbench() -> Element {
                                             }
                                             span { "Password:" }
                                             input {
+                                                autocorrect: "off",
+                                                autocapitalize: "off",
+                                                spellcheck: false,
                                                 class: "bg-slate-800 border border-slate-700 text-slate-200 px-3 py-2 rounded focus:outline-none focus:border-blue-500 font-mono",
                                                 value: "{auth.basic_password}",
                                                 oninput: move |evt| {
@@ -452,6 +479,9 @@ pub fn Workbench() -> Element {
                                                     key: "header-{i}",
                                                     class: "flex space-x-2 group relative",
                                                     input {
+                                                        autocorrect: "off",
+                                                        autocapitalize: "off",
+                                                        spellcheck: false,
                                                         class: format!("bg-slate-800 border border-slate-700 text-slate-200 px-3 py-1 rounded focus:outline-none focus:border-blue-500 font-mono w-1/3 {}", if is_managed { "opacity-50 cursor-not-allowed border-blue-500/30" } else { "" }),
                                                         placeholder: "Header",
                                                         value: "{k_clone}",
@@ -465,6 +495,9 @@ pub fn Workbench() -> Element {
                                                         }
                                                     }
                                                     input {
+                                                        autocorrect: "off",
+                                                        autocapitalize: "off",
+                                                        spellcheck: false,
                                                         class: format!("bg-slate-800 border border-slate-700 text-slate-200 px-3 py-1 rounded focus:outline-none focus:border-blue-500 font-mono flex-1 {}", if is_managed { "opacity-50 cursor-not-allowed border-blue-500/30" } else { "" }),
                                                         placeholder: if is_managed { "Managed by Auth tab" } else { "Value" },
                                                         value: if is_managed { "" } else { "{v_clone}" },
@@ -639,6 +672,8 @@ pub fn Workbench() -> Element {
                                                             textarea {
                                                                 id: "raw-body-textarea-{tab_id}",
                                                                 autocorrect: "off",
+                                                                autocapitalize: "off",
+                                                                spellcheck: false,
                                                                 class: "absolute inset-0 px-3 py-2 font-mono text-sm bg-transparent text-transparent caret-white resize-none overflow-y-auto focus:outline-none z-10",
                                                                 onmounted: move |_| {
                                                                     let js_value = serde_json::to_string(&raw_content_for_mount)
@@ -687,6 +722,8 @@ pub fn Workbench() -> Element {
                                                         textarea {
                                                             key: "text-{tab_id}",
                                                             autocorrect: "off",
+                                                            autocapitalize: "off",
+                                                            spellcheck: false,
                                                             class: "flex-1 min-h-0 bg-slate-800 border border-slate-700 text-slate-200 px-3 py-2 rounded focus:outline-none focus:border-blue-500 font-mono text-sm resize-none",
                                                             placeholder: "Request body (e.g. JSON)...",
                                                             onmounted: move |_| {
@@ -733,6 +770,9 @@ pub fn Workbench() -> Element {
                                                             key: "multipart-{i}",
                                                             class: "flex space-x-2 items-center",
                                                             input {
+                                                                autocorrect: "off",
+                                                                autocapitalize: "off",
+                                                                spellcheck: false,
                                                                 class: "bg-slate-800 border border-slate-700 text-slate-200 px-2 py-1 rounded focus:outline-none focus:border-blue-500 font-mono w-1/4 text-xs",
                                                                 placeholder: "Key",
                                                                 value: "{field.key}",
@@ -781,6 +821,9 @@ pub fn Workbench() -> Element {
                                                                 }
                                                             } else {
                                                                 input {
+                                                                    autocorrect: "off",
+                                                                    autocapitalize: "off",
+                                                                    spellcheck: false,
                                                                     class: "bg-slate-800 border border-slate-700 text-slate-200 px-3 py-1 rounded focus:outline-none focus:border-blue-500 font-mono flex-1 text-xs",
                                                                     placeholder: "Value",
                                                                     value: "{field.value}",
@@ -833,6 +876,9 @@ pub fn Workbench() -> Element {
                                                             key: "urlencoded-{i}",
                                                             class: "flex space-x-2",
                                                             input {
+                                                                autocorrect: "off",
+                                                                autocapitalize: "off",
+                                                                spellcheck: false,
                                                                 class: "bg-slate-800 border border-slate-700 text-slate-200 px-3 py-1 rounded focus:outline-none focus:border-blue-500 font-mono w-1/3 text-xs",
                                                                 placeholder: "Key",
                                                                 value: "{k}",
@@ -845,6 +891,9 @@ pub fn Workbench() -> Element {
                                                                 }
                                                             }
                                                             input {
+                                                                autocorrect: "off",
+                                                                autocapitalize: "off",
+                                                                spellcheck: false,
                                                                 class: "bg-slate-800 border border-slate-700 text-slate-200 px-3 py-1 rounded focus:outline-none focus:border-blue-500 font-mono flex-1 text-xs",
                                                                 placeholder: "Value",
                                                                 value: "{v}",

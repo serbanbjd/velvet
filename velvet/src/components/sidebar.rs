@@ -264,6 +264,9 @@ pub fn Sidebar(on_resize: EventHandler<MouseEvent>) -> Element {
                             if *is_creating_workspace.read() {
                                 div { class: "px-3 py-1.5",
                                     input {
+                                        autocorrect: "off",
+                                        autocapitalize: "off",
+                                        spellcheck: false,
                                         class: "w-full bg-slate-700 text-slate-100 text-[0.65rem] rounded px-2 py-1 outline-none border border-slate-600 focus:border-blue-500",
                                         placeholder: "Workspace name...",
                                         autofocus: true,
@@ -568,6 +571,9 @@ fn CollectionEntry(
             let name_element: Element = if is_renaming_this {
                 rsx! {
                     input {
+                        autocorrect: "off",
+                        autocapitalize: "off",
+                        spellcheck: false,
                         class: "font-medium flex-1 bg-slate-700 text-slate-100 text-[0.7rem] rounded px-1 outline-none border border-blue-500 min-w-0",
                         autofocus: true,
                         value: "{rename_value}",

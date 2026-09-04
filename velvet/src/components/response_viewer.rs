@@ -64,6 +64,9 @@ pub fn ResponseViewer(on_resize: EventHandler<MouseEvent>) -> Element {
                 if let Some(res) = &response {
                     div { class: "flex items-center space-x-4",
                         input {
+                            autocorrect: "off",
+                            autocapitalize: "off",
+                            spellcheck: false,
                             class: "bg-slate-800 border border-slate-700 text-slate-300 px-2 py-1 text-xs rounded focus:outline-none focus:border-blue-500 w-32",
                             placeholder: "Search...",
                             value: "{search_query}",

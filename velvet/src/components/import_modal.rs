@@ -165,6 +165,9 @@ pub fn ImportModal(on_close: EventHandler<()>) -> Element {
                         label { class: "text-xs font-bold text-slate-500 uppercase tracking-wider", "Import from URL" }
                         div { class: "flex gap-2",
                             input {
+                                autocorrect: "off",
+                                autocapitalize: "off",
+                                spellcheck: false,
                                 class: "flex-1 bg-slate-900 border border-slate-700 rounded-lg text-sm px-3 py-2 text-slate-200 focus:ring-1 focus:ring-blue-500 focus:border-blue-500 outline-none",
                                 placeholder: "https://api.example.com/openapi.json",
                                 r#type: "text",
@@ -178,6 +181,9 @@ pub fn ImportModal(on_close: EventHandler<()>) -> Element {
                     div { class: "flex flex-col gap-2",
                         label { class: "text-xs font-bold text-slate-500 uppercase tracking-wider", "Paste Collection Content" }
                         textarea {
+                            autocorrect: "off",
+                            autocapitalize: "off",
+                            spellcheck: false,
                             class: "w-full bg-slate-900 border border-slate-700 rounded-lg text-sm px-3 py-2 text-slate-200 focus:ring-1 focus:ring-blue-500 focus:border-blue-500 outline-none min-h-[120px] font-mono",
                             placeholder: "Paste OpenAPI, Postman, or Insomnia collection JSON / YAML...",
                             value: "{import_content}",

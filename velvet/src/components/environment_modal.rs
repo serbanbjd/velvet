@@ -39,6 +39,9 @@ pub fn EnvironmentModal(on_close: EventHandler<()>, on_create: EventHandler<Stri
                     div { class: "flex flex-col gap-2",
                         label { class: "text-xs font-semibold text-slate-400 uppercase tracking-wider", "Environment Name" }
                         input {
+                            autocorrect: "off",
+                            autocapitalize: "off",
+                            spellcheck: false,
                             class: "w-full bg-slate-700 border border-slate-600 text-white text-sm rounded-lg px-3 py-2.5 focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500 placeholder:text-slate-500",
                             placeholder: "Enter environment name...",
                             autofocus: true,
