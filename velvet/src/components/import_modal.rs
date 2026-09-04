@@ -1,6 +1,7 @@
 use dioxus::prelude::*;
 use dioxus::html::HasFileData;
 use crate::icons::*;
+use crate::engine::format::parse_json_or_yaml;
 use crate::engine::openapi::parse_openapi;
 use crate::engine::postman::{is_postman_collection, parse_postman};
 use crate::engine::insomnia::{is_insomnia_collection, parse_insomnia};
@@ -16,7 +17,11 @@ pub fn ImportModal(on_close: EventHandler<()>) -> Element {
     let mut hovered = use_signal(|| false);
 
     let mut handle_import = move |content: String, url: Option<String>| {
-        let result = if let Ok(v) = serde_json::from_str::<serde_json::Value>(&content) {
+        // Sniff the format from a JSON-or-YAML parse of the content so
+        // Postman/Insomnia collections authored as YAML (e.g. Insomnia v5's
+        // default export) are routed to their own parser instead of falling
+        // through to the OpenAPI importer.
+        let result = if let Ok(v) = parse_json_or_yaml(&content) {
             if is_postman_collection(&v) {
                 parse_postman(&content).map_err(|e| format!("Failed to parse Postman collection: {}", e))
             } else if is_insomnia_collection(&v) {
@@ -147,7 +152,7 @@ pub fn ImportModal(on_close: EventHandler<()>) -> Element {
                                 ", Postman "
                                 span { class: "text-slate-200", "Collection v2.1" }
                                 " or Insomnia "
-                                span { class: "text-slate-200", "v4 export" }
+                                span { class: "text-slate-200", "v4 / v5 export" }
                             }
                         }
                     }

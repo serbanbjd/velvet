@@ -1,14 +1,26 @@
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
+use crate::engine::format::parse_json_or_yaml;
 use crate::engine::models::{CollectionItem, RequestState, HttpMethod, BodyType, MultipartField, RequestBody};
 
+/// Insomnia v5 (`collection.insomnia.rest/5.0`) is the format used by newer
+/// versions of the app, exported as YAML by default. `spec.insomnia.rest/5.0`
+/// is the "design document" variant — an OpenAPI spec paired with a
+/// collection — and carries the same `collection` tree.
+fn is_insomnia_v5(v: &Value) -> bool {
+    matches!(v["type"].as_str(), Some(t) if t.starts_with("collection.insomnia.rest/") || t.starts_with("spec.insomnia.rest/"))
+}
+
 pub fn is_insomnia_collection(v: &Value) -> bool {
-    v["_type"].as_str() == Some("export") && v["resources"].is_array()
+    (v["_type"].as_str() == Some("export") && v["resources"].is_array()) || is_insomnia_v5(v)
 }
 
 pub fn parse_insomnia(content: &str) -> Result<CollectionItem, String> {
-    let v: Value = serde_json::from_str(content)
-        .map_err(|e| format!("Failed to parse JSON: {}", e))?;
+    let v: Value = parse_json_or_yaml(content)?;
+
+    if is_insomnia_v5(&v) {
+        return parse_insomnia_v5(&v);
+    }
 
     let resources = v["resources"].as_array()
         .ok_or_else(|| "No 'resources' array found in Insomnia export".to_string())?;
@@ -73,6 +85,48 @@ fn build_items(parent_id: &str, children: &HashMap<&str, Vec<&Value>>) -> Vec<Co
                 _ => {}
             }
         }
+    }
+    result
+}
+
+/// Insomnia v5 collections are already a nested tree (a `collection` array of
+/// items, folders carrying a `children` array), unlike v4's flat
+/// `resources` list keyed by `parentId`/`metaSortKey` — so no reconstruction
+/// is needed, just a walk in array order.
+fn parse_insomnia_v5(v: &Value) -> Result<CollectionItem, String> {
+    let title = v["name"].as_str().unwrap_or("Imported Collection").to_string();
+    let items = v["collection"].as_array()
+        .map(|arr| build_items_v5(arr))
+        .unwrap_or_default();
+
+    Ok(CollectionItem::Folder {
+        name: title,
+        items,
+        source_url: None,
+    })
+}
+
+fn build_items_v5(list: &[Value]) -> Vec<CollectionItem> {
+    let mut result = Vec::new();
+    for item in list {
+        if let Some(children) = item["children"].as_array() {
+            let name = item["name"].as_str().unwrap_or("Folder").to_string();
+            result.push(CollectionItem::Folder {
+                name,
+                items: build_items_v5(children),
+                source_url: None,
+            });
+        } else if item["method"].is_string() {
+            // v5 HTTP requests use the same field names (method, url,
+            // parameters, headers, body) as v4, so the same parser applies.
+            let name = item["name"].as_str().unwrap_or("Request").to_string();
+            if let Some(req) = parse_request(item, &name) {
+                result.push(CollectionItem::Request(name, req));
+            }
+        }
+        // Non-HTTP entries (gRPC, WebSocket, Socket.IO, MCP requests) don't
+        // have a plain `method` string and are skipped — this app only
+        // models plain HTTP requests today.
     }
     result
 }
@@ -337,6 +391,88 @@ mod tests {
             assert_eq!(name, "Imported Collection");
             assert_eq!(items.len(), 1);
             assert!(matches!(&items[0], CollectionItem::Request(n, _) if n == "Ping"));
+        } else {
+            panic!("expected root Folder");
+        }
+    }
+
+    fn sample_v5_yaml() -> &'static str {
+        r#"
+type: collection.insomnia.rest/5.0
+schema_version: "5.1"
+name: Scratch Pad
+meta:
+  id: wrk_scratchpad
+collection:
+  - name: auth
+    meta:
+      id: fld_1
+    children:
+      - url: "{{ _.base_url }}/auth/token"
+        name: Get token
+        meta:
+          id: req_1
+        method: POST
+        headers:
+          - name: Content-Type
+            value: application/json
+        body:
+          mimeType: application/json
+          text: '{"username": "user", "password": "pass"}'
+  - url: "{{ _.base_url }}/items"
+    name: List items
+    meta:
+      id: req_2
+    method: GET
+    parameters:
+      - name: page
+        value: "1"
+      - name: size
+        value: "20"
+      - name: hidden
+        value: "0"
+        disabled: true
+"#
+    }
+
+    #[test]
+    fn test_is_insomnia_collection_v5_yaml() {
+        let v: Value = parse_json_or_yaml(sample_v5_yaml()).unwrap();
+        assert!(is_insomnia_collection(&v));
+    }
+
+    #[test]
+    fn test_parse_insomnia_v5_yaml_folder_structure() {
+        let result = parse_insomnia(sample_v5_yaml()).unwrap();
+        if let CollectionItem::Folder { name, items, .. } = result {
+            assert_eq!(name, "Scratch Pad");
+            assert_eq!(items.len(), 2);
+
+            if let CollectionItem::Folder { name, items, .. } = &items[0] {
+                assert_eq!(name, "auth");
+                assert_eq!(items.len(), 1);
+                if let CollectionItem::Request(req_name, req) = &items[0] {
+                    assert_eq!(req_name, "Get token");
+                    assert_eq!(req.url, "{{ _.base_url }}/auth/token");
+                    assert_eq!(req.body.body_type, BodyType::Raw);
+                    assert!(req.body.raw_content.contains("username"));
+                    assert!(req.headers.iter().any(|(k, _)| k == "Content-Type"));
+                } else {
+                    panic!("expected Request");
+                }
+            } else {
+                panic!("expected Folder 'auth'");
+            }
+
+            if let CollectionItem::Request(req_name, req) = &items[1] {
+                assert_eq!(req_name, "List items");
+                assert_eq!(req.url, "{{ _.base_url }}/items");
+                assert_eq!(req.params.len(), 2);
+                assert!(req.params.iter().any(|(k, v)| k == "page" && v == "1"));
+                assert!(req.params.iter().any(|(k, v)| k == "size" && v == "20"));
+            } else {
+                panic!("expected Request 'List items'");
+            }
         } else {
             panic!("expected root Folder");
         }

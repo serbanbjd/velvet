@@ -1,4 +1,5 @@
 use serde_json::Value;
+use crate::engine::format::parse_json_or_yaml;
 use crate::engine::models::{CollectionItem, RequestState, HttpMethod, BodyType, MultipartField, RequestBody};
 
 pub fn is_postman_collection(v: &Value) -> bool {
@@ -9,8 +10,7 @@ pub fn is_postman_collection(v: &Value) -> bool {
 }
 
 pub fn parse_postman(content: &str) -> Result<CollectionItem, String> {
-    let v: Value = serde_json::from_str(content)
-        .map_err(|e| format!("Failed to parse JSON: {}", e))?;
+    let v: Value = parse_json_or_yaml(content)?;
 
     let title = v["info"]["name"].as_str().unwrap_or("Imported Collection").to_string();
 
