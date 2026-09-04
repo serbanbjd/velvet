@@ -1,9 +1,10 @@
 use dioxus::prelude::*;
-use crate::engine::models::{AppData, Environment};
+use crate::engine::models::{AppData, AppView, Workspace};
 
 #[component]
 pub fn EnvironmentSelector() -> Element {
     let mut app_data = use_context::<Signal<AppData>>();
+    let mut workspace = use_context::<Signal<Workspace>>();
     let mut is_dropdown_open = use_signal(|| false);
 
     let active_env = app_data.read().environments.iter().find(|e| e.is_active).cloned();
@@ -71,16 +72,10 @@ pub fn EnvironmentSelector() -> Element {
                             button {
                                 class: "w-full flex items-center gap-2 px-2 py-1.5 text-xs font-medium text-slate-400 hover:text-white hover:bg-slate-800 rounded transition-colors text-left",
                                 onclick: move |_| {
-                                    let mut data = app_data.write();
-                                    let new_env_name = format!("New Env {}", data.environments.len() + 1);
-                                    for e in data.environments.iter_mut() {
-                                        e.is_active = false;
-                                    }
-                                    data.environments.push(Environment {
-                                        name: new_env_name,
-                                        variables: std::collections::HashMap::new(),
-                                        is_active: true,
-                                    });
+                                    let active_index = app_data.read().environments.iter().position(|e| e.is_active);
+                                    let mut ws = workspace.write();
+                                    ws.selected_env_index = active_index;
+                                    ws.active_view = AppView::Environments;
                                     is_dropdown_open.set(false);
                                 },
                                 div {
