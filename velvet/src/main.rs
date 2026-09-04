@@ -1,4 +1,6 @@
 use dioxus::prelude::*;
+use dioxus::desktop::muda::accelerator::{Accelerator, Code, CMD_OR_CTRL};
+use dioxus::desktop::muda::{Menu, MenuItem, PredefinedMenuItem, Submenu};
 
 mod icons;
 mod engine;
@@ -12,8 +14,65 @@ use crate::components::workbench::Workbench;
 use crate::components::response_viewer::ResponseViewer;
 use crate::components::environment_manager::EnvironmentManager;
 
+/// Id of the "Close Tab" menu item. dioxus' `use_muda_event_handler` matches
+/// on this to close the active tab instead of the window.
+const CLOSE_TAB_MENU_ID: &str = "velvet-close-tab";
+
+/// Mirrors dioxus' default desktop menu bar, but swaps the built-in
+/// "Close Window" item (which natively binds Cmd/Ctrl+W to closing the
+/// whole window) for a "Close Tab" item bound to the same shortcut, so
+/// Cmd/Ctrl+W closes the active tab like it does in a browser.
+fn build_menu_bar() -> Menu {
+    let menu = Menu::new();
+
+    let window_menu = Submenu::new("Window", true);
+    window_menu
+        .append_items(&[
+            &PredefinedMenuItem::fullscreen(None),
+            &PredefinedMenuItem::separator(),
+            &PredefinedMenuItem::hide(None),
+            &PredefinedMenuItem::hide_others(None),
+            &PredefinedMenuItem::show_all(None),
+            &PredefinedMenuItem::maximize(None),
+            &PredefinedMenuItem::minimize(None),
+            &MenuItem::with_id(
+                CLOSE_TAB_MENU_ID,
+                "Close Tab",
+                true,
+                Some(Accelerator::new(Some(CMD_OR_CTRL), Code::KeyW)),
+            ),
+            &PredefinedMenuItem::separator(),
+            &PredefinedMenuItem::quit(None),
+        ])
+        .unwrap();
+
+    let edit_menu = Submenu::new("Edit", true);
+    edit_menu
+        .append_items(&[
+            &PredefinedMenuItem::undo(None),
+            &PredefinedMenuItem::redo(None),
+            &PredefinedMenuItem::separator(),
+            &PredefinedMenuItem::cut(None),
+            &PredefinedMenuItem::copy(None),
+            &PredefinedMenuItem::paste(None),
+            &PredefinedMenuItem::separator(),
+            &PredefinedMenuItem::select_all(None),
+        ])
+        .unwrap();
+
+    menu.append_items(&[&window_menu, &edit_menu]).unwrap();
+
+    #[cfg(target_os = "macos")]
+    {
+        window_menu.set_as_windows_menu_for_nsapp();
+    }
+
+    menu
+}
+
 fn main() {
     let config = dioxus::desktop::Config::new()
+        .with_menu(build_menu_bar())
         .with_window(dioxus::desktop::WindowBuilder::new()
             .with_title("Velvet")
             .with_maximized(false));
@@ -90,6 +149,13 @@ fn App() -> Element {
         }
     });
     use_context_provider(|| workspace);
+
+    dioxus::desktop::use_muda_event_handler(move |event| {
+        if event.id().0 == CLOSE_TAB_MENU_ID {
+            let active_tab_id = workspace.read().active_tab_id;
+            workspace.write().close_tab(active_tab_id);
+        }
+    });
 
     use_effect(move || {
         // Periodically save window state and tabs

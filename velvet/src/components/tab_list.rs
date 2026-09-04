@@ -1,5 +1,5 @@
 use dioxus::prelude::*;
-use crate::engine::models::{Workspace, HttpMethod, RequestState};
+use crate::engine::models::{Workspace, HttpMethod};
 use crate::icons::*;
 use crate::components::environment_selector::EnvironmentSelector;
 
@@ -55,15 +55,7 @@ pub fn TabList(on_new_tab: EventHandler<()>) -> Element {
                                     class: "shrink-0 rounded p-0.5 text-slate-500 hover:text-slate-100 hover:bg-slate-600 transition-colors {close_visibility}",
                                     onclick: move |evt| {
                                         evt.stop_propagation();
-                                        let mut ws = workspace.write();
-                                        if let Some(idx) = ws.tabs.iter().position(|t| t.id == tab_id) {
-                                            ws.tabs.remove(idx);
-                                            if ws.tabs.is_empty() {
-                                                ws.add_tab(RequestState::new(HttpMethod::GET), None);
-                                            } else if ws.active_tab_id == tab_id {                                                let new_idx = idx.saturating_sub(1).min(ws.tabs.len() - 1);
-                                                ws.active_tab_id = ws.tabs[new_idx].id;
-                                            }
-                                        }
+                                        workspace.write().close_tab(tab_id);
                                     },
                                     X { size: 10 }
                                 }

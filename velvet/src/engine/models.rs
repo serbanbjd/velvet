@@ -243,6 +243,22 @@ impl Workspace {
         self.active_tab_id = id;
         self.next_tab_id += 1;
     }
+
+    /// Closes the tab with the given id. If it was the last tab, a fresh
+    /// blank tab is opened in its place. If it was the active tab, focuses
+    /// the neighboring tab.
+    pub fn close_tab(&mut self, closed_tab_id: usize) {
+        let Some(closed_tab_index) = self.tabs.iter().position(|tab| tab.id == closed_tab_id) else {
+            return;
+        };
+        self.tabs.remove(closed_tab_index);
+        if self.tabs.is_empty() {
+            self.add_tab(RequestState::new(HttpMethod::GET), None);
+        } else if self.active_tab_id == closed_tab_id {
+            let new_active_index = closed_tab_index.saturating_sub(1).min(self.tabs.len() - 1);
+            self.active_tab_id = self.tabs[new_active_index].id;
+        }
+    }
 }
 
 // Synchronise req.url and req.params so they always agree when a tab opens.
