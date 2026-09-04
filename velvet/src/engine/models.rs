@@ -221,6 +221,18 @@ pub struct Workspace {
 
 impl Workspace {
     pub fn add_tab(&mut self, request: RequestState, collection_ref: Option<(String, String)>) {
+        // A saved collection request already has a tab open for it: focus
+        // that tab instead of opening a duplicate one.
+        if let Some(existing_id) = collection_ref.as_ref().and_then(|wanted_collection_ref| {
+            self.tabs
+                .iter()
+                .find(|tab| tab.collection_ref.as_ref() == Some(wanted_collection_ref))
+                .map(|tab| tab.id)
+        }) {
+            self.active_tab_id = existing_id;
+            return;
+        }
+
         let request = normalize_request_url_params(request);
         let id = self.next_tab_id;
         self.tabs.push(Tab {
@@ -511,6 +523,60 @@ mod tests {
         }).collect();
 
         assert!(stripped[0].request.response.is_none());
+    }
+
+    fn empty_workspace() -> Workspace {
+        Workspace {
+            tabs: Vec::new(),
+            active_tab_id: 0,
+            next_tab_id: 0,
+            active_view: AppView::Collections,
+            selected_env_index: None,
+            sidebar_width: 256.0,
+            response_height: 300.0,
+        }
+    }
+
+    #[test]
+    fn add_tab_reuses_existing_tab_for_same_collection_request() {
+        let mut workspace = empty_workspace();
+        let collection_ref = Some(("Root/Folder".to_string(), "My Request".to_string()));
+
+        workspace.add_tab(RequestState::new(HttpMethod::GET), collection_ref.clone());
+        let first_tab_id = workspace.active_tab_id;
+
+        // Clicking the same saved request again should focus the existing
+        // tab instead of opening a duplicate one.
+        workspace.add_tab(RequestState::new(HttpMethod::GET), collection_ref);
+
+        assert_eq!(workspace.tabs.len(), 1, "expected no duplicate tab to be created");
+        assert_eq!(workspace.active_tab_id, first_tab_id);
+    }
+
+    #[test]
+    fn add_tab_without_collection_ref_always_opens_new_tab() {
+        let mut workspace = empty_workspace();
+
+        workspace.add_tab(RequestState::new(HttpMethod::GET), None);
+        workspace.add_tab(RequestState::new(HttpMethod::GET), None);
+
+        assert_eq!(workspace.tabs.len(), 2, "ad-hoc requests should not be deduplicated");
+    }
+
+    #[test]
+    fn add_tab_different_collection_requests_open_separate_tabs() {
+        let mut workspace = empty_workspace();
+
+        workspace.add_tab(
+            RequestState::new(HttpMethod::GET),
+            Some(("Root".to_string(), "Request A".to_string())),
+        );
+        workspace.add_tab(
+            RequestState::new(HttpMethod::GET),
+            Some(("Root".to_string(), "Request B".to_string())),
+        );
+
+        assert_eq!(workspace.tabs.len(), 2);
     }
 
     #[test]
