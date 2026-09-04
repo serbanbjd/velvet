@@ -5,7 +5,7 @@ use crate::engine::format::parse_json_or_yaml;
 use crate::engine::openapi::parse_openapi;
 use crate::engine::postman::{is_postman_collection, parse_postman};
 use crate::engine::insomnia::{is_insomnia_collection, parse_insomnia};
-use crate::engine::models::AppData;
+use crate::engine::models::{AppData, Environment};
 
 #[component]
 pub fn ImportModal(on_close: EventHandler<()>) -> Element {
@@ -21,20 +21,23 @@ pub fn ImportModal(on_close: EventHandler<()>) -> Element {
         // Postman/Insomnia collections authored as YAML (e.g. Insomnia v5's
         // default export) are routed to their own parser instead of falling
         // through to the OpenAPI importer.
-        let result = if let Ok(v) = parse_json_or_yaml(&content) {
+        let result: Result<(_, Vec<Environment>), String> = if let Ok(v) = parse_json_or_yaml(&content) {
             if is_postman_collection(&v) {
-                parse_postman(&content).map_err(|e| format!("Failed to parse Postman collection: {}", e))
+                parse_postman(&content).map(|c| (c, Vec::new())).map_err(|e| format!("Failed to parse Postman collection: {}", e))
             } else if is_insomnia_collection(&v) {
                 parse_insomnia(&content).map_err(|e| format!("Failed to parse Insomnia collection: {}", e))
             } else {
-                parse_openapi(&content, url).map_err(|e| format!("Failed to parse OpenAPI: {}", e))
+                parse_openapi(&content, url).map(|c| (c, Vec::new())).map_err(|e| format!("Failed to parse OpenAPI: {}", e))
             }
         } else {
-            parse_openapi(&content, url).map_err(|e| format!("Failed to parse: {}", e))
+            parse_openapi(&content, url).map(|c| (c, Vec::new())).map_err(|e| format!("Failed to parse: {}", e))
         };
         match result {
-            Ok(collection) => {
-                app_data.write().collections.push(collection);
+            Ok((collection, environments)) => {
+                let mut data = app_data.write();
+                data.collections.push(collection);
+                data.environments.extend(environments);
+                drop(data);
                 on_close.call(());
             }
             Err(e) => {

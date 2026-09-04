@@ -1,7 +1,7 @@
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use crate::engine::format::parse_json_or_yaml;
-use crate::engine::models::{CollectionItem, RequestState, HttpMethod, BodyType, MultipartField, RequestBody};
+use crate::engine::models::{CollectionItem, RequestState, HttpMethod, BodyType, MultipartField, RequestBody, Environment};
 
 /// Insomnia v5 (`collection.insomnia.rest/5.0`) is the format used by newer
 /// versions of the app, exported as YAML by default. `spec.insomnia.rest/5.0`
@@ -15,11 +15,15 @@ pub fn is_insomnia_collection(v: &Value) -> bool {
     (v["_type"].as_str() == Some("export") && v["resources"].is_array()) || is_insomnia_v5(v)
 }
 
-pub fn parse_insomnia(content: &str) -> Result<CollectionItem, String> {
+pub fn parse_insomnia(content: &str) -> Result<(CollectionItem, Vec<Environment>), String> {
     let v: Value = parse_json_or_yaml(content)?;
 
     if is_insomnia_v5(&v) {
-        return parse_insomnia_v5(&v);
+        let environments = parse_environments_v5(&v);
+        let known = known_variable_names(&environments);
+        let environments = rewrite_environment_templates(environments, &known);
+        let collection = parse_insomnia_v5(&v, &known)?;
+        return Ok((collection, environments));
     }
 
     let resources = v["resources"].as_array()
@@ -53,16 +57,177 @@ pub fn parse_insomnia(content: &str) -> Result<CollectionItem, String> {
         });
     }
 
-    let items = build_items(root_id, &children);
+    let environments = parse_environments_v4(resources);
+    let known = known_variable_names(&environments);
+    let environments = rewrite_environment_templates(environments, &known);
+    let items = build_items(root_id, &children, &known);
 
-    Ok(CollectionItem::Folder {
+    Ok((CollectionItem::Folder {
         name: title,
         items,
         source_url: None,
-    })
+    }, environments))
 }
 
-fn build_items(parent_id: &str, children: &HashMap<&str, Vec<&Value>>) -> Vec<CollectionItem> {
+/// Flattens a `data` object's scalar values into a plain string map. Insomnia
+/// stores environment variables as arbitrary JSON, but this app's variables
+/// are all strings.
+fn flatten_data_object(data: &Value) -> HashMap<String, String> {
+    data.as_object()
+        .map(|obj| {
+            obj.iter()
+                .filter_map(|(k, v)| {
+                    let value = match v {
+                        Value::String(s) => s.clone(),
+                        Value::Number(_) | Value::Bool(_) => v.to_string(),
+                        _ => return None,
+                    };
+                    Some((k.clone(), value))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Insomnia v4 (flat `resources` array) environments: a base `environment`
+/// resource plus zero or more child `environment` resources (Insomnia's
+/// "sub-environments") whose `parentId` points at the base. Each returned
+/// `Environment` is base vars merged with one sub-environment's vars, so it
+/// resolves standalone even though this app's model has no inheritance. A
+/// base with no sub-environments becomes one `Environment` on its own.
+fn parse_environments_v4(resources: &[Value]) -> Vec<Environment> {
+    let envs: Vec<&Value> = resources.iter().filter(|r| r["_type"].as_str() == Some("environment")).collect();
+    let env_ids: HashSet<&str> = envs.iter().filter_map(|e| e["_id"].as_str()).collect();
+
+    let mut result = Vec::new();
+    for env in &envs {
+        let parent_id = env["parentId"].as_str().unwrap_or("");
+        if env_ids.contains(parent_id) {
+            continue; // a sub-environment; handled below via its parent
+        }
+        let base_vars = flatten_data_object(&env["data"]);
+        let root_id = env["_id"].as_str().unwrap_or("");
+        let children: Vec<&&Value> = envs.iter().filter(|c| c["parentId"].as_str() == Some(root_id)).collect();
+
+        if children.is_empty() {
+            if !base_vars.is_empty() {
+                result.push(Environment {
+                    name: env["name"].as_str().unwrap_or("Base Environment").to_string(),
+                    variables: base_vars,
+                    is_active: false,
+                });
+            }
+        } else {
+            for child in children {
+                let mut variables = base_vars.clone();
+                variables.extend(flatten_data_object(&child["data"]));
+                result.push(Environment {
+                    name: child["name"].as_str().unwrap_or("Environment").to_string(),
+                    variables,
+                    is_active: false,
+                });
+            }
+        }
+    }
+    result
+}
+
+/// Insomnia v5 (YAML) environments: a single top-level `environments` object
+/// (`data` + `subEnvironments`), following the same base+sub merge rule as
+/// `parse_environments_v4`.
+fn parse_environments_v5(v: &Value) -> Vec<Environment> {
+    let env = &v["environments"];
+    if env.is_null() {
+        return Vec::new();
+    }
+    let base_vars = flatten_data_object(&env["data"]);
+
+    match env["subEnvironments"].as_array() {
+        Some(subs) if !subs.is_empty() => subs
+            .iter()
+            .map(|sub| {
+                let mut variables = base_vars.clone();
+                variables.extend(flatten_data_object(&sub["data"]));
+                Environment {
+                    name: sub["name"].as_str().unwrap_or("Environment").to_string(),
+                    variables,
+                    is_active: false,
+                }
+            })
+            .collect(),
+        _ => {
+            if base_vars.is_empty() {
+                Vec::new()
+            } else {
+                vec![Environment {
+                    name: env["name"].as_str().unwrap_or("Base Environment").to_string(),
+                    variables: base_vars,
+                    is_active: false,
+                }]
+            }
+        }
+    }
+}
+
+fn known_variable_names(environments: &[Environment]) -> HashSet<String> {
+    environments.iter().flat_map(|e| e.variables.keys().cloned()).collect()
+}
+
+/// Environment variable values can themselves reference other declared
+/// variables (e.g. `base_url: "{{ _.scheme }}://{{ _.host }}"`) using
+/// Insomnia's `_.` syntax, same as request fields — rewrite those too.
+fn rewrite_environment_templates(environments: Vec<Environment>, known: &HashSet<String>) -> Vec<Environment> {
+    environments
+        .into_iter()
+        .map(|mut env| {
+            for value in env.variables.values_mut() {
+                *value = rewrite_template_refs(value, known);
+            }
+            env
+        })
+        .collect()
+}
+
+/// Rewrites Insomnia's own template syntax (`{{ _.name }}`, referencing that
+/// request's active environment) into this app's syntax: `{{name}}` when
+/// `name` is a declared environment variable, or `{name}` — our path-param
+/// syntax — when it isn't declared anywhere. Insomnia collections converted
+/// from OpenAPI specs use exactly this undeclared-variable pattern to stand
+/// in for path parameters, since Insomnia has no first-class path-param UI
+/// in this export format.
+fn rewrite_template_refs(text: &str, known: &HashSet<String>) -> String {
+    static RE: once_cell::sync::Lazy<regex::Regex> =
+        once_cell::sync::Lazy::new(|| regex::Regex::new(r"\{\{\s*_\.([A-Za-z0-9_]+)\s*\}\}").unwrap());
+    RE.replace_all(text, |caps: &regex::Captures| {
+        let name = &caps[1];
+        if known.contains(name) {
+            format!("{{{{{}}}}}", name)
+        } else {
+            format!("{{{}}}", name)
+        }
+    })
+    .to_string()
+}
+
+fn rewrite_request_templates(req: &mut RequestState, known: &HashSet<String>) {
+    req.url = rewrite_template_refs(&req.url, known);
+    for (_, v) in req.params.iter_mut() {
+        *v = rewrite_template_refs(v, known);
+    }
+    for (_, v) in req.headers.iter_mut() {
+        *v = rewrite_template_refs(v, known);
+    }
+    req.body.raw_content = rewrite_template_refs(&req.body.raw_content, known);
+    req.body.binary_file_path = rewrite_template_refs(&req.body.binary_file_path, known);
+    for field in req.body.multipart_fields.iter_mut() {
+        field.value = rewrite_template_refs(&field.value, known);
+    }
+    for (_, v) in req.body.url_encoded_fields.iter_mut() {
+        *v = rewrite_template_refs(v, known);
+    }
+}
+
+fn build_items(parent_id: &str, children: &HashMap<&str, Vec<&Value>>, known: &HashSet<String>) -> Vec<CollectionItem> {
     let mut result = Vec::new();
     if let Some(list) = children.get(parent_id) {
         for item in list {
@@ -72,13 +237,14 @@ fn build_items(parent_id: &str, children: &HashMap<&str, Vec<&Value>>) -> Vec<Co
                     let id = item["_id"].as_str().unwrap_or("");
                     result.push(CollectionItem::Folder {
                         name,
-                        items: build_items(id, children),
+                        items: build_items(id, children, known),
                         source_url: None,
                     });
                 }
                 Some("request") => {
                     let name = item["name"].as_str().unwrap_or("Request").to_string();
-                    if let Some(req) = parse_request(item, &name) {
+                    if let Some(mut req) = parse_request(item, &name) {
+                        rewrite_request_templates(&mut req, known);
                         result.push(CollectionItem::Request(name, req));
                     }
                 }
@@ -93,10 +259,10 @@ fn build_items(parent_id: &str, children: &HashMap<&str, Vec<&Value>>) -> Vec<Co
 /// items, folders carrying a `children` array), unlike v4's flat
 /// `resources` list keyed by `parentId`/`metaSortKey` — so no reconstruction
 /// is needed, just a walk in array order.
-fn parse_insomnia_v5(v: &Value) -> Result<CollectionItem, String> {
+fn parse_insomnia_v5(v: &Value, known: &HashSet<String>) -> Result<CollectionItem, String> {
     let title = v["name"].as_str().unwrap_or("Imported Collection").to_string();
     let items = v["collection"].as_array()
-        .map(|arr| build_items_v5(arr))
+        .map(|arr| build_items_v5(arr, known))
         .unwrap_or_default();
 
     Ok(CollectionItem::Folder {
@@ -106,21 +272,22 @@ fn parse_insomnia_v5(v: &Value) -> Result<CollectionItem, String> {
     })
 }
 
-fn build_items_v5(list: &[Value]) -> Vec<CollectionItem> {
+fn build_items_v5(list: &[Value], known: &HashSet<String>) -> Vec<CollectionItem> {
     let mut result = Vec::new();
     for item in list {
         if let Some(children) = item["children"].as_array() {
             let name = item["name"].as_str().unwrap_or("Folder").to_string();
             result.push(CollectionItem::Folder {
                 name,
-                items: build_items_v5(children),
+                items: build_items_v5(children, known),
                 source_url: None,
             });
         } else if item["method"].is_string() {
             // v5 HTTP requests use the same field names (method, url,
             // parameters, headers, body) as v4, so the same parser applies.
             let name = item["name"].as_str().unwrap_or("Request").to_string();
-            if let Some(req) = parse_request(item, &name) {
+            if let Some(mut req) = parse_request(item, &name) {
+                rewrite_request_templates(&mut req, known);
                 result.push(CollectionItem::Request(name, req));
             }
         }
@@ -226,6 +393,33 @@ mod tests {
     use super::*;
     use crate::engine::models::{BodyType, CollectionItem};
 
+    #[test]
+    fn rewrite_template_refs_converts_known_var_to_double_brace() {
+        let known: HashSet<String> = ["base_url".to_string()].into_iter().collect();
+        assert_eq!(rewrite_template_refs("{{ _.base_url }}/api", &known), "{{base_url}}/api");
+    }
+
+    #[test]
+    fn rewrite_template_refs_converts_unknown_var_to_path_param() {
+        let known: HashSet<String> = HashSet::new();
+        assert_eq!(rewrite_template_refs("{{ _.id }}", &known), "{id}");
+    }
+
+    #[test]
+    fn rewrite_template_refs_handles_multiple_tokens_mixed_known() {
+        let known: HashSet<String> = ["base_url".to_string()].into_iter().collect();
+        assert_eq!(
+            rewrite_template_refs("{{ _.base_url }}/api/classes/{{ _.id }}", &known),
+            "{{base_url}}/api/classes/{id}"
+        );
+    }
+
+    #[test]
+    fn rewrite_template_refs_leaves_plain_double_brace_untouched() {
+        let known: HashSet<String> = HashSet::new();
+        assert_eq!(rewrite_template_refs("{{ existing }}", &known), "{{ existing }}");
+    }
+
     fn sample_export() -> &'static str {
         r#"{
           "_type": "export",
@@ -300,7 +494,11 @@ mod tests {
 
     #[test]
     fn test_parse_folder_structure() {
-        let result = parse_insomnia(sample_export()).unwrap();
+        let (result, environments) = parse_insomnia(sample_export()).unwrap();
+        // The fixture's environment resource has empty `data`, so `baseUrl`
+        // is never declared anywhere: it's rewritten as a path param, and no
+        // Environment is imported for it.
+        assert!(environments.is_empty());
         if let CollectionItem::Folder { name, items, .. } = result {
             assert_eq!(name, "Test API");
             assert_eq!(items.len(), 2);
@@ -310,7 +508,7 @@ mod tests {
                 assert_eq!(items.len(), 1);
                 if let CollectionItem::Request(req_name, req) = &items[0] {
                     assert_eq!(req_name, "Get token");
-                    assert_eq!(req.url, "{{ _.baseUrl }}/auth/token");
+                    assert_eq!(req.url, "{baseUrl}/auth/token");
                     assert_eq!(req.body.body_type, BodyType::Raw);
                     assert!(req.body.raw_content.contains("username"));
                     assert!(req.headers.iter().any(|(k, _)| k == "Content-Type"));
@@ -323,7 +521,7 @@ mod tests {
 
             if let CollectionItem::Request(req_name, req) = &items[1] {
                 assert_eq!(req_name, "List items");
-                assert_eq!(req.url, "{{ _.baseUrl }}/items");
+                assert_eq!(req.url, "{baseUrl}/items");
                 assert!(req.params.iter().any(|(k, v)| k == "page" && v == "1"));
                 assert!(req.params.iter().any(|(k, v)| k == "size" && v == "20"));
             } else {
@@ -332,6 +530,91 @@ mod tests {
         } else {
             panic!("expected root Folder");
         }
+    }
+
+    #[test]
+    fn test_parse_insomnia_v4_imports_environment_and_rewrites_known_var() {
+        let content = r#"{
+          "_type": "export",
+          "__export_format": 4,
+          "resources": [
+            { "_id": "wrk_1", "_type": "workspace", "name": "T" },
+            {
+              "_id": "req_1",
+              "_type": "request",
+              "parentId": "wrk_1",
+              "name": "Get class",
+              "method": "GET",
+              "url": "{{ _.base_url }}/api/classes/{{ _.id }}"
+            },
+            {
+              "_id": "env_1",
+              "_type": "environment",
+              "parentId": "wrk_1",
+              "name": "Base Environment",
+              "data": { "base_url": "https://api.example.com" }
+            }
+          ]
+        }"#;
+        let (result, environments) = parse_insomnia(content).unwrap();
+        assert_eq!(environments.len(), 1);
+        assert_eq!(environments[0].name, "Base Environment");
+        assert_eq!(environments[0].variables.get("base_url"), Some(&"https://api.example.com".to_string()));
+
+        if let CollectionItem::Folder { items, .. } = result {
+            if let CollectionItem::Request(_, req) = &items[0] {
+                // Known var keeps our app's `{{name}}` syntax; the undeclared
+                // `id` becomes a path param instead of an unresolvable var.
+                assert_eq!(req.url, "{{base_url}}/api/classes/{id}");
+            } else {
+                panic!("expected Request");
+            }
+        } else {
+            panic!("expected Folder");
+        }
+    }
+
+    #[test]
+    fn test_parse_insomnia_v4_sub_environment_merges_base_vars() {
+        let content = r#"{
+          "_type": "export",
+          "__export_format": 4,
+          "resources": [
+            { "_id": "wrk_1", "_type": "workspace", "name": "T" },
+            {
+              "_id": "req_1",
+              "_type": "request",
+              "parentId": "wrk_1",
+              "name": "req",
+              "method": "GET",
+              "url": "{{ _.base_url }}"
+            },
+            {
+              "_id": "env_1",
+              "_type": "environment",
+              "parentId": "wrk_1",
+              "name": "Base Environment",
+              "data": { "base_url": "{{ _.scheme }}://{{ _.host }}" }
+            },
+            {
+              "_id": "env_2",
+              "_type": "environment",
+              "parentId": "env_1",
+              "name": "Production",
+              "data": { "scheme": "https", "host": "api.example.com" }
+            }
+          ]
+        }"#;
+        let (_, environments) = parse_insomnia(content).unwrap();
+        assert_eq!(environments.len(), 1);
+        assert_eq!(environments[0].name, "Production");
+        assert_eq!(environments[0].variables.get("scheme"), Some(&"https".to_string()));
+        assert_eq!(environments[0].variables.get("host"), Some(&"api.example.com".to_string()));
+        // The sub-environment's merged copy also carries the base var, so it
+        // resolves standalone even though our model has no inheritance. Its
+        // own `_.scheme`/`_.host` refs are known vars too, so they're
+        // rewritten the same as request fields are.
+        assert_eq!(environments[0].variables.get("base_url"), Some(&"{{scheme}}://{{host}}".to_string()));
     }
 
     #[test]
@@ -359,7 +642,7 @@ mod tests {
             }
           ]
         }"#;
-        let result = parse_insomnia(content).unwrap();
+        let (result, _environments) = parse_insomnia(content).unwrap();
         if let CollectionItem::Folder { items, .. } = result {
             if let CollectionItem::Request(_, req) = &items[0] {
                 assert_eq!(req.headers.len(), 1);
@@ -386,7 +669,7 @@ mod tests {
             }
           ]
         }"#;
-        let result = parse_insomnia(content).unwrap();
+        let (result, _environments) = parse_insomnia(content).unwrap();
         if let CollectionItem::Folder { name, items, .. } = result {
             assert_eq!(name, "Imported Collection");
             assert_eq!(items.len(), 1);
@@ -443,7 +726,10 @@ collection:
 
     #[test]
     fn test_parse_insomnia_v5_yaml_folder_structure() {
-        let result = parse_insomnia(sample_v5_yaml()).unwrap();
+        let (result, environments) = parse_insomnia(sample_v5_yaml()).unwrap();
+        // No `environments:` block in this fixture, so `base_url` is
+        // undeclared and rewritten as a path param.
+        assert!(environments.is_empty());
         if let CollectionItem::Folder { name, items, .. } = result {
             assert_eq!(name, "Scratch Pad");
             assert_eq!(items.len(), 2);
@@ -453,7 +739,7 @@ collection:
                 assert_eq!(items.len(), 1);
                 if let CollectionItem::Request(req_name, req) = &items[0] {
                     assert_eq!(req_name, "Get token");
-                    assert_eq!(req.url, "{{ _.base_url }}/auth/token");
+                    assert_eq!(req.url, "{base_url}/auth/token");
                     assert_eq!(req.body.body_type, BodyType::Raw);
                     assert!(req.body.raw_content.contains("username"));
                     assert!(req.headers.iter().any(|(k, _)| k == "Content-Type"));
@@ -466,12 +752,61 @@ collection:
 
             if let CollectionItem::Request(req_name, req) = &items[1] {
                 assert_eq!(req_name, "List items");
-                assert_eq!(req.url, "{{ _.base_url }}/items");
+                assert_eq!(req.url, "{base_url}/items");
                 assert_eq!(req.params.len(), 2);
                 assert!(req.params.iter().any(|(k, v)| k == "page" && v == "1"));
                 assert!(req.params.iter().any(|(k, v)| k == "size" && v == "20"));
             } else {
                 panic!("expected Request 'List items'");
+            }
+        } else {
+            panic!("expected root Folder");
+        }
+    }
+
+    fn sample_v5_yaml_with_environments() -> &'static str {
+        r#"
+type: collection.insomnia.rest/5.0
+schema_version: "5.1"
+name: Scratch Pad
+meta:
+  id: wrk_scratchpad
+collection:
+  - url: "{{ _.base_url }}/api/classes/{{ _.id }}"
+    name: Get class
+    meta:
+      id: req_1
+    method: GET
+environments:
+  name: Base Environment
+  meta:
+    id: env_base
+  data:
+    base_url: "{{ _.scheme }}://{{ _.host }}"
+  subEnvironments:
+    - name: Production
+      meta:
+        id: env_prod
+      data:
+        scheme: https
+        host: api.example.com
+"#
+    }
+
+    #[test]
+    fn test_parse_insomnia_v5_imports_sub_environment_and_rewrites_known_var() {
+        let (result, environments) = parse_insomnia(sample_v5_yaml_with_environments()).unwrap();
+        assert_eq!(environments.len(), 1);
+        assert_eq!(environments[0].name, "Production");
+        assert_eq!(environments[0].variables.get("scheme"), Some(&"https".to_string()));
+        assert_eq!(environments[0].variables.get("host"), Some(&"api.example.com".to_string()));
+        assert_eq!(environments[0].variables.get("base_url"), Some(&"{{scheme}}://{{host}}".to_string()));
+
+        if let CollectionItem::Folder { items, .. } = result {
+            if let CollectionItem::Request(_, req) = &items[0] {
+                assert_eq!(req.url, "{{base_url}}/api/classes/{id}");
+            } else {
+                panic!("expected Request");
             }
         } else {
             panic!("expected root Folder");
