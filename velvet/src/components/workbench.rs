@@ -1,6 +1,6 @@
 use dioxus::prelude::*;
 use dioxus::document::eval;
-use crate::engine::models::{Workspace, AppData, HttpMethod, CollectionItem, AuthType, BodyType, MultipartField, update_request_at_path, update_request_name_at_path, split_url, build_url_with_params};
+use crate::engine::models::{Workspace, AppData, HttpMethod, CollectionItem, AuthType, BodyType, MultipartField, update_request_at_path, update_request_name_at_path, split_url, build_url_with_params, sync_path_params};
 use crate::engine::networking::send_request;
 use crate::components::response_viewer::highlight_json;
 
@@ -110,6 +110,7 @@ pub fn Workbench() -> Element {
                             let mut ws = workspace.write();
                             let active_id = ws.active_tab_id;
                             if let Some(t) = ws.tabs.iter_mut().find(|t| t.id == active_id) {
+                                t.request.path_params = sync_path_params(&new_url, &t.request.path_params);
                                 t.request.url = new_url;
                                 t.request.params = new_params;
                             }
@@ -242,7 +243,7 @@ pub fn Workbench() -> Element {
                     }
                 }
                 div { class: "flex space-x-4 border-b border-slate-700 mb-4 text-sm",
-                    for sub in ["Params", "Auth", "Headers", "Body"] {
+                    for sub in ["Params", "Path", "Auth", "Headers", "Body"] {
                         {
                             let is_active = *active_sub_tab.read() == sub;
                             rsx! {
@@ -318,6 +319,40 @@ pub fn Workbench() -> Element {
                                             }
                                         },
                                         "+ Add Parameter"
+                                    }
+                                }
+                            }
+                        },
+                        "Path" => {
+                            let path_params = tab.request.path_params.clone();
+                            rsx! {
+                                div { class: "space-y-2",
+                                    if path_params.is_empty() {
+                                        span { class: "text-xs text-slate-500", "No path parameters — use {{name}} in the URL to add one" }
+                                    } else {
+                                        for (i, (k, v)) in path_params.iter().enumerate() {
+                                            div {
+                                                key: "path-param-{i}",
+                                                class: "flex space-x-2",
+                                                input {
+                                                    class: "bg-slate-800 border border-slate-700 text-slate-500 px-3 py-1 rounded font-mono w-1/3 cursor-not-allowed",
+                                                    value: "{k}",
+                                                    readonly: true,
+                                                }
+                                                input {
+                                                    class: "bg-slate-800 border border-slate-700 text-slate-200 px-3 py-1 rounded focus:outline-none focus:border-blue-500 font-mono flex-1",
+                                                    placeholder: "Value",
+                                                    value: "{v}",
+                                                    oninput: move |evt| {
+                                                        let mut ws = workspace.write();
+                                                        let active_id = ws.active_tab_id;
+                                                        if let Some(t) = ws.tabs.iter_mut().find(|t| t.id == active_id) {
+                                                            t.request.path_params[i].1 = evt.value();
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }

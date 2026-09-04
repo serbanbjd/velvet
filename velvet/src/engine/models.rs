@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use crate::engine::resolver::extract_path_param_names;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum HttpMethod {
@@ -145,6 +146,8 @@ pub struct RequestState {
     pub url: String,
     #[serde(default)]
     pub params: Vec<(String, String)>,
+    #[serde(default)]
+    pub path_params: Vec<(String, String)>,
     pub headers: Vec<(String, String)>,
     #[serde(default)]
     pub body: RequestBody,
@@ -161,6 +164,7 @@ impl RequestState {
             method,
             url: String::new(),
             params: Vec::new(),
+            path_params: Vec::new(),
             headers: Vec::new(),
             body: RequestBody::default(),
             auth: AuthConfig::default(),
@@ -281,7 +285,26 @@ fn normalize_request_url_params(mut request: RequestState) -> RequestState {
     }
 
     request.url = build_url_with_params(&base, &request.params);
+    request.path_params = sync_path_params(&request.url, &request.path_params);
     request
+}
+
+/// Re-derives the path-param list from the `{name}` tokens currently in
+/// `url`: names still present keep their existing value, names no longer
+/// present are dropped, and newly-appeared names are added with an empty
+/// value. Order follows first appearance in the URL.
+pub fn sync_path_params(url: &str, existing: &[(String, String)]) -> Vec<(String, String)> {
+    extract_path_param_names(url)
+        .into_iter()
+        .map(|name| {
+            let value = existing
+                .iter()
+                .find(|(k, _)| *k == name)
+                .map(|(_, v)| v.clone())
+                .unwrap_or_default();
+            (name, value)
+        })
+        .collect()
 }
 
 pub fn strip_responses(tabs: &[Tab]) -> Vec<Tab> {
@@ -476,6 +499,36 @@ pub fn get_folder_name_at_index_path(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sync_path_params_adds_new_names_with_empty_value() {
+        let result = sync_path_params("https://api.com/v1/case/{case_type}", &[]);
+        assert_eq!(result, vec![("case_type".to_string(), String::new())]);
+    }
+
+    #[test]
+    fn sync_path_params_keeps_existing_value_for_still_present_name() {
+        let existing = vec![("case_type".to_string(), "CIV-1".to_string())];
+        let result = sync_path_params("https://api.com/v1/case/{case_type}", &existing);
+        assert_eq!(result, vec![("case_type".to_string(), "CIV-1".to_string())]);
+    }
+
+    #[test]
+    fn sync_path_params_drops_names_no_longer_in_url() {
+        let existing = vec![("stale".to_string(), "x".to_string())];
+        let result = sync_path_params("https://api.com/v1/case", &existing);
+        assert!(result.is_empty());
+    }
+
+    #[test]
+    fn sync_path_params_preserves_url_order_for_names() {
+        let existing = vec![("b".to_string(), "2".to_string())];
+        let result = sync_path_params("/{a}/{b}", &existing);
+        assert_eq!(
+            result,
+            vec![("a".to_string(), String::new()), ("b".to_string(), "2".to_string())]
+        );
+    }
 
     #[test]
     fn app_data_tab_fields_roundtrip() {

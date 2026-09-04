@@ -1,38 +1,59 @@
 use crate::engine::models::{RequestState, ResponseData, Environment, HttpMethod, AuthType, BodyType, split_url};
-use crate::engine::resolver::resolve_variables;
+use crate::engine::resolver::{resolve_variables, resolve_path_params};
 
-pub async fn send_request(client: reqwest::Client, req: RequestState, active_env: Option<Environment>) -> ResponseData {
-    let resolved_url = match resolve_variables(&req.url, active_env.as_ref()) {
-        Ok(url) => url,
-        Err(missing) => {
-            return ResponseData {
-                status: 0,
-                status_text: "Error".to_string(),
-                body: format!("Request failed: the following variables are not defined: {}", missing.join(", ")),
-                time_ms: 0,
-                size_bytes: 0,
-            };
-        }
-    };
+fn error_response(body: String) -> ResponseData {
+    ResponseData {
+        status: 0,
+        status_text: "Error".to_string(),
+        body,
+        time_ms: 0,
+        size_bytes: 0,
+    }
+}
+
+/// Resolves `url` to the final address to send the request to: substitutes
+/// `{name}` path-param tokens first, then `{{name}}` environment variables,
+/// then validates the result is non-empty and has a protocol. Kept
+/// synchronous and side-effect-free so it's unit testable without an async
+/// runtime.
+fn resolve_request_url(
+    url: &str,
+    path_params: &[(String, String)],
+    active_env: Option<&Environment>,
+) -> Result<String, ResponseData> {
+    let path_resolved = resolve_path_params(url, path_params).map_err(|missing| {
+        error_response(format!(
+            "Request failed: the following path parameters are not defined: {}",
+            missing.join(", ")
+        ))
+    })?;
+
+    let resolved_url = resolve_variables(&path_resolved, active_env).map_err(|missing| {
+        error_response(format!(
+            "Request failed: the following variables are not defined: {}",
+            missing.join(", ")
+        ))
+    })?;
+
     if resolved_url.trim().is_empty() {
-        return ResponseData {
-            status: 0,
-            status_text: "Error".to_string(),
-            body: "Request failed: URL is empty".to_string(),
-            time_ms: 0,
-            size_bytes: 0,
-        };
+        return Err(error_response("Request failed: URL is empty".to_string()));
     }
 
     if !resolved_url.contains("://") {
-        return ResponseData {
-            status: 0,
-            status_text: "Error".to_string(),
-            body: format!("Request failed: Invalid URL '{}' - missing protocol (e.g., http:// or https://)", resolved_url),
-            time_ms: 0,
-            size_bytes: 0,
-        };
+        return Err(error_response(format!(
+            "Request failed: Invalid URL '{}' - missing protocol (e.g., http:// or https://)",
+            resolved_url
+        )));
     }
+
+    Ok(resolved_url)
+}
+
+pub async fn send_request(client: reqwest::Client, req: RequestState, active_env: Option<Environment>) -> ResponseData {
+    let resolved_url = match resolve_request_url(&req.url, &req.path_params, active_env.as_ref()) {
+        Ok(url) => url,
+        Err(response) => return response,
+    };
 
     let method = match req.method {
         HttpMethod::GET => reqwest::Method::GET,
@@ -377,5 +398,48 @@ pub async fn send_request(client: reqwest::Client, req: RequestState, active_env
                 size_bytes: 0,
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    fn env_with(vars: &[(&str, &str)]) -> Environment {
+        Environment {
+            name: "test".to_string(),
+            variables: vars.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect::<HashMap<_, _>>(),
+            is_active: true,
+        }
+    }
+
+    #[test]
+    fn resolve_request_url_substitutes_path_params_before_env_vars() {
+        let env = env_with(&[("base_url", "https://api.example.com")]);
+        let path_params = vec![("case_type".to_string(), "CIV-1".to_string())];
+        let result = resolve_request_url("{{base_url}}/case/{case_type}", &path_params, Some(&env));
+        assert_eq!(result, Ok("https://api.example.com/case/CIV-1".to_string()));
+    }
+
+    #[test]
+    fn resolve_request_url_errors_on_missing_path_param() {
+        let result = resolve_request_url("https://api.com/case/{case_type}", &[], None);
+        let response = result.expect_err("expected missing path parameter to error");
+        assert!(response.body.contains("the following path parameters are not defined: case_type"));
+    }
+
+    #[test]
+    fn resolve_request_url_errors_on_empty_url() {
+        let result = resolve_request_url("", &[], None);
+        let response = result.expect_err("expected empty url to error");
+        assert_eq!(response.body, "Request failed: URL is empty");
+    }
+
+    #[test]
+    fn resolve_request_url_errors_on_missing_protocol() {
+        let result = resolve_request_url("api.com/case", &[], None);
+        let response = result.expect_err("expected missing protocol to error");
+        assert!(response.body.contains("missing protocol"));
     }
 }
