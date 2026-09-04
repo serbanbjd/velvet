@@ -39,12 +39,7 @@ impl FolderBuilder {
 }
 
 pub fn parse_openapi(content: &str, source_url: Option<String>) -> Result<CollectionItem, String> {
-    let v: Value = serde_json::from_str(content)
-        .or_else(|_| {
-            let repaired = repair_json(content);
-            serde_json::from_str(&repaired)
-        })
-        .map_err(|e| format!("Failed to parse JSON: {}", e))?;
+    let v: Value = parse_openapi_document(content)?;
 
     let title = v["info"]["title"].as_str().unwrap_or("Imported Collection").to_string();
     let mut root_builder = FolderBuilder::new(title);
@@ -166,6 +161,22 @@ pub fn parse_openapi(content: &str, source_url: Option<String>) -> Result<Collec
     }
 
     Ok(root_builder.build(source_url))
+}
+
+/// Parses an OpenAPI/Swagger document, which may be JSON (optionally with
+/// minor mistakes `repair_json` can fix) or YAML — YAML is in fact the more
+/// common way OpenAPI 3 specs are authored in the wild.
+fn parse_openapi_document(content: &str) -> Result<Value, String> {
+    match serde_json::from_str(content) {
+        Ok(v) => Ok(v),
+        Err(json_err) => {
+            let repaired = repair_json(content);
+            if let Ok(v) = serde_json::from_str(&repaired) {
+                return Ok(v);
+            }
+            serde_yaml::from_str(content).map_err(|_| format!("Failed to parse JSON: {}", json_err))
+        }
+    }
 }
 
 fn swagger_content_type<'a>(op_details: &'a Value, root: &'a Value) -> &'a str {
@@ -632,6 +643,58 @@ mod tests {
             }
         } else {
             panic!("Expected root Folder 'Nested API'");
+        }
+    }
+
+    #[test]
+    fn test_parse_openapi_3_yaml() {
+        // OpenAPI 3 specs are commonly authored as YAML rather than JSON.
+        let content = r#"
+openapi: "3.0.0"
+info:
+  title: YAML API
+  version: "1.0.0"
+paths:
+  /widgets:
+    get:
+      summary: List widgets
+      parameters:
+        - name: page
+          in: query
+          example: "1"
+      responses:
+        "200":
+          description: OK
+    post:
+      summary: Create widget
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name:
+                  type: string
+                  example: "Foo"
+      responses:
+        "201":
+          description: Created
+"#;
+
+        let result = parse_openapi(content, None).unwrap();
+        if let CollectionItem::Folder { name, items, .. } = result {
+            assert_eq!(name, "YAML API");
+            assert_eq!(items.len(), 1);
+            if let CollectionItem::Folder { name, items, .. } = &items[0] {
+                assert_eq!(name, "widgets");
+                assert_eq!(items.len(), 2);
+                assert!(items.iter().any(|i| matches!(i, CollectionItem::Request(n, r) if n == "List widgets" && r.params.iter().any(|(k, v)| k == "page" && v == "1"))));
+                assert!(items.iter().any(|i| matches!(i, CollectionItem::Request(n, r) if n == "Create widget" && r.body.body_type == BodyType::Raw && r.body.raw_content.contains("Foo"))));
+            } else {
+                panic!("Expected Folder 'widgets'");
+            }
+        } else {
+            panic!("Expected root Folder 'YAML API'");
         }
     }
 }
