@@ -124,12 +124,12 @@ pub fn ResponseViewer(on_resize: EventHandler<MouseEvent>) -> Element {
                                 };
 
                                 rsx! {
-                                    pre { dangerous_inner_html: "{final_html}" }
+                                    pre { class: "whitespace-pre-wrap break-all", dangerous_inner_html: "{final_html}" }
                                 }
                             },
                             "Raw" => {
                                 rsx! {
-                                    pre { class: "whitespace-pre-wrap", "{res.body}" }
+                                    pre { class: "whitespace-pre-wrap break-all", "{res.body}" }
                                 }
                             },
                             "Preview" => {
