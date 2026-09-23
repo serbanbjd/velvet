@@ -1,6 +1,6 @@
 use dioxus::prelude::*;
 use dioxus::document::eval;
-use crate::engine::models::{Workspace, AppData, HttpMethod, CollectionItem, AuthType, BodyType, MultipartField, update_request_at_path, update_request_name_at_path, split_url, build_url_with_params, sync_path_params};
+use crate::engine::models::{Workspace, AppData, HttpMethod, CollectionItem, AuthType, ClientAuthMethod, BodyType, MultipartField, update_request_at_path, update_request_name_at_path, split_url, build_url_with_params, sync_path_params};
 use crate::engine::networking::send_request;
 use crate::components::response_viewer::highlight_json;
 
@@ -387,6 +387,7 @@ pub fn Workbench() -> Element {
                                                 AuthType::None => "None",
                                                 AuthType::Bearer => "Bearer",
                                                 AuthType::Basic => "Basic",
+                                                AuthType::ClientCredentials => "ClientCredentials",
                                             },
                                             onchange: move |evt| {
                                                 let mut ws = workspace.write();
@@ -396,6 +397,7 @@ pub fn Workbench() -> Element {
                                                         "None" => AuthType::None,
                                                         "Bearer" => AuthType::Bearer,
                                                         "Basic" => AuthType::Basic,
+                                                        "ClientCredentials" => AuthType::ClientCredentials,
                                                         _ => AuthType::None,
                                                     };
                                                 }
@@ -403,6 +405,7 @@ pub fn Workbench() -> Element {
                                             option { value: "None", "None" }
                                             option { value: "Bearer", "Bearer Token" }
                                             option { value: "Basic", "Basic Auth" }
+                                            option { value: "ClientCredentials", "Client Credentials" }
                                         }
                                     }
                                     if auth.auth_type == AuthType::Bearer {
@@ -454,6 +457,113 @@ pub fn Workbench() -> Element {
                                                         t.request.auth.basic_password = evt.value();
                                                     }
                                                 }
+                                            }
+                                        }
+                                    } else if auth.auth_type == AuthType::ClientCredentials {
+                                        div { class: "flex flex-col space-y-2",
+                                            span { "Token URL:" }
+                                            input {
+                                                autocorrect: "off",
+                                                autocapitalize: "off",
+                                                spellcheck: false,
+                                                placeholder: "https://auth.example.com/oauth/token",
+                                                class: "bg-slate-800 border border-slate-700 text-slate-200 px-3 py-2 rounded focus:outline-none focus:border-blue-500 font-mono",
+                                                value: "{auth.cc_token_url}",
+                                                oninput: move |evt| {
+                                                    let mut ws = workspace.write();
+                                                    let active_id = ws.active_tab_id;
+                                                    if let Some(t) = ws.tabs.iter_mut().find(|t| t.id == active_id) {
+                                                        t.request.auth.cc_token_url = evt.value();
+                                                    }
+                                                }
+                                            }
+                                            span { "Client ID:" }
+                                            input {
+                                                autocorrect: "off",
+                                                autocapitalize: "off",
+                                                spellcheck: false,
+                                                placeholder: "",
+                                                class: "bg-slate-800 border border-slate-700 text-slate-200 px-3 py-2 rounded focus:outline-none focus:border-blue-500 font-mono",
+                                                value: "{auth.cc_client_id}",
+                                                oninput: move |evt| {
+                                                    let mut ws = workspace.write();
+                                                    let active_id = ws.active_tab_id;
+                                                    if let Some(t) = ws.tabs.iter_mut().find(|t| t.id == active_id) {
+                                                        t.request.auth.cc_client_id = evt.value();
+                                                    }
+                                                }
+                                            }
+                                            span { "Client Secret:" }
+                                            input {
+                                                autocorrect: "off",
+                                                autocapitalize: "off",
+                                                spellcheck: false,
+                                                r#type: "password",
+                                                placeholder: "",
+                                                class: "bg-slate-800 border border-slate-700 text-slate-200 px-3 py-2 rounded focus:outline-none focus:border-blue-500 font-mono",
+                                                value: "{auth.cc_client_secret}",
+                                                oninput: move |evt| {
+                                                    let mut ws = workspace.write();
+                                                    let active_id = ws.active_tab_id;
+                                                    if let Some(t) = ws.tabs.iter_mut().find(|t| t.id == active_id) {
+                                                        t.request.auth.cc_client_secret = evt.value();
+                                                    }
+                                                }
+                                            }
+                                            span { "Scope:" }
+                                            input {
+                                                autocorrect: "off",
+                                                autocapitalize: "off",
+                                                spellcheck: false,
+                                                placeholder: "Optional, space-separated",
+                                                class: "bg-slate-800 border border-slate-700 text-slate-200 px-3 py-2 rounded focus:outline-none focus:border-blue-500 font-mono",
+                                                value: "{auth.cc_scope}",
+                                                oninput: move |evt| {
+                                                    let mut ws = workspace.write();
+                                                    let active_id = ws.active_tab_id;
+                                                    if let Some(t) = ws.tabs.iter_mut().find(|t| t.id == active_id) {
+                                                        t.request.auth.cc_scope = evt.value();
+                                                    }
+                                                }
+                                            }
+                                            span { "Audience:" }
+                                            input {
+                                                autocorrect: "off",
+                                                autocapitalize: "off",
+                                                spellcheck: false,
+                                                placeholder: "Optional",
+                                                class: "bg-slate-800 border border-slate-700 text-slate-200 px-3 py-2 rounded focus:outline-none focus:border-blue-500 font-mono",
+                                                value: "{auth.cc_audience}",
+                                                oninput: move |evt| {
+                                                    let mut ws = workspace.write();
+                                                    let active_id = ws.active_tab_id;
+                                                    if let Some(t) = ws.tabs.iter_mut().find(|t| t.id == active_id) {
+                                                        t.request.auth.cc_audience = evt.value();
+                                                    }
+                                                }
+                                            }
+                                            span { "Client Authentication:" }
+                                            select {
+                                                class: "bg-slate-800 border border-slate-700 text-slate-200 px-3 py-2 rounded focus:outline-none focus:border-blue-500",
+                                                value: match auth.cc_client_auth {
+                                                    ClientAuthMethod::BasicHeader => "BasicHeader",
+                                                    ClientAuthMethod::Body => "Body",
+                                                },
+                                                onchange: move |evt| {
+                                                    let mut ws = workspace.write();
+                                                    let active_id = ws.active_tab_id;
+                                                    if let Some(t) = ws.tabs.iter_mut().find(|t| t.id == active_id) {
+                                                        t.request.auth.cc_client_auth = match evt.value().as_str() {
+                                                            "Body" => ClientAuthMethod::Body,
+                                                            _ => ClientAuthMethod::BasicHeader,
+                                                        };
+                                                    }
+                                                },
+                                                option { value: "BasicHeader", "Send as Basic Auth header" }
+                                                option { value: "Body", "Send client credentials in body" }
+                                            }
+                                            span { class: "text-xs text-slate-500",
+                                                "An access token is fetched from the token URL and sent as a Bearer token. Tokens are cached until they expire."
                                             }
                                         }
                                     }

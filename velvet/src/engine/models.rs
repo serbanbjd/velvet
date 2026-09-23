@@ -26,14 +26,34 @@ pub enum AuthType {
     None,
     Bearer,
     Basic,
+    /// OAuth 2.0 Client Credentials grant (RFC 6749 §4.4): an access token is
+    /// fetched from `token_url` and sent as a Bearer token.
+    ClientCredentials,
+}
+
+/// How the client id/secret are presented to the token endpoint.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub enum ClientAuthMethod {
+    /// `Authorization: Basic base64(client_id:client_secret)` (RFC 6749 default).
+    #[default]
+    BasicHeader,
+    /// `client_id` and `client_secret` sent as form fields in the request body.
+    Body,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct AuthConfig {
     pub auth_type: AuthType,
     pub bearer_token: String,
     pub basic_username: String,
     pub basic_password: String,
+    pub cc_token_url: String,
+    pub cc_client_id: String,
+    pub cc_client_secret: String,
+    pub cc_scope: String,
+    pub cc_audience: String,
+    pub cc_client_auth: ClientAuthMethod,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -499,6 +519,16 @@ pub fn get_folder_name_at_index_path(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn auth_config_deserializes_legacy_json_without_client_credentials_fields() {
+        let json = r#"{"auth_type":"Bearer","bearer_token":"t","basic_username":"","basic_password":""}"#;
+        let auth: AuthConfig = serde_json::from_str(json).unwrap();
+        assert_eq!(auth.auth_type, AuthType::Bearer);
+        assert_eq!(auth.bearer_token, "t");
+        assert_eq!(auth.cc_token_url, "");
+        assert_eq!(auth.cc_client_auth, ClientAuthMethod::BasicHeader);
+    }
 
     #[test]
     fn sync_path_params_adds_new_names_with_empty_value() {
