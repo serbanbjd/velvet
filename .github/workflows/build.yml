@@ -1,0 +1,151 @@
+name: Build Desktop App
+
+# Reusable build of the signed desktop bundles for every platform. Called by
+# release.yml (tag releases) and pr-preview.yml (per-PR test builds); each
+# platform's bundle is uploaded as a workflow artifact named Velvet-<label>.
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            label: macos-arm64
+            bundle_flags: ""
+          - os: windows-latest
+            label: windows-x86_64
+            bundle_flags: ""
+          - os: ubuntu-latest
+            label: linux-x86_64
+            bundle_flags: "--package-types appimage"
+
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust (stable)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: velvet/package-lock.json
+
+      - name: Install npm deps
+        working-directory: velvet
+        run: npm ci
+
+      - name: Install cargo-binstall
+        uses: cargo-bins/cargo-binstall@main
+
+      - name: Install dioxus-cli
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: cargo binstall dioxus-cli@0.7.9 --no-confirm --force
+
+      - name: Install Linux system deps
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libgtk-3-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            libssl-dev \
+            libxdo-dev
+
+      - name: Build bundle
+        working-directory: velvet
+        run: dx bundle --release ${{ matrix.bundle_flags }} 2>&1
+
+      - name: Package (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          BUNDLE=$(find -L velvet/dist -name "*.AppImage" 2>/dev/null | head -1)
+          echo "Found bundle: $BUNDLE"
+          cp "$BUNDLE" "Velvet-${{ matrix.label }}.AppImage"
+
+      - name: Import certificate (macOS)
+        if: runner.os == 'macOS'
+        env:
+          MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+        run: |
+          KEYCHAIN_PASSWORD=$(openssl rand -hex 32)
+          echo "KEYCHAIN_PASSWORD=$KEYCHAIN_PASSWORD" >> "$GITHUB_ENV"
+          echo "$MACOS_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$RUNNER_TEMP/build.keychain"
+          security default-keychain -s "$RUNNER_TEMP/build.keychain"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$RUNNER_TEMP/build.keychain"
+          security import "$RUNNER_TEMP/certificate.p12" -k "$RUNNER_TEMP/build.keychain" \
+            -P "$MACOS_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$KEYCHAIN_PASSWORD" \
+            "$RUNNER_TEMP/build.keychain"
+          rm -f "$RUNNER_TEMP/certificate.p12"
+
+      - name: Package (macOS)
+        if: runner.os == 'macOS'
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+        shell: bash
+        run: |
+          APP=$(find -L . -name "Velvet.app" -type d 2>/dev/null | head -1)
+          echo "Bundled app: $APP"
+
+          IDENTITY=$(security find-identity -v -p codesigning "$RUNNER_TEMP/build.keychain" \
+            | grep "Developer ID Application" | awk '{print $2}')
+          echo "Signing identity: $IDENTITY"
+
+          codesign --sign "$IDENTITY" \
+            --deep --force --options runtime \
+            --entitlements velvet/entitlements.plist \
+            "$APP"
+
+          hdiutil create -volname "Velvet" -srcfolder "$APP" -ov -format UDZO \
+            "Velvet-${{ matrix.label }}.dmg"
+
+          xcrun notarytool submit "Velvet-${{ matrix.label }}.dmg" \
+            --apple-id "$APPLE_ID" \
+            --password "$APPLE_APP_SPECIFIC_PASSWORD" \
+            --team-id "$APPLE_TEAM_ID" \
+            --wait
+
+          xcrun stapler staple "Velvet-${{ matrix.label }}.dmg"
+
+      - name: Clean up keychain (macOS)
+        if: always() && runner.os == 'macOS'
+        run: security delete-keychain "$RUNNER_TEMP/build.keychain" || true
+
+      - name: Install NSIS
+        if: runner.os == 'Windows'
+        run: choco install nsis -y
+
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          cd velvet
+          & 'C:\Program Files (x86)\NSIS\makensis.exe' installer.nsi
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Velvet-${{ matrix.label }}
+          path: Velvet-${{ matrix.label }}*
+          if-no-files-found: error
