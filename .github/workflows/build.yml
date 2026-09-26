@@ -1,13 +1,21 @@
 name: Build Desktop App
 
 # Reusable build of the signed desktop bundles for every platform. Called by
-# release.yml (tag releases) and pr-preview.yml (per-PR test builds); each
-# platform's bundle is uploaded as a workflow artifact named Velvet-<label>.
+# release.yml (tag releases) and pr-preview.yml (per-PR test builds). Each
+# platform's bundle is uploaded either as a short-lived workflow artifact
+# named Velvet-<label>, or straight to an existing GitHub release.
 on:
   workflow_call:
+    inputs:
+      release_tag:
+        description: >-
+          Upload bundles to this existing release instead of as workflow
+          artifacts (release assets don't count against artifact storage).
+        type: string
+        default: ''
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -144,8 +152,20 @@ jobs:
           & 'C:\Program Files (x86)\NSIS\makensis.exe' installer.nsi
 
       - name: Upload artifact
+        if: inputs.release_tag == ''
         uses: actions/upload-artifact@v4
         with:
           name: Velvet-${{ matrix.label }}
           path: Velvet-${{ matrix.label }}*
           if-no-files-found: error
+          # Only a hand-off to the caller's publish job; keep storage low.
+          retention-days: 1
+
+      - name: Upload to release
+        if: inputs.release_tag != ''
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: gh release upload "$RELEASE_TAG" Velvet-${{ matrix.label }}* --clobber

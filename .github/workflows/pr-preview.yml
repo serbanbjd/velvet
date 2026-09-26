@@ -17,45 +17,46 @@ permissions:
   contents: write
   pull-requests: write
 
+env:
+  GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+  GH_REPO: ${{ github.repository }}
+  TAG: pr-${{ github.event.pull_request.number }}
+  PR_NUMBER: ${{ github.event.pull_request.number }}
+  HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+
 jobs:
-  build:
+  prepare:
     # Fork and Dependabot PRs get no secrets (needed for signing) and a
     # read-only token.
     if: >-
       github.event.action != 'closed' &&
       github.event.pull_request.head.repo.full_name == github.repository &&
       github.actor != 'dependabot[bot]'
-    uses: ./.github/workflows/build.yml
-    secrets: inherit
-
-  publish:
-    needs: build
     runs-on: ubuntu-latest
-    env:
-      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      GH_REPO: ${{ github.repository }}
-      PR_NUMBER: ${{ github.event.pull_request.number }}
-      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
     steps:
-      - uses: actions/download-artifact@v4
-        with:
-          merge-multiple: true
-
-      - name: Publish prerelease
+      - name: Create empty prerelease
         run: |
-          TAG="pr-$PR_NUMBER"
-          SHORT_SHA="${HEAD_SHA::7}"
           # Replace the previous preview so the release always matches the PR head.
           gh release delete "$TAG" --cleanup-tag --yes 2>/dev/null || true
-          gh release create "$TAG" Velvet-* \
+          gh release create "$TAG" \
             --prerelease \
             --target "$HEAD_SHA" \
-            --title "PR #$PR_NUMBER preview ($SHORT_SHA)" \
+            --title "PR #$PR_NUMBER preview (${HEAD_SHA::7})" \
             --notes "Test build of #$PR_NUMBER at $HEAD_SHA. Removed automatically when the PR is merged or closed."
 
+  build:
+    needs: prepare
+    uses: ./.github/workflows/build.yml
+    with:
+      release_tag: pr-${{ github.event.pull_request.number }}
+    secrets: inherit
+
+  comment:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
       - name: Comment download link on PR
         run: |
-          TAG="pr-$PR_NUMBER"
           BODY="**Preview build** for \`${HEAD_SHA::7}\`: https://github.com/$GH_REPO/releases/tag/$TAG
 
           This prerelease is replaced on every push and deleted when the PR is merged or closed."
@@ -64,16 +65,12 @@ jobs:
   cleanup:
     if: github.event.action == 'closed'
     runs-on: ubuntu-latest
-    env:
-      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      GH_REPO: ${{ github.repository }}
     steps:
       - name: Delete preview prerelease and tag
         run: |
-          TAG="pr-${{ github.event.pull_request.number }}"
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release delete "$TAG" --cleanup-tag --yes
           else
-            # A cancelled publish can leave the tag without a release.
+            # A cancelled run can leave the tag without a release.
             gh api -X DELETE "repos/$GH_REPO/git/refs/tags/$TAG" 2>/dev/null || true
           fi
