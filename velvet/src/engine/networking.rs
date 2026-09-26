@@ -1,5 +1,9 @@
-use crate::engine::models::{RequestState, ResponseData, Environment, HttpMethod, AuthType, BodyType, split_url};
+use crate::engine::models::{RequestState, ResponseData, Environment, HttpMethod, AuthType, AuthConfig, ClientAuthMethod, BodyType, split_url};
 use crate::engine::resolver::{resolve_variables, resolve_path_params};
+use once_cell::sync::Lazy;
+use std::collections::HashMap;
+use std::sync::Mutex;
+use web_time::{Duration, Instant};
 
 fn error_response(body: String) -> ResponseData {
     ResponseData {
@@ -47,6 +51,143 @@ fn resolve_request_url(
     }
 
     Ok(resolved_url)
+}
+
+fn resolve_or_error(value: &str, active_env: Option<&Environment>) -> Result<String, ResponseData> {
+    resolve_variables(value, active_env).map_err(|missing| {
+        error_response(format!(
+            "Request failed: the following variables are not defined: {}",
+            missing.join(", ")
+        ))
+    })
+}
+
+/// Client Credentials settings after `{{env_var}}` interpolation. Doubles as
+/// the token cache key, so changing any field forces a fresh token.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct ClientCredentials {
+    token_url: String,
+    client_id: String,
+    client_secret: String,
+    scope: String,
+    audience: String,
+    send_in_body: bool,
+}
+
+impl ClientCredentials {
+    fn resolve(auth: &AuthConfig, active_env: Option<&Environment>) -> Result<Self, ResponseData> {
+        let creds = Self {
+            token_url: resolve_or_error(auth.cc_token_url.trim(), active_env)?,
+            client_id: resolve_or_error(&auth.cc_client_id, active_env)?,
+            client_secret: resolve_or_error(&auth.cc_client_secret, active_env)?,
+            scope: resolve_or_error(auth.cc_scope.trim(), active_env)?,
+            audience: resolve_or_error(auth.cc_audience.trim(), active_env)?,
+            send_in_body: auth.cc_client_auth == ClientAuthMethod::Body,
+        };
+        if creds.token_url.is_empty() {
+            return Err(error_response("Request failed: Client Credentials token URL is empty".to_string()));
+        }
+        if !creds.token_url.contains("://") {
+            return Err(error_response(format!(
+                "Request failed: Invalid token URL '{}' - missing protocol (e.g., http:// or https://)",
+                creds.token_url
+            )));
+        }
+        Ok(creds)
+    }
+
+    /// Form fields for the token request body (RFC 6749 §4.4.2).
+    fn form_fields(&self) -> Vec<(&'static str, String)> {
+        let mut fields = vec![("grant_type", "client_credentials".to_string())];
+        if !self.scope.is_empty() {
+            fields.push(("scope", self.scope.clone()));
+        }
+        if !self.audience.is_empty() {
+            fields.push(("audience", self.audience.clone()));
+        }
+        if self.send_in_body {
+            fields.push(("client_id", self.client_id.clone()));
+            fields.push(("client_secret", self.client_secret.clone()));
+        }
+        fields
+    }
+}
+
+/// Parses a token endpoint response body into `(access_token, expires_in_secs)`.
+fn parse_token_response(body: &str) -> Result<(String, Option<u64>), String> {
+    let json: serde_json::Value = serde_json::from_str(body)
+        .map_err(|e| format!("token response is not valid JSON: {}", e))?;
+    let token = json
+        .get("access_token")
+        .and_then(|v| v.as_str())
+        .filter(|t| !t.is_empty())
+        .ok_or_else(|| "token response has no 'access_token' field".to_string())?;
+    // Some servers send expires_in as a string.
+    let expires_in = json.get("expires_in").and_then(|v| {
+        v.as_u64().or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+    });
+    Ok((token.to_string(), expires_in))
+}
+
+/// Tokens are refreshed this long before the server-reported expiry so a
+/// request doesn't go out with a token that expires in flight.
+const TOKEN_EXPIRY_MARGIN: Duration = Duration::from_secs(30);
+
+static TOKEN_CACHE: Lazy<Mutex<HashMap<ClientCredentials, (String, Instant)>>> =
+    Lazy::new(|| Mutex::new(HashMap::new()));
+
+/// Returns an access token for the Client Credentials grant, reusing a
+/// cached one until shortly before it expires. Tokens without `expires_in`
+/// are not cached.
+async fn fetch_client_credentials_token(
+    client: &reqwest::Client,
+    auth: &AuthConfig,
+    active_env: Option<&Environment>,
+) -> Result<String, ResponseData> {
+    let creds = ClientCredentials::resolve(auth, active_env)?;
+
+    if let Ok(cache) = TOKEN_CACHE.lock() {
+        if let Some((token, expires_at)) = cache.get(&creds) {
+            if Instant::now() < *expires_at {
+                return Ok(token.clone());
+            }
+        }
+    }
+
+    let mut token_request = client
+        .post(&creds.token_url)
+        .header(reqwest::header::ACCEPT, "application/json")
+        .form(&creds.form_fields());
+    if !creds.send_in_body {
+        token_request = token_request.basic_auth(&creds.client_id, Some(&creds.client_secret));
+    }
+
+    let res = token_request.send().await.map_err(|e| {
+        error_response(format!("Request failed: could not fetch Client Credentials token: {}", e))
+    })?;
+    let status = res.status();
+    let body = res.text().await.unwrap_or_default();
+    if !status.is_success() {
+        return Err(error_response(format!(
+            "Request failed: token endpoint returned {}\n\n{}",
+            status, body
+        )));
+    }
+
+    let (token, expires_in) = parse_token_response(&body).map_err(|e| {
+        error_response(format!("Request failed: {}\n\n{}", e, body))
+    })?;
+
+    if let Some(secs) = expires_in {
+        let lifetime = Duration::from_secs(secs);
+        if lifetime > TOKEN_EXPIRY_MARGIN {
+            if let Ok(mut cache) = TOKEN_CACHE.lock() {
+                cache.insert(creds, (token.clone(), Instant::now() + lifetime - TOKEN_EXPIRY_MARGIN));
+            }
+        }
+    }
+
+    Ok(token)
 }
 
 pub async fn send_request(client: reqwest::Client, req: RequestState, active_env: Option<Environment>) -> ResponseData {
@@ -230,6 +371,12 @@ pub async fn send_request(client: reqwest::Client, req: RequestState, active_env
                 }
             };
             request_builder = request_builder.basic_auth(user, Some(pass));
+        }
+        AuthType::ClientCredentials => {
+            match fetch_client_credentials_token(&client, &req.auth, active_env.as_ref()).await {
+                Ok(token) => request_builder = request_builder.bearer_auth(token),
+                Err(response) => return response,
+            }
         }
         AuthType::None => {}
     }
@@ -441,5 +588,88 @@ mod tests {
         let result = resolve_request_url("api.com/case", &[], None);
         let response = result.expect_err("expected missing protocol to error");
         assert!(response.body.contains("missing protocol"));
+    }
+
+    fn cc_auth() -> AuthConfig {
+        AuthConfig {
+            auth_type: AuthType::ClientCredentials,
+            cc_token_url: "{{idp}}/oauth/token".to_string(),
+            cc_client_id: "{{client_id}}".to_string(),
+            cc_client_secret: "shh".to_string(),
+            cc_scope: "read write".to_string(),
+            ..AuthConfig::default()
+        }
+    }
+
+    #[test]
+    fn client_credentials_resolve_interpolates_env_vars() {
+        let env = env_with(&[("idp", "https://idp.example.com"), ("client_id", "abc")]);
+        let creds = ClientCredentials::resolve(&cc_auth(), Some(&env)).unwrap();
+        assert_eq!(creds.token_url, "https://idp.example.com/oauth/token");
+        assert_eq!(creds.client_id, "abc");
+        assert!(!creds.send_in_body);
+    }
+
+    #[test]
+    fn client_credentials_resolve_errors_on_missing_variable() {
+        let response = ClientCredentials::resolve(&cc_auth(), None).expect_err("expected missing vars to error");
+        assert!(response.body.contains("the following variables are not defined: idp"));
+    }
+
+    #[test]
+    fn client_credentials_resolve_errors_on_empty_token_url() {
+        let auth = AuthConfig { cc_token_url: "  ".to_string(), ..cc_auth() };
+        let env = env_with(&[("client_id", "abc")]);
+        let response = ClientCredentials::resolve(&auth, Some(&env)).expect_err("expected empty url to error");
+        assert!(response.body.contains("token URL is empty"));
+    }
+
+    #[test]
+    fn client_credentials_form_fields_omit_credentials_for_basic_header() {
+        let env = env_with(&[("idp", "https://idp.example.com"), ("client_id", "abc")]);
+        let creds = ClientCredentials::resolve(&cc_auth(), Some(&env)).unwrap();
+        assert_eq!(
+            creds.form_fields(),
+            vec![("grant_type", "client_credentials".to_string()), ("scope", "read write".to_string())]
+        );
+    }
+
+    #[test]
+    fn client_credentials_form_fields_include_credentials_for_body() {
+        let auth = AuthConfig {
+            cc_client_auth: ClientAuthMethod::Body,
+            cc_scope: String::new(),
+            cc_audience: "https://api.example.com".to_string(),
+            ..cc_auth()
+        };
+        let env = env_with(&[("idp", "https://idp.example.com"), ("client_id", "abc")]);
+        let creds = ClientCredentials::resolve(&auth, Some(&env)).unwrap();
+        assert_eq!(
+            creds.form_fields(),
+            vec![
+                ("grant_type", "client_credentials".to_string()),
+                ("audience", "https://api.example.com".to_string()),
+                ("client_id", "abc".to_string()),
+                ("client_secret", "shh".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn parse_token_response_reads_token_and_expiry() {
+        let body = r#"{"access_token":"tok","token_type":"Bearer","expires_in":3600}"#;
+        assert_eq!(parse_token_response(body), Ok(("tok".to_string(), Some(3600))));
+    }
+
+    #[test]
+    fn parse_token_response_accepts_string_expiry_and_missing_expiry() {
+        assert_eq!(parse_token_response(r#"{"access_token":"t","expires_in":"60"}"#), Ok(("t".to_string(), Some(60))));
+        assert_eq!(parse_token_response(r#"{"access_token":"t"}"#), Ok(("t".to_string(), None)));
+    }
+
+    #[test]
+    fn parse_token_response_errors_without_access_token() {
+        assert!(parse_token_response(r#"{"error":"invalid_client"}"#).unwrap_err().contains("access_token"));
+        assert!(parse_token_response("not json").unwrap_err().contains("not valid JSON"));
     }
 }
