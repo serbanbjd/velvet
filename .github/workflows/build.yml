@@ -2,15 +2,18 @@ name: Build Desktop App
 
 # Reusable build of the signed desktop bundles for every platform. Called by
 # release.yml (tag releases) and pr-preview.yml (per-PR test builds). Each
-# platform's bundle is uploaded either as a short-lived workflow artifact
-# named Velvet-<label>, or straight to an existing GitHub release.
+# platform's bundle, Velvet-<label>.*, is uploaded straight to an existing
+# GitHub release; workflow artifacts aren't used because they count against
+# the repo's Actions storage quota.
 on:
   workflow_call:
     inputs:
       release_tag:
-        description: >-
-          Upload bundles to this existing release instead of as workflow
-          artifacts (release assets don't count against artifact storage).
+        description: Existing (possibly draft) release to upload bundles to.
+        type: string
+        required: true
+      ref:
+        description: Git ref to build; defaults to the triggering ref.
         type: string
         default: ''
 
@@ -38,6 +41,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
 
       - name: Install Rust (stable)
         uses: dtolnay/rust-toolchain@stable
@@ -151,18 +156,7 @@ jobs:
           cd velvet
           & 'C:\Program Files (x86)\NSIS\makensis.exe' installer.nsi
 
-      - name: Upload artifact
-        if: inputs.release_tag == ''
-        uses: actions/upload-artifact@v4
-        with:
-          name: Velvet-${{ matrix.label }}
-          path: Velvet-${{ matrix.label }}*
-          if-no-files-found: error
-          # Only a hand-off to the caller's publish job; keep storage low.
-          retention-days: 1
-
       - name: Upload to release
-        if: inputs.release_tag != ''
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
