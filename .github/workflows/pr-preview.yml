@@ -1,16 +1,22 @@
 name: PR Preview Build
 
-# Builds the desktop app for every PR and publishes the bundles as a GitHub
-# prerelease tagged pr-<number>, so the change can be downloaded and tested.
-# The prerelease and its tag are deleted when the PR is merged or closed.
+# Opt-in macOS test build for a PR: add the `preview` label and the app is
+# built and published as a GitHub prerelease tagged pr-<number>, rebuilt on
+# every push while the label stays. Removing the label, merging or closing
+# the PR deletes the prerelease and its tag. macOS only, and opt-in, because
+# macOS runner minutes are billed at 10x.
 on:
   pull_request:
-    types: [opened, synchronize, reopened, closed]
+    types: [opened, synchronize, reopened, labeled, unlabeled, closed]
 
 # One run per PR at a time: a new push cancels the previous build, and closing
 # the PR cancels any in-flight build so it can't re-publish after cleanup.
+# Adding or removing other labels gets its own group so it can't cancel a build.
 concurrency:
-  group: pr-preview-${{ github.event.pull_request.number }}
+  group: >-
+    pr-preview-${{ github.event.pull_request.number }}${{
+    github.event.label && github.event.label.name != 'preview'
+    && format('-{0}', github.run_id) || '' }}
   cancel-in-progress: true
 
 permissions:
@@ -26,10 +32,15 @@ env:
 
 jobs:
   prepare:
-    # Fork and Dependabot PRs get no secrets (needed for signing) and a
-    # read-only token.
+    # Runs when the `preview` label is added, or on a push/reopen of a PR that
+    # has it. Fork and Dependabot PRs get no secrets (needed for signing) and
+    # a read-only token.
     if: >-
-      github.event.action != 'closed' &&
+      (
+        (github.event.action == 'labeled' && github.event.label.name == 'preview') ||
+        (contains(fromJSON('["opened", "synchronize", "reopened"]'), github.event.action) &&
+         contains(github.event.pull_request.labels.*.name, 'preview'))
+      ) &&
       github.event.pull_request.head.repo.full_name == github.repository &&
       github.actor != 'dependabot[bot]'
     runs-on: ubuntu-latest
@@ -42,13 +53,14 @@ jobs:
             --prerelease \
             --target "$HEAD_SHA" \
             --title "PR #$PR_NUMBER preview (${HEAD_SHA::7})" \
-            --notes "Test build of #$PR_NUMBER at $HEAD_SHA. Removed automatically when the PR is merged or closed."
+            --notes "macOS test build of #$PR_NUMBER at $HEAD_SHA. Removed automatically when the \`preview\` label is removed or the PR is merged or closed."
 
   build:
     needs: prepare
     uses: ./.github/workflows/build.yml
     with:
       release_tag: pr-${{ github.event.pull_request.number }}
+      platforms: '["macos-arm64"]'
     secrets: inherit
 
   comment:
@@ -57,13 +69,16 @@ jobs:
     steps:
       - name: Comment download link on PR
         run: |
-          BODY="**Preview build** for \`${HEAD_SHA::7}\`: https://github.com/$GH_REPO/releases/tag/$TAG
+          BODY="**macOS preview build** for \`${HEAD_SHA::7}\`: https://github.com/$GH_REPO/releases/tag/$TAG
 
-          This prerelease is replaced on every push and deleted when the PR is merged or closed."
+          Rebuilt on every push while the \`preview\` label is on; deleted when the label is removed or the PR is merged or closed."
           gh pr comment "$PR_NUMBER" --edit-last --create-if-none --body "$BODY"
 
   cleanup:
-    if: github.event.action == 'closed'
+    if: >-
+      (github.event.action == 'closed' &&
+       contains(github.event.pull_request.labels.*.name, 'preview')) ||
+      (github.event.action == 'unlabeled' && github.event.label.name == 'preview')
     runs-on: ubuntu-latest
     steps:
       - name: Delete preview prerelease and tag

@@ -16,6 +16,12 @@ on:
         description: Git ref to build; defaults to the triggering ref.
         type: string
         default: ''
+      platforms:
+        description: >-
+          JSON array of platforms to build, from macos-arm64, windows-x86_64
+          and linux-x86_64.
+        type: string
+        default: '["macos-arm64", "windows-x86_64", "linux-x86_64"]'
 
 permissions:
   contents: write
@@ -25,18 +31,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: macos-latest
-            label: macos-arm64
-            bundle_flags: ""
-          - os: windows-latest
-            label: windows-x86_64
-            bundle_flags: ""
-          - os: ubuntu-latest
-            label: linux-x86_64
-            bundle_flags: "--package-types appimage"
+        label: ${{ fromJSON(inputs.platforms) }}
 
-    runs-on: ${{ matrix.os }}
+    runs-on: >-
+      ${{ fromJSON('{"macos-arm64": "macos-latest",
+      "windows-x86_64": "windows-latest",
+      "linux-x86_64": "ubuntu-latest"}')[matrix.label] }}
     timeout-minutes: 60
 
     steps:
@@ -83,7 +83,7 @@ jobs:
 
       - name: Build bundle
         working-directory: velvet
-        run: dx bundle --release ${{ matrix.bundle_flags }} 2>&1
+        run: dx bundle --release ${{ runner.os == 'Linux' && '--package-types appimage' || '' }} 2>&1
 
       - name: Package (Linux)
         if: runner.os == 'Linux'
