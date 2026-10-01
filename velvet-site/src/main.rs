@@ -72,8 +72,9 @@ fn Hero() -> Element {
 
 #[component]
 fn Download() -> Element {
+    // Plain URLs, no cache-busting query: these are exactly the URLs the
+    // release workflow purges from the Cloudflare cache after each upload.
     const BASE: &str = "https://downloads.velvetapp.dev/latest";
-    const VERSION: &str = env!("CARGO_PKG_VERSION");
 
     rsx! {
         section { id: "download", class: "px-8 pb-16 text-center",
@@ -81,17 +82,17 @@ fn Download() -> Element {
             p { class: "text-slate-400 text-sm mb-8", "Free and open source" }
             div { class: "flex flex-wrap gap-3 justify-center mb-5",
                 a {
-                    href: "{BASE}/Velvet-macos-arm64.dmg?v={VERSION}",
+                    href: "{BASE}/Velvet-macos-arm64.dmg",
                     class: "bg-indigo-500 hover:bg-indigo-400 text-white font-semibold px-5 py-3 rounded-md text-sm transition-colors",
                     "↓  macOS (Apple Silicon)"
                 }
                 a {
-                    href: "{BASE}/Velvet-windows-x86_64.exe?v={VERSION}",
+                    href: "{BASE}/Velvet-windows-x86_64.exe",
                     class: "bg-indigo-500 hover:bg-indigo-400 text-white font-semibold px-5 py-3 rounded-md text-sm transition-colors",
                     "↓  Windows (x86_64)"
                 }
                 a {
-                    href: "{BASE}/Velvet-linux-x86_64.AppImage?v={VERSION}",
+                    href: "{BASE}/Velvet-linux-x86_64.AppImage",
                     class: "bg-indigo-500 hover:bg-indigo-400 text-white font-semibold px-5 py-3 rounded-md text-sm transition-colors",
                     "↓  Linux (x86_64)"
                 }
