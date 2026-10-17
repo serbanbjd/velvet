@@ -59,8 +59,90 @@ pub struct AuthConfig {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Environment {
     pub name: String,
-    pub variables: HashMap<String, String>,
+    /// Kept in insertion order. Older save files stored a `{key: value}`
+    /// map here; those still load (see [`deserialize_variables`]).
+    #[serde(deserialize_with = "deserialize_variables")]
+    pub variables: Vec<EnvVariable>,
     pub is_active: bool,
+}
+
+/// One environment variable. `initial_value` is the shareable value (it is
+/// what Export writes); `current_value` is a local override used when
+/// sending requests, falling back to `initial_value` while empty.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EnvVariable {
+    pub key: String,
+    pub initial_value: String,
+    pub current_value: String,
+    pub enabled: bool,
+    pub secret: bool,
+    pub description: String,
+}
+
+impl Default for EnvVariable {
+    fn default() -> Self {
+        Self {
+            key: String::new(),
+            initial_value: String::new(),
+            current_value: String::new(),
+            enabled: true,
+            secret: false,
+            description: String::new(),
+        }
+    }
+}
+
+impl EnvVariable {
+    pub fn new(key: impl Into<String>, initial_value: impl Into<String>) -> Self {
+        Self { key: key.into(), initial_value: initial_value.into(), ..Self::default() }
+    }
+
+    /// The value requests use: the current value, or the initial value
+    /// while no current value has been set.
+    pub fn effective_value(&self) -> &str {
+        if self.current_value.is_empty() { &self.initial_value } else { &self.current_value }
+    }
+}
+
+impl Environment {
+    pub fn new(name: impl Into<String>) -> Self {
+        Self { name: name.into(), variables: Vec::new(), is_active: false }
+    }
+
+    /// Builds an environment from a plain key/value map, sorted by key since
+    /// a map has no meaningful order.
+    pub fn from_map(name: impl Into<String>, map: HashMap<String, String>) -> Self {
+        let mut variables: Vec<EnvVariable> = map.into_iter().map(|(k, v)| EnvVariable::new(k, v)).collect();
+        variables.sort_by(|a, b| a.key.cmp(&b.key));
+        Self { name: name.into(), variables, is_active: false }
+    }
+
+    /// Effective value of the enabled variable named `key`. When the same
+    /// key appears twice, the last enabled one wins.
+    pub fn value_of(&self, key: &str) -> Option<&str> {
+        self.variables
+            .iter()
+            .rev()
+            .find(|v| v.enabled && v.key == key)
+            .map(|v| v.effective_value())
+    }
+}
+
+fn deserialize_variables<'de, D>(deserializer: D) -> Result<Vec<EnvVariable>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Stored {
+        List(Vec<EnvVariable>),
+        Map(HashMap<String, String>),
+    }
+    Ok(match Stored::deserialize(deserializer)? {
+        Stored::List(list) => list,
+        Stored::Map(map) => Environment::from_map("", map).variables,
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -549,6 +631,24 @@ mod tests {
         assert_eq!(auth.bearer_token, "t");
         assert_eq!(auth.cc_token_url, "");
         assert_eq!(auth.cc_client_auth, ClientAuthMethod::BasicHeader);
+    }
+
+    #[test]
+    fn environment_loads_legacy_map_variables_sorted_and_enabled() {
+        let json = r#"{"name":"Prod","variables":{"token":"t","base_url":"https://x"},"is_active":true}"#;
+        let env: Environment = serde_json::from_str(json).unwrap();
+        assert_eq!(env.variables.iter().map(|v| v.key.as_str()).collect::<Vec<_>>(), vec!["base_url", "token"]);
+        assert!(env.variables.iter().all(|v| v.enabled && !v.secret));
+        assert_eq!(env.value_of("token"), Some("t"));
+    }
+
+    #[test]
+    fn environment_variables_roundtrip_in_insertion_order() {
+        let mut env = Environment::new("Dev");
+        env.variables = vec![EnvVariable::new("z", "1"), EnvVariable::new("a", "2")];
+        let json = serde_json::to_string(&env).unwrap();
+        let loaded: Environment = serde_json::from_str(&json).unwrap();
+        assert_eq!(loaded, env);
     }
 
     #[test]

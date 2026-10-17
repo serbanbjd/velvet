@@ -130,11 +130,7 @@ pub fn Sidebar(on_resize: EventHandler<MouseEvent>) -> Element {
                 on_close: move |_| is_creating_env.set(false),
                 on_create: move |name: String| {
                     let mut data = app_data.write();
-                    data.environments.push(Environment {
-                        name,
-                        variables: std::collections::HashMap::new(),
-                        is_active: false,
-                    });
+                    data.environments.push(Environment::new(name));
                     let new_index = data.environments.len() - 1;
                     drop(data);
                     workspace.write().selected_env_index = Some(new_index);

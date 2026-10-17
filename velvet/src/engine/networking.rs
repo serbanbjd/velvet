@@ -554,11 +554,9 @@ mod tests {
     use std::collections::HashMap;
 
     fn env_with(vars: &[(&str, &str)]) -> Environment {
-        Environment {
-            name: "test".to_string(),
-            variables: vars.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect::<HashMap<_, _>>(),
-            is_active: true,
-        }
+        let mut env = Environment::from_map("test", vars.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect::<HashMap<_, _>>());
+        env.is_active = true;
+        env
     }
 
     #[test]

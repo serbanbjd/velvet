@@ -1,31 +1,37 @@
 use crate::engine::models::Environment;
 
-pub fn resolve_variables(text: &str, active_env: Option<&Environment>) -> Result<String, Vec<String>> {
-    static RE: once_cell::sync::Lazy<regex::Regex> = once_cell::sync::Lazy::new(|| regex::Regex::new(r"\{\{([^}]+)}}").unwrap());
-    let mut missing_vars = Vec::new();
-    let resolved = RE.replace_all(text, |caps: &regex::Captures| {
-        let var_name = &caps[1];
-        if let Some(env) = active_env {
-            if let Some(val) = env.variables.get(var_name) {
-                return val.clone();
-            }
-        }
-        // Fallback for demonstration if no env is active or var not found
-        match var_name {
-            "base_url" => return "https://httpbin.org".to_string(),
-            "host" => return "httpbin.org".to_string(),
-            _ => {}
-        }
-        
-        missing_vars.push(var_name.to_string());
-        caps[0].to_string()
-    })
-    .to_string();
+/// How deep a variable may reference other variables before resolution
+/// gives up; also what stops `a = {{b}}`, `b = {{a}}` from looping forever.
+const MAX_VARIABLE_DEPTH: usize = 8;
 
+/// Interpolates `{{name}}` with the active environment's enabled variables.
+/// A variable's value may itself contain `{{other}}` references, which are
+/// resolved too. Returns the names of any variables that are undefined (or
+/// nested too deeply / cyclic) instead of sending a half-resolved string.
+pub fn resolve_variables(text: &str, active_env: Option<&Environment>) -> Result<String, Vec<String>> {
+    let mut missing_vars = Vec::new();
+    let resolved = resolve_with_depth(text, active_env, 0, &mut missing_vars);
     if !missing_vars.is_empty() {
         return Err(missing_vars);
     }
     Ok(resolved)
+}
+
+fn resolve_with_depth(text: &str, active_env: Option<&Environment>, depth: usize, missing_vars: &mut Vec<String>) -> String {
+    static RE: once_cell::sync::Lazy<regex::Regex> = once_cell::sync::Lazy::new(|| regex::Regex::new(r"\{\{([^}]+)}}").unwrap());
+    RE.replace_all(text, |caps: &regex::Captures| {
+        let var_name = caps[1].trim();
+        match active_env.and_then(|env| env.value_of(var_name)) {
+            Some(value) if depth < MAX_VARIABLE_DEPTH => resolve_with_depth(value, active_env, depth + 1, missing_vars),
+            _ => {
+                if !missing_vars.iter().any(|m| m == var_name) {
+                    missing_vars.push(var_name.to_string());
+                }
+                caps[0].to_string()
+            }
+        }
+    })
+    .to_string()
 }
 
 /// Scans a URL for `{name}` path-parameter tokens, returning each token's
@@ -116,6 +122,39 @@ pub fn resolve_path_params(url: &str, path_params: &[(String, String)]) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engine::models::EnvVariable;
+
+    fn env(vars: &[(&str, &str)]) -> Environment {
+        let mut env = Environment::new("test");
+        env.variables = vars.iter().map(|(k, v)| EnvVariable::new(*k, *v)).collect();
+        env
+    }
+
+    #[test]
+    fn resolve_variables_errors_on_undefined_base_url_instead_of_falling_back() {
+        assert_eq!(resolve_variables("{{base_url}}/x", None), Err(vec!["base_url".to_string()]));
+    }
+
+    #[test]
+    fn resolve_variables_resolves_nested_references() {
+        let env = env(&[("scheme", "https"), ("host", "api.example.com"), ("base_url", "{{scheme}}://{{host}}")]);
+        assert_eq!(resolve_variables("{{base_url}}/v1", Some(&env)), Ok("https://api.example.com/v1".to_string()));
+    }
+
+    #[test]
+    fn resolve_variables_reports_cycles_as_missing() {
+        let env = env(&[("a", "{{b}}"), ("b", "{{a}}")]);
+        assert!(resolve_variables("{{a}}", Some(&env)).is_err());
+    }
+
+    #[test]
+    fn resolve_variables_prefers_current_value_and_skips_disabled() {
+        let mut env = env(&[("token", "initial"), ("off", "x")]);
+        env.variables[0].current_value = "local".to_string();
+        env.variables[1].enabled = false;
+        assert_eq!(resolve_variables("{{token}}", Some(&env)), Ok("local".to_string()));
+        assert_eq!(resolve_variables("{{off}}", Some(&env)), Err(vec!["off".to_string()]));
+    }
 
     #[test]
     fn extract_path_param_names_finds_single_brace_token() {

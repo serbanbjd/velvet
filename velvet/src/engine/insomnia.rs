@@ -111,21 +111,13 @@ fn parse_environments_v4(resources: &[Value]) -> Vec<Environment> {
 
         if children.is_empty() {
             if !base_vars.is_empty() {
-                result.push(Environment {
-                    name: env["name"].as_str().unwrap_or("Base Environment").to_string(),
-                    variables: base_vars,
-                    is_active: false,
-                });
+                result.push(Environment::from_map(env["name"].as_str().unwrap_or("Base Environment"), base_vars));
             }
         } else {
             for child in children {
                 let mut variables = base_vars.clone();
                 variables.extend(flatten_data_object(&child["data"]));
-                result.push(Environment {
-                    name: child["name"].as_str().unwrap_or("Environment").to_string(),
-                    variables,
-                    is_active: false,
-                });
+                result.push(Environment::from_map(child["name"].as_str().unwrap_or("Environment"), variables));
             }
         }
     }
@@ -148,29 +140,21 @@ fn parse_environments_v5(v: &Value) -> Vec<Environment> {
             .map(|sub| {
                 let mut variables = base_vars.clone();
                 variables.extend(flatten_data_object(&sub["data"]));
-                Environment {
-                    name: sub["name"].as_str().unwrap_or("Environment").to_string(),
-                    variables,
-                    is_active: false,
-                }
+                Environment::from_map(sub["name"].as_str().unwrap_or("Environment"), variables)
             })
             .collect(),
         _ => {
             if base_vars.is_empty() {
                 Vec::new()
             } else {
-                vec![Environment {
-                    name: env["name"].as_str().unwrap_or("Base Environment").to_string(),
-                    variables: base_vars,
-                    is_active: false,
-                }]
+                vec![Environment::from_map(env["name"].as_str().unwrap_or("Base Environment"), base_vars)]
             }
         }
     }
 }
 
 fn known_variable_names(environments: &[Environment]) -> HashSet<String> {
-    environments.iter().flat_map(|e| e.variables.keys().cloned()).collect()
+    environments.iter().flat_map(|e| e.variables.iter().map(|v| v.key.clone())).collect()
 }
 
 /// Environment variable values can themselves reference other declared
@@ -180,8 +164,8 @@ fn rewrite_environment_templates(environments: Vec<Environment>, known: &HashSet
     environments
         .into_iter()
         .map(|mut env| {
-            for value in env.variables.values_mut() {
-                *value = rewrite_template_refs(value, known);
+            for var in env.variables.iter_mut() {
+                var.initial_value = rewrite_template_refs(&var.initial_value, known);
             }
             env
         })
@@ -559,7 +543,7 @@ mod tests {
         let (result, environments) = parse_insomnia(content).unwrap();
         assert_eq!(environments.len(), 1);
         assert_eq!(environments[0].name, "Base Environment");
-        assert_eq!(environments[0].variables.get("base_url"), Some(&"https://api.example.com".to_string()));
+        assert_eq!(environments[0].value_of("base_url"), Some("https://api.example.com"));
 
         if let CollectionItem::Folder { items, .. } = result {
             if let CollectionItem::Request(_, req) = &items[0] {
@@ -608,13 +592,13 @@ mod tests {
         let (_, environments) = parse_insomnia(content).unwrap();
         assert_eq!(environments.len(), 1);
         assert_eq!(environments[0].name, "Production");
-        assert_eq!(environments[0].variables.get("scheme"), Some(&"https".to_string()));
-        assert_eq!(environments[0].variables.get("host"), Some(&"api.example.com".to_string()));
+        assert_eq!(environments[0].value_of("scheme"), Some("https"));
+        assert_eq!(environments[0].value_of("host"), Some("api.example.com"));
         // The sub-environment's merged copy also carries the base var, so it
         // resolves standalone even though our model has no inheritance. Its
         // own `_.scheme`/`_.host` refs are known vars too, so they're
         // rewritten the same as request fields are.
-        assert_eq!(environments[0].variables.get("base_url"), Some(&"{{scheme}}://{{host}}".to_string()));
+        assert_eq!(environments[0].value_of("base_url"), Some("{{scheme}}://{{host}}"));
     }
 
     #[test]
@@ -798,9 +782,9 @@ environments:
         let (result, environments) = parse_insomnia(sample_v5_yaml_with_environments()).unwrap();
         assert_eq!(environments.len(), 1);
         assert_eq!(environments[0].name, "Production");
-        assert_eq!(environments[0].variables.get("scheme"), Some(&"https".to_string()));
-        assert_eq!(environments[0].variables.get("host"), Some(&"api.example.com".to_string()));
-        assert_eq!(environments[0].variables.get("base_url"), Some(&"{{scheme}}://{{host}}".to_string()));
+        assert_eq!(environments[0].value_of("scheme"), Some("https"));
+        assert_eq!(environments[0].value_of("host"), Some("api.example.com"));
+        assert_eq!(environments[0].value_of("base_url"), Some("{{scheme}}://{{host}}"));
 
         if let CollectionItem::Folder { items, .. } = result {
             if let CollectionItem::Request(_, req) = &items[0] {
