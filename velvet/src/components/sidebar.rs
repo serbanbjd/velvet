@@ -6,6 +6,7 @@ use crate::components::import_modal::ImportModal;
 use crate::components::collection_modal::CollectionModal;
 use crate::components::environment_modal::EnvironmentModal;
 use crate::engine::models::{RequestState, add_item_to_path};
+use crate::theme;
 
 #[component]
 pub fn Sidebar(on_resize: EventHandler<MouseEvent>) -> Element {
@@ -22,14 +23,13 @@ pub fn Sidebar(on_resize: EventHandler<MouseEvent>) -> Element {
     let mut expanded_collections: Signal<std::collections::HashSet<String>> = use_signal(|| std::collections::HashSet::new());
     let mut is_creating_collection = use_signal(|| false);
     let mut is_collection_menu_open = use_signal(|| false);
-    let mut is_environment_menu_open = use_signal(|| false);
     let mut is_importing_collection = use_signal(|| false);
     let mut is_history_expanded = use_signal(|| false);
     let mut is_environments_expanded = use_signal(|| false);
     let menu_open_collection = use_signal(|| Option::<String>::None);
     let mut folder_to_delete = use_signal(|| Option::<Vec<usize>>::None);
     let mut renaming_folder = use_signal(|| Option::<Vec<usize>>::None);
-    let mut rename_value = use_signal(|| String::new());
+    let rename_value = use_signal(|| String::new());
     let is_updating_collection = use_signal(|| Option::<usize>::None);
     let mut update_error = use_signal(|| Option::<String>::None);
     let mut is_creating_nested_folder = use_signal(|| Option::<(String, String)>::None);
@@ -39,11 +39,11 @@ pub fn Sidebar(on_resize: EventHandler<MouseEvent>) -> Element {
     let error_toast = if let Some(error) = update_error.read().as_ref() {
         rsx! {
             div {
-                class: "fixed bottom-4 right-4 bg-red-600 text-white px-4 py-2 rounded-lg shadow-lg z-[100] flex items-center gap-2 animate-bounce",
-                AlertCircle { size: 18 }
+                class: "fixed bottom-4 right-4 bg-raised border border-rose-500/40 text-slate-100 pl-3 pr-2 py-2 rounded-lg shadow-2xl shadow-black/40 z-[100] flex items-center gap-2.5",
+                AlertCircle { size: 18, class: "text-rose-400" }
                 span { class: "text-sm font-medium", "{error}" }
                 button {
-                    class: "ml-2 hover:bg-white/20 rounded p-1",
+                    class: "ml-1 text-slate-400 hover:text-slate-100 hover:bg-hover rounded p-1",
                     onclick: move |_| update_error.set(None),
                     X { size: 14 }
                 }
@@ -59,14 +59,14 @@ pub fn Sidebar(on_resize: EventHandler<MouseEvent>) -> Element {
         let path_for_delete = path.clone();
         rsx! {
             div {
-                class: "fixed inset-0 bg-slate-900/80 backdrop-blur-sm z-[60] flex items-center justify-center p-4",
+                class: theme::MODAL_BACKDROP,
                 onclick: move |_| folder_to_delete.set(None),
                 div {
-                    class: "bg-slate-800 border border-slate-700 w-full max-w-sm rounded-xl shadow-2xl overflow-hidden flex flex-col",
+                    class: "{theme::MODAL_PANEL} max-w-sm",
                     onclick: move |e| e.stop_propagation(),
                     div { class: "p-6 flex flex-col gap-4",
-                        div { class: "flex items-center gap-3 text-red-500",
-                            Trash2 { size: 24 }
+                        div { class: "flex items-center gap-3",
+                            div { class: "size-10 rounded-full bg-rose-500/15 text-rose-400 flex items-center justify-center", Trash2 { size: 20 } }
                             h3 { class: "font-bold text-lg text-slate-100", "Delete Folder" }
                         }
                         p { class: "text-sm text-slate-400",
@@ -75,14 +75,14 @@ pub fn Sidebar(on_resize: EventHandler<MouseEvent>) -> Element {
                             "'? This action cannot be undone."
                         }
                     }
-                    div { class: "p-4 bg-slate-800/50 border-t border-slate-700 flex justify-end gap-3",
+                    div { class: "px-6 py-4 bg-panel border-t border-edge flex justify-end gap-3",
                         button {
-                            class: "px-4 py-2 text-sm font-medium text-slate-400 hover:text-slate-200 transition-colors",
+                            class: theme::BUTTON_GHOST,
                             onclick: move |_| folder_to_delete.set(None),
                             "Cancel"
                         }
                         button {
-                            class: "px-4 py-2 bg-red-600 hover:bg-red-500 text-white rounded-lg text-sm font-bold transition-colors",
+                            class: "inline-flex items-center gap-2 bg-rose-600 hover:bg-rose-500 text-white px-4 py-2 rounded-md text-sm font-semibold transition-colors",
                             onclick: move |_| {
                                 delete_folder_at_index_path(&mut app_data.write().collections, &path_for_delete);
                                 folder_to_delete.set(None);
@@ -191,6 +191,13 @@ pub fn Sidebar(on_resize: EventHandler<MouseEvent>) -> Element {
         rsx! {}
     };
 
+    let collections_active = active_view == AppView::Collections;
+    let nav_row = |active: bool| if active {
+        "bg-accent text-white shadow-lg shadow-accent/20"
+    } else {
+        "text-slate-400 hover:text-slate-100 hover:bg-raised"
+    };
+
     rsx! {
         {modal}
         {error_toast}
@@ -199,27 +206,28 @@ pub fn Sidebar(on_resize: EventHandler<MouseEvent>) -> Element {
         {environment_modal}
         {nested_folder_modal}
         {nested_request_modal}
-        div { 
-            class: "flex shrink-0 h-full relative group/sidebar",
+        div {
+            class: "flex shrink-0 h-full relative",
             style: "width: {workspace.read().sidebar_width}px",
-            div { 
-                class: "w-full flex flex-col border-r border-slate-700 bg-slate-800 shrink-0 h-full",
-                div { class: "p-3 flex items-center gap-2 border-b border-slate-700 relative",
-                    div { class: "bg-blue-600/20 p-1.5 rounded-lg text-blue-500 shrink-0",
-                        Zap { size: 14 }
-                    }
+            aside {
+                class: "w-full flex flex-col border-r border-edge bg-panel h-full",
+                // Brand + workspace switcher
+                div { class: "h-14 px-3 flex items-center border-b border-edge relative shrink-0",
                     button {
-                        class: "flex-1 text-left min-w-0 hover:bg-slate-700/50 rounded px-1 transition-colors",
+                        class: "flex-1 flex items-center gap-3 min-w-0 rounded-lg px-2 py-1.5 hover:bg-raised transition-colors text-left",
                         onclick: move |_| {
                             ws_dropdown_open.toggle();
                             is_creating_workspace.set(false);
                             new_workspace_name.set(String::new());
                         },
-                        h1 { class: "text-[0.7rem] font-bold tracking-tight text-slate-100", "Velvet" }
-                        div { class: "flex items-center gap-1",
-                            p { class: "text-[0.6rem] text-slate-400 truncate", "{active_workspace_name}" }
-                            ChevronDown { size: 8 }
+                        div { class: "size-8 rounded-lg bg-accent/20 text-accent flex items-center justify-center shrink-0",
+                            VelvetLogo { size: 20 }
                         }
+                        div { class: "flex-1 min-w-0",
+                            h1 { class: "text-sm font-bold tracking-tight text-slate-100 leading-tight", "Velvet" }
+                            p { class: "text-xs text-slate-400 truncate leading-tight", "Workspace: {active_workspace_name}" }
+                        }
+                        ChevronDown { size: 14, class: "text-slate-500 shrink-0" }
                     }
                     if *ws_dropdown_open.read() {
                         div {
@@ -231,11 +239,12 @@ pub fn Sidebar(on_resize: EventHandler<MouseEvent>) -> Element {
                             },
                         }
                         div {
-                            class: "absolute left-0 top-full w-full bg-slate-800 border border-slate-700 rounded-b-lg shadow-xl z-[200] py-1",
+                            class: "absolute left-3 right-3 top-full mt-1 z-[200] {theme::MENU}",
                             onclick: move |e| e.stop_propagation(),
+                            div { class: "px-3 pt-1.5 pb-1 {theme::SECTION_LABEL}", "Workspaces" }
                             div {
-                                class: "px-3 py-1.5 flex items-center gap-2 text-[0.65rem] text-slate-200 bg-slate-700/30",
-                                Check { size: 10 }
+                                class: "px-3 py-2 flex items-center gap-2.5 text-sm text-slate-100 bg-accent/10",
+                                Check { size: 14, class: "text-accent" }
                                 span { class: "flex-1 truncate font-medium", "{active_workspace_name}" }
                             }
                             for entry in other_workspaces_list.iter() {
@@ -245,7 +254,7 @@ pub fn Sidebar(on_resize: EventHandler<MouseEvent>) -> Element {
                                     rsx! {
                                         button {
                                             key: "{entry_id}",
-                                            class: "w-full px-3 py-1.5 flex items-center gap-2 text-[0.65rem] text-slate-400 hover:bg-slate-700 hover:text-slate-200 transition-colors text-left",
+                                            class: theme::MENU_ITEM,
                                             onclick: move |_| {
                                                 {
                                                     let mut ad = app_data.write();
@@ -254,21 +263,21 @@ pub fn Sidebar(on_resize: EventHandler<MouseEvent>) -> Element {
                                                 }
                                                 ws_dropdown_open.set(false);
                                             },
-                                            span { class: "w-[10px] shrink-0" }
+                                            span { class: "w-[14px] shrink-0" }
                                             span { class: "flex-1 truncate", "{entry_name}" }
                                         }
                                     }
                                 }
                             }
-                            div { class: "border-t border-slate-700 my-1" }
+                            div { class: "border-t border-edge my-1" }
                             if *is_creating_workspace.read() {
-                                div { class: "px-3 py-1.5",
+                                div { class: "px-2 py-1.5",
                                     input {
                                         autocorrect: "off",
                                         autocapitalize: "off",
                                         spellcheck: false,
-                                        class: "w-full bg-slate-700 text-slate-100 text-[0.65rem] rounded px-2 py-1 outline-none border border-slate-600 focus:border-blue-500",
-                                        placeholder: "Workspace name...",
+                                        class: "w-full {theme::INPUT} py-1.5",
+                                        placeholder: "Workspace name…",
                                         autofocus: true,
                                         value: "{new_workspace_name}",
                                         oninput: move |e| new_workspace_name.set(e.value()),
@@ -294,69 +303,89 @@ pub fn Sidebar(on_resize: EventHandler<MouseEvent>) -> Element {
                                 }
                             } else {
                                 button {
-                                    class: "w-full px-3 py-1.5 flex items-center gap-2 text-[0.65rem] text-slate-400 hover:bg-slate-700 hover:text-slate-200 transition-colors text-left",
+                                    class: format!("{} text-slate-400", theme::MENU_ITEM),
                                     onclick: move |_| is_creating_workspace.set(true),
-                                    Plus { size: 10 }
+                                    Plus { size: 14 }
                                     span { "New Workspace" }
                                 }
                             }
                         }
                     }
                 }
-                div { class: "p-3 flex flex-col gap-0.5 overflow-y-auto flex-1",
+
+                div { class: "p-3 flex flex-col gap-1 overflow-y-auto flex-1",
+                    // Collections
                     div {
-                        class: format!("flex items-center gap-2 px-2 py-1.5 cursor-pointer rounded-lg {}", if active_view == AppView::Collections { "bg-blue-600 text-white" } else { "text-slate-400 hover:text-slate-100" }),
+                        class: "flex items-center gap-2.5 px-3 h-9 cursor-pointer rounded-lg transition-colors {nav_row(collections_active)}",
                         onclick: move |_| {
                             workspace.write().active_view = AppView::Collections;
                         },
-                        div { class: "flex-1 flex items-center gap-2",
-                            FolderOpen { size: 14 }
-                            span { class: "text-[0.7rem] font-medium", "Collections" }
-                        }
-                        if active_view == AppView::Collections {
-                            div { class: "relative",
-                                button {
-                                    class: "hover:bg-white/20 p-0.5 rounded transition-colors flex items-center justify-center",
+                        if collections_active { FolderOpen { size: 18 } } else { Folder { size: 18 } }
+                        span { class: "flex-1 text-sm font-medium", "Collections" }
+                        div { class: "relative",
+                            button {
+                                class: format!("p-1 rounded transition-colors flex items-center justify-center {}", if collections_active { "hover:bg-white/20" } else { "hover:bg-hover" }),
+                                onclick: move |e| {
+                                    e.stop_propagation();
+                                    is_collection_menu_open.toggle();
+                                },
+                                title: "New or import collection",
+                                Plus { size: 16 }
+                            }
+                            if *is_collection_menu_open.read() {
+                                div {
+                                    class: "fixed inset-0 z-40",
                                     onclick: move |e| {
                                         e.stop_propagation();
-                                        let current = *is_collection_menu_open.read();
-                                        is_collection_menu_open.set(!current);
+                                        is_collection_menu_open.set(false);
                                     },
-                                    title: "Collection Options",
-                                    Plus { size: 12 }
                                 }
-                                if *is_collection_menu_open.read() {
-                                    div {
-                                        class: "absolute right-0 top-full mt-1 w-40 bg-slate-800 border border-slate-700 rounded-md shadow-lg z-50 py-1",
-                                        onmouseleave: move |_| is_collection_menu_open.set(false),
-                                        button {
-                                            class: "w-full text-left px-3 py-1.5 text-[0.65rem] text-slate-300 hover:bg-slate-700 flex items-center gap-2",
-                                            onclick: move |e| {
-                                                e.stop_propagation();
-                                                is_creating_collection.set(true);
-                                                is_collection_menu_open.set(false);
-                                            },
-                                            FolderPlus { size: 12 }
-                                            "Create Collection"
-                                        }
-                                        button {
-                                            class: "w-full text-left px-3 py-1.5 text-[0.65rem] text-slate-300 hover:bg-slate-700 flex items-center gap-2 border-t border-slate-700",
-                                            onclick: move |e| {
-                                                e.stop_propagation();
-                                                is_importing_collection.set(true);
-                                                is_collection_menu_open.set(false);
-                                            },
-                                            Upload { size: 12 }
-                                            "Import Collection"
-                                        }
+                                div {
+                                    class: "absolute right-0 top-full mt-1 w-52 z-50 {theme::MENU}",
+                                    button {
+                                        class: theme::MENU_ITEM,
+                                        onclick: move |e| {
+                                            e.stop_propagation();
+                                            is_creating_collection.set(true);
+                                            is_collection_menu_open.set(false);
+                                        },
+                                        FolderPlus { size: 16 }
+                                        "New Collection"
+                                    }
+                                    button {
+                                        class: theme::MENU_ITEM,
+                                        onclick: move |e| {
+                                            e.stop_propagation();
+                                            is_importing_collection.set(true);
+                                            is_collection_menu_open.set(false);
+                                        },
+                                        Upload { size: 16 }
+                                        "Import Collection"
                                     }
                                 }
                             }
                         }
                     }
 
-                    if active_view == AppView::Collections {
-                        div { class: "mt-2 flex flex-col gap-0.5",
+                    if collections_active {
+                        div { class: "flex flex-col gap-0.5 py-1",
+                            if collections.is_empty() {
+                                div { class: "mx-1 my-2 px-3 py-4 rounded-lg border border-dashed border-edge text-center",
+                                    p { class: "text-xs text-slate-500 mb-2", "No collections yet" }
+                                    div { class: "flex justify-center gap-3 text-xs font-medium",
+                                        button {
+                                            class: "text-accent-ink hover:underline",
+                                            onclick: move |_| is_creating_collection.set(true),
+                                            "Create"
+                                        }
+                                        button {
+                                            class: "text-accent-ink hover:underline",
+                                            onclick: move |_| is_importing_collection.set(true),
+                                            "Import"
+                                        }
+                                    }
+                                }
+                            }
                             for (idx, item) in collections.iter().cloned().enumerate() {
                                 CollectionEntry {
                                     item: item,
@@ -381,132 +410,122 @@ pub fn Sidebar(on_resize: EventHandler<MouseEvent>) -> Element {
                         }
                     }
 
+                    // Environments
                     div {
-                                class: format!("flex items-center gap-2 px-2 py-1.5 cursor-pointer rounded-lg mt-1 {}", if *is_environments_expanded.read() { "bg-blue-600/20 text-white" } else { "text-slate-400 hover:text-slate-100" }),
-                                onclick: move |_| {
-                                    is_environments_expanded.toggle();
-                                },
-                                div { class: "flex-1 flex items-center gap-2",
-                                    Layers { size: 14 }
-                                    span { class: "text-[0.7rem] font-medium", "Environments" }
-                                }
-                                div { class: "relative",
-                                    button {
-                                        class: "hover:bg-white/20 p-0.5 rounded transition-colors flex items-center justify-center",
-                                        onclick: move |e| {
-                                            e.stop_propagation();
-                                            let current = *is_environment_menu_open.read();
-                                            is_environment_menu_open.set(!current);
-                                        },
-                                        title: "Environment Options",
-                                        Plus { size: 12 }
-                                    }
-                                    if *is_environment_menu_open.read() {
+                        class: "flex items-center gap-2.5 px-3 h-9 cursor-pointer rounded-lg mt-2 transition-colors {nav_row(active_view == AppView::Environments)}",
+                        onclick: move |_| {
+                            is_environments_expanded.toggle();
+                        },
+                        Layers { size: 18 }
+                        span { class: "flex-1 text-sm font-medium", "Environments" }
+                        button {
+                            class: "p-1 rounded hover:bg-white/10 transition-colors flex items-center justify-center",
+                            onclick: move |e| {
+                                e.stop_propagation();
+                                is_creating_env.set(true);
+                            },
+                            title: "New environment",
+                            Plus { size: 16 }
+                        }
+                    }
+
+                    if *is_environments_expanded.read() || active_view == AppView::Environments {
+                        div { class: "flex flex-col gap-0.5 ml-5 pl-2 border-l border-edge py-1",
+                            if app_data.read().environments.is_empty() {
+                                span { class: "px-2 py-1 text-xs text-slate-500", "No environments" }
+                            }
+                            for (i, env) in app_data.read().environments.iter().enumerate() {
+                                {
+                                    let is_selected = active_view == AppView::Environments && workspace.read().selected_env_index == Some(i);
+                                    let row_class = if is_selected { "bg-accent/15 text-slate-100" } else { "text-slate-400 hover:text-slate-100 hover:bg-raised" };
+                                    let dot_color = theme::env_dot_class(&env.name);
+
+                                    rsx! {
                                         div {
-                                            class: "absolute right-0 top-full mt-1 w-32 bg-slate-800 border border-slate-700 rounded-md shadow-lg z-50 py-1",
-                                            onmouseleave: move |_| is_environment_menu_open.set(false),
-                                            button {
-                                                class: "w-full text-left px-2 py-1 text-[0.65rem] text-slate-300 hover:bg-slate-700 flex items-center gap-2",
-                                                onclick: move |e| {
-                                                    e.stop_propagation();
-                                                    is_creating_env.set(true);
-                                                    is_environment_menu_open.set(false);
-                                                },
-                                                Plus { size: 12 }
-                                                "Create Environment"
+                                            key: "{i}",
+                                            class: "flex items-center gap-2.5 px-2 h-8 rounded-md cursor-pointer transition-colors {row_class}",
+                                            onclick: move |_| {
+                                                let mut ws = workspace.write();
+                                                ws.selected_env_index = Some(i);
+                                                ws.active_view = AppView::Environments;
+                                            },
+                                            span { class: "size-1.5 rounded-full {dot_color}" }
+                                            span { class: "text-[13px] flex-1 truncate", "{env.name}" }
+                                            if env.is_active {
+                                                CircleCheck { size: 14, class: "text-accent" }
                                             }
                                         }
                                     }
                                 }
                             }
-    
-                            if *is_environments_expanded.read() {
-                                div { class: "flex flex-col gap-0.5 ml-3 border-l border-slate-700/50 pl-2 mt-1",
-                                    for (i, env) in app_data.read().environments.iter().enumerate() {
-                                        {
-                                            let is_selected = workspace.read().selected_env_index == Some(i);
-                                            let bg_class = if is_selected { "bg-blue-600/20 text-white" } else { "text-slate-400 hover:text-slate-100 hover:bg-slate-800" };
-                                            let colors = ["bg-green-500", "bg-yellow-500", "bg-blue-500", "bg-slate-500", "bg-purple-500", "bg-pink-500"];
-                                            let hash = env.name.chars().fold(0, |acc, c| acc + c as usize);
-                                            let dot_color = colors[hash % colors.len()];
-        
-                                            rsx! {
-                                                div {
-                                                    key: "{i}",
-                                                    class: "flex items-center gap-2 px-2 py-1 rounded cursor-pointer group {bg_class}",
-                                                    onclick: move |_| {
-                                                        let mut ws = workspace.write();
-                                                        ws.selected_env_index = Some(i);
-                                                        ws.active_view = AppView::Environments;
-                                                    },
-                                                    div { class: "w-1 h-1 rounded-full {dot_color}" }
-                                                    span { class: "text-[0.65rem] flex-1 truncate", "{env.name}" }
-                                                    if env.is_active {
-                                                        CircleCheck { size: 12, class: "text-blue-500".to_owned() }
-                                                    }
-                                                }
-                                            }
+                        }
+                    }
+
+                    // History
+                    div {
+                        class: "flex items-center gap-2.5 px-3 h-9 cursor-pointer rounded-lg mt-1 transition-colors {nav_row(false)}",
+                        onclick: move |_| {
+                            is_history_expanded.toggle();
+                        },
+                        HistoryIcon { size: 18 }
+                        span { class: "flex-1 text-sm font-medium", "History" }
+                        if !history.is_empty() {
+                            span { class: "text-[11px] text-slate-500 tabular-nums", "{history.len()}" }
+                        }
+                    }
+
+                    if *is_history_expanded.read() {
+                        div { class: "flex flex-col gap-0.5 ml-5 pl-2 border-l border-edge py-1",
+                            if history.is_empty() {
+                                span { class: "px-2 py-1 text-xs text-slate-500", "Requests you send show up here" }
+                            }
+                            for (i, req) in history.iter().enumerate() {
+                                {
+                                    let method_str = theme::method_short(&req.method);
+                                    let method_class = theme::method_text_class(&req.method);
+                                    let label = if !req.name.is_empty() && req.name != "Untitled Request" {
+                                        req.name.as_str()
+                                    } else if req.url.is_empty() {
+                                        "Untitled Request"
+                                    } else {
+                                        req.url.as_str()
+                                    };
+                                    let req_clone = req.clone();
+
+                                    rsx! {
+                                        div {
+                                            key: "{i}",
+                                            class: "flex items-center gap-2 px-2 h-7 rounded-md text-slate-400 hover:text-slate-100 hover:bg-raised cursor-pointer transition-colors",
+                                            title: "{req.url}",
+                                            onclick: move |_| {
+                                                workspace.write().add_tab(req_clone.clone(), None);
+                                                workspace.write().active_view = AppView::Collections;
+                                            },
+                                            span { class: "w-10 shrink-0 text-[10px] font-bold {method_class}", "{method_str}" }
+                                            span { class: "truncate text-xs", "{label}" }
                                         }
                                     }
                                 }
                             }
-        
-                            div {
-                                class: format!("flex items-center gap-2 px-2 py-1.5 cursor-pointer rounded-lg mt-2 {}", if *is_history_expanded.read() { "bg-blue-600/20 text-white" } else { "text-slate-400 hover:text-slate-100" }),
-                                onclick: move |_| {
-                                    is_history_expanded.toggle();
-                                },
-                                HistoryIcon { size: 14 }
-                                span { class: "text-[0.7rem] font-medium", "History" }
-                            }
-        
-                            if *is_history_expanded.read() {
-                                div { class: "mt-1 flex flex-col gap-0.5 ml-3 border-l border-slate-700/50 pl-2",
-                                    for (i, req) in history.iter().enumerate() {
-                                        {
-                                            let method_str = match req.method {
-                                                HttpMethod::GET => "GET",
-                                                HttpMethod::POST => "POST",
-                                                HttpMethod::PUT => "PUT",
-                                                HttpMethod::DELETE => "DEL",
-                                                HttpMethod::PATCH => "PTC",
-                                            };
-                                            let method_class = match req.method {
-                                                HttpMethod::GET => "text-blue-400",
-                                                HttpMethod::POST => "text-green-400",
-                                                HttpMethod::PUT => "text-orange-400",
-                                                HttpMethod::DELETE => "text-red-400",
-                                                HttpMethod::PATCH => "text-purple-400",
-                                            };
-                                            let label = if !req.name.is_empty() && req.name != "Untitled Request" {
-                                                req.name.as_str()
-                                            } else if req.url.is_empty() {
-                                                "Untitled Request"
-                                            } else {
-                                                req.url.as_str()
-                                            };
-                                            let req_clone = req.clone();
-        
-                                            rsx! {
-                                                div {
-                                                    key: "{i}",
-                                                    class: "pl-2 text-[0.65rem] text-slate-400 py-0.5 hover:bg-slate-700 rounded cursor-pointer flex items-center space-x-2 truncate",
-                                                    onclick: move |_| {
-                                                        workspace.write().add_tab(req_clone.clone(), None);
-                                                        workspace.write().active_view = AppView::Collections;
-                                                    },
-                                                    span { class: "font-bold text-[0.6rem] {method_class} shrink-0", "{method_str}" }
-                                                    span { class: "truncate text-[0.6rem]", "{label}" }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
+                        }
+                    }
+                }
+
+                div { class: "p-3 border-t border-edge shrink-0",
+                    button {
+                        class: "w-full {theme::BUTTON_PRIMARY}",
+                        onclick: move |_| {
+                            let mut ws = workspace.write();
+                            ws.add_tab(RequestState::new(HttpMethod::GET), None);
+                            ws.active_view = AppView::Collections;
+                        },
+                        Plus { size: 16 }
+                        "New Request"
+                    }
                 }
             }
-            div { 
-                class: "absolute top-0 -right-1 w-2 h-full cursor-col-resize hover:bg-blue-500/50 transition-colors z-[100]",
+            div {
+                class: "absolute top-0 -right-1 w-2 h-full cursor-col-resize hover:bg-accent/40 transition-colors z-[100]",
                 onmousedown: move |e| {
                     on_resize.call(e);
                 },
@@ -574,7 +593,7 @@ fn CollectionEntry(
                         autocorrect: "off",
                         autocapitalize: "off",
                         spellcheck: false,
-                        class: "font-medium flex-1 bg-slate-700 text-slate-100 text-[0.7rem] rounded px-1 outline-none border border-blue-500 min-w-0",
+                        class: "flex-1 min-w-0 bg-canvas text-slate-100 text-sm rounded px-1.5 py-0.5 outline-none border border-accent ring-2 ring-accent/20",
                         autofocus: true,
                         value: "{rename_value}",
                         onclick: move |e| e.stop_propagation(),
@@ -603,15 +622,15 @@ fn CollectionEntry(
                 }
             } else {
                 rsx! {
-                    span { class: "font-medium truncate flex-1", "{folder_name_display}" }
+                    span { class: "truncate flex-1", "{folder_name_display}" }
                 }
             };
 
             rsx! {
                 div { class: "flex flex-col",
                     div {
-                        class: "flex items-center gap-1 px-2 py-1.5 cursor-pointer rounded text-[0.7rem] text-slate-300 hover:bg-slate-700/50 select-none group",
-                        style: "padding-left: {depth * 16 + 8}px",
+                        class: "flex items-center gap-1.5 pr-1.5 h-8 cursor-pointer rounded-md text-sm text-slate-300 hover:bg-raised hover:text-slate-100 transition-colors group",
+                        style: "padding-left: {depth * 14 + 6}px",
                         onclick: move |_| {
                             if renaming_folder.read().as_ref() != Some(&index_path_for_toggle_guard) {
                                 let mut exp = expanded_collections.write();
@@ -622,21 +641,23 @@ fn CollectionEntry(
                                 }
                             }
                         },
-                        if is_exp { 
-                            ChevronDown { size: 12 } 
-                        } else { 
-                            ChevronRight { size: 12 } 
+                        if is_exp {
+                            ChevronDown { size: 14, class: "text-slate-500 shrink-0" }
+                            FolderOpen { size: 16, class: "text-slate-400 shrink-0" }
+                        } else {
+                            ChevronRight { size: 14, class: "text-slate-500 shrink-0" }
+                            Folder { size: 16, class: "text-slate-400 shrink-0" }
                         }
                         {name_element}
 
                         div { class: "relative",
                             if is_updating {
-                                div { class: "p-1 text-blue-500 animate-spin",
+                                div { class: "p-1 text-accent animate-spin",
                                     RotateCw { size: 12 }
                                 }
                             } else {
                                 button {
-                                    class: "opacity-0 group-hover:opacity-100 p-0.5 hover:bg-slate-600 rounded transition-all text-slate-400 hover:text-slate-100",
+                                    class: "opacity-0 group-hover:opacity-100 p-1 hover:bg-hover rounded transition-all text-slate-400 hover:text-slate-100",
                                     onclick: move |e| {
                                         e.stop_propagation();
                                         let mut current = menu_open_collection.write();
@@ -646,50 +667,50 @@ fn CollectionEntry(
                                             *current = Some(sk_for_menu_toggle.clone());
                                         }
                                     },
-                                    MoreVertical { size: 12 }
+                                    MoreVertical { size: 14 }
                                 }
                             }
                             if menu_open_collection.read().as_ref() == Some(&sk_for_menu_check) {
                                 div {
-                                    class: "absolute right-0 top-full mt-1 w-36 bg-slate-800 border border-slate-700 rounded-md shadow-lg z-20 py-1",
+                                    class: "absolute right-0 top-full mt-1 w-44 z-20 {theme::MENU}",
                                     onmouseleave: move |_| menu_open_collection.set(None),
                                     
                                     button {
-                                        class: "w-full text-left px-3 py-1.5 text-[0.65rem] text-slate-300 hover:bg-slate-700 flex items-center gap-2 border-b border-slate-700",
+                                        class: theme::MENU_ITEM,
                                         onclick: move |e| {
                                             e.stop_propagation();
                                             rename_value.set(folder_name_for_rename.clone());
                                             renaming_folder.set(Some(index_path_for_rename.clone()));
                                             menu_open_collection.set(None);
                                         },
-                                        Pencil { size: 10 }
+                                        Pencil { size: 14 }
                                         "Rename"
                                     }
                                     button {
-                                        class: "w-full text-left px-3 py-1.5 text-[0.65rem] text-slate-300 hover:bg-slate-700 flex items-center gap-2",
+                                        class: theme::MENU_ITEM,
                                         onclick: move |e| {
                                             e.stop_propagation();
                                             is_creating_nested_folder.set(Some((nav_for_new_folder.clone(), sk_for_new_folder.clone())));
                                             menu_open_collection.set(None);
                                         },
-                                        FolderPlus { size: 10 }
+                                        FolderPlus { size: 14 }
                                         "New Folder"
                                     }
                                     button {
-                                        class: "w-full text-left px-3 py-1.5 text-[0.65rem] text-slate-300 hover:bg-slate-700 flex items-center gap-2 border-b border-slate-700",
+                                        class: theme::MENU_ITEM,
                                         onclick: move |e| {
                                             e.stop_propagation();
                                             is_creating_nested_request.set(Some((nav_for_new_req.clone(), sk_for_new_req.clone())));
                                             menu_open_collection.set(None);
                                         },
-                                        Plus { size: 10 }
+                                        Plus { size: 14 }
                                         "New Request"
                                     }
 
                                     if let Some(idx) = root_idx {
                                         if let Some(url) = current_source_url.clone() {
                                             button {
-                                                class: "w-full text-left px-3 py-1.5 text-[0.65rem] text-blue-400 hover:bg-slate-700 flex items-center gap-2",
+                                                class: format!("{} text-accent-ink", theme::MENU_ITEM),
                                                 onclick: move |e| {
                                                     e.stop_propagation();
                                                     let url = url.clone();
@@ -725,19 +746,20 @@ fn CollectionEntry(
                                                         is_updating_collection.set(None);
                                                     });
                                                 },
-                                                RotateCw { size: 10 }
+                                                RotateCw { size: 14 }
                                                 "Update"
                                             }
                                         }
                                     }
+                                    div { class: "border-t border-edge my-1" }
                                     button {
-                                        class: "w-full text-left px-3 py-1.5 text-[0.65rem] text-red-400 hover:bg-slate-700 flex items-center gap-2",
+                                        class: format!("{} !text-rose-400", theme::MENU_ITEM),
                                         onclick: move |e| {
                                             e.stop_propagation();
                                             folder_to_delete.set(Some(index_path_for_delete.clone()));
                                             menu_open_collection.set(None);
                                         },
-                                        Trash2 { size: 10 }
+                                        Trash2 { size: 14 }
                                         "Delete"
                                     }
                                 }
@@ -775,8 +797,8 @@ fn CollectionEntry(
                             }
                             if folder_items.is_empty() {
                                 div { 
-                                    class: "px-2 py-1 text-[0.65rem] text-slate-600 italic", 
-                                    style: "padding-left: {(depth + 1) * 16 + 24}px",
+                                    class: "py-1 text-xs text-slate-600 italic",
+                                    style: "padding-left: {(depth + 1) * 14 + 30}px",
                                     "No items" 
                                 }
                             }
@@ -786,30 +808,24 @@ fn CollectionEntry(
             }
         }
         CollectionItem::Request(req_name, req) => {
-            let method_str = match req.method {
-                HttpMethod::GET => "GET",
-                HttpMethod::POST => "POST",
-                HttpMethod::PUT => "PUT",
-                HttpMethod::DELETE => "DEL",
-                HttpMethod::PATCH => "PTC",
-            };
-            let method_class = match req.method {
-                HttpMethod::GET => "text-blue-400",
-                HttpMethod::POST => "text-green-400",
-                HttpMethod::PUT => "text-orange-400",
-                HttpMethod::DELETE => "text-red-400",
-                HttpMethod::PATCH => "text-purple-400",
-            };
+            let method_str = theme::method_short(&req.method);
+            let method_class = theme::method_text_class(&req.method);
             let cref = (parent_path.clone(), req_name.clone());
+            let is_open = workspace.read().tabs.iter().any(|t| t.id == workspace.read().active_tab_id && t.collection_ref.as_ref() == Some(&cref));
+            let row_class = if is_open {
+                "bg-accent/10 text-slate-100 shadow-[inset_2px_0_0_var(--color-accent)]"
+            } else {
+                "text-slate-400 hover:bg-raised hover:text-slate-100"
+            };
             rsx! {
                 div {
                     key: "{req_name}",
-                    class: "flex items-center gap-1.5 px-2 py-0.5 text-[0.7rem] text-slate-400 hover:bg-slate-700/50 rounded cursor-pointer",
-                    style: "padding-left: {depth * 16 + 24}px",
+                    class: "flex items-center gap-2 pr-2 h-7 text-[13px] rounded-md cursor-pointer transition-colors {row_class}",
+                    style: "padding-left: {depth * 14 + 26}px",
                     onclick: move |_| {
                         workspace.write().add_tab(req.clone(), Some(cref.clone()));
                     },
-                    span { class: "font-bold text-[0.6rem] {method_class} shrink-0", "{method_str}" }
+                    span { class: "w-10 shrink-0 text-[10px] font-bold tracking-wide {method_class}", "{method_str}" }
                     span { class: "truncate", "{req_name}" }
                 }
             }

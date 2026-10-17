@@ -1,0 +1,103 @@
+use dioxus::prelude::*;
+use crate::icons::*;
+use crate::theme;
+
+/// Which half of a key/value row an edit applies to.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum KvField {
+    Key,
+    Value,
+}
+
+/// Bordered key/value grid used for query params, path params, headers and
+/// url-encoded bodies. The rows are owned by the caller; edits come back
+/// through the handlers.
+#[component]
+pub fn KvTable(
+    rows: Vec<(String, String)>,
+    on_edit: EventHandler<(usize, KvField, String)>,
+    #[props(default)] on_remove: Option<EventHandler<usize>>,
+    #[props(default)] on_add: Option<EventHandler<()>>,
+    #[props(default = "Key".to_string())] key_label: String,
+    #[props(default = "Value".to_string())] value_label: String,
+    #[props(default = "Add row".to_string())] add_label: String,
+    /// Keys are shown but not editable (e.g. path params derived from the URL).
+    #[props(default)] readonly_keys: bool,
+    /// Rows controlled elsewhere: shown dimmed and read-only, with this note
+    /// as the value placeholder.
+    #[props(default)] locked_rows: Vec<usize>,
+    #[props(default)] locked_note: String,
+    #[props(default)] empty_note: String,
+) -> Element {
+    let removable = on_remove.is_some();
+    let grid = if removable { "grid-cols-[minmax(0,2fr)_minmax(0,3fr)_40px]" } else { "grid-cols-[minmax(0,2fr)_minmax(0,3fr)]" };
+
+    rsx! {
+        div { class: "rounded-lg border border-edge bg-panel overflow-hidden",
+            div { class: "grid {grid} border-b border-edge bg-raised/60 text-xs font-medium text-slate-400",
+                div { class: "px-4 py-2", "{key_label}" }
+                div { class: "px-4 py-2 border-l border-edge-soft", "{value_label}" }
+                if removable { div {} }
+            }
+            if rows.is_empty() && !empty_note.is_empty() {
+                div { class: "px-4 py-6 text-center text-sm text-slate-500", "{empty_note}" }
+            }
+            for (i, (k, v)) in rows.iter().enumerate() {
+                {
+                    let locked = locked_rows.contains(&i);
+                    let key_readonly = readonly_keys || locked;
+                    let dim = if locked { "opacity-60" } else { "" };
+                    let key_class = if key_readonly { "text-slate-400 cursor-default focus:bg-transparent focus:ring-0" } else { "" };
+                    let value = if locked { String::new() } else { v.clone() };
+                    let value_placeholder = if locked { locked_note.clone() } else { value_label.clone() };
+                    rsx! {
+                        div {
+                            key: "row-{i}",
+                            class: "grid {grid} items-center border-b border-edge-soft last:border-b-0 group hover:bg-raised/40 transition-colors {dim}",
+                            div { class: "px-1 py-0.5",
+                                input {
+                                    autocorrect: "off",
+                                    autocapitalize: "off",
+                                    spellcheck: false,
+                                    class: "{theme::CELL_INPUT} {key_class}",
+                                    placeholder: "{key_label}",
+                                    value: "{k}",
+                                    readonly: key_readonly,
+                                    oninput: move |evt| on_edit.call((i, KvField::Key, evt.value())),
+                                }
+                            }
+                            div { class: "px-1 py-0.5 border-l border-edge-soft",
+                                input {
+                                    autocorrect: "off",
+                                    autocapitalize: "off",
+                                    spellcheck: false,
+                                    class: theme::CELL_INPUT,
+                                    placeholder: "{value_placeholder}",
+                                    value: "{value}",
+                                    readonly: locked,
+                                    oninput: move |evt| on_edit.call((i, KvField::Value, evt.value())),
+                                }
+                            }
+                            if let Some(on_remove) = on_remove {
+                                button {
+                                    class: "mx-auto p-1.5 rounded text-slate-500 hover:text-rose-400 hover:bg-rose-500/10 opacity-0 group-hover:opacity-100 transition",
+                                    title: "Remove",
+                                    onclick: move |_| on_remove.call(i),
+                                    Trash2 { size: 14 }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(on_add) = on_add {
+                button {
+                    class: "w-full flex items-center gap-2 px-4 py-2.5 text-sm text-slate-500 hover:text-accent-ink hover:bg-raised/40 transition-colors",
+                    onclick: move |_| on_add.call(()),
+                    Plus { size: 14 }
+                    "{add_label}"
+                }
+            }
+        }
+    }
+}

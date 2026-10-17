@@ -1,5 +1,6 @@
 use dioxus::prelude::*;
 use crate::icons::*;
+use crate::theme;
 
 #[component]
 pub fn CollectionModal(
@@ -20,34 +21,34 @@ pub fn CollectionModal(
 
     rsx! {
         div {
-            class: "fixed inset-0 bg-slate-900/80 backdrop-blur-sm z-[60] flex items-center justify-center p-4",
+            class: theme::MODAL_BACKDROP,
             onclick: move |_| on_close.call(()),
             div {
-                class: "bg-slate-800 border border-slate-700 w-full max-w-md rounded-xl shadow-2xl overflow-hidden flex flex-col",
+                class: "{theme::MODAL_PANEL} max-w-md",
                 onclick: move |e| e.stop_propagation(),
                 
                 // Header
-                div { class: "p-4 border-b border-slate-700 flex items-center justify-between bg-slate-800/50",
-                    div { class: "flex items-center gap-2",
-                        FolderPlus { size: 20, class: "text-blue-500" }
-                        h3 { class: "font-bold text-sm text-slate-100", "{title}" }
+                div { class: "px-6 py-4 border-b border-edge flex items-center justify-between",
+                    div { class: "flex items-center gap-3",
+                        div { class: "size-8 rounded-lg bg-accent/15 text-accent flex items-center justify-center", FolderPlus { size: 18 } }
+                        h3 { class: "font-semibold text-base text-slate-100", "{title}" }
                     }
                     button {
-                        class: "text-slate-400 hover:text-white transition-colors",
+                        class: theme::ICON_BUTTON,
                         onclick: move |_| on_close.call(()),
-                        X { size: 20 }
+                        X { size: 18 }
                     }
                 }
 
                 // Body
                 div { class: "p-6 flex flex-col gap-4",
                     div { class: "flex flex-col gap-2",
-                        label { class: "text-xs font-semibold text-slate-400 uppercase tracking-wider", "Name" }
+                        label { class: theme::SECTION_LABEL, "Name" }
                         input {
                             autocorrect: "off",
                             autocapitalize: "off",
                             spellcheck: false,
-                            class: "w-full bg-slate-700 border border-slate-600 text-white text-sm rounded-lg px-3 py-2.5 focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500 placeholder:text-slate-500",
+                            class: "w-full {theme::INPUT} py-2.5",
                             placeholder: "Enter name...",
                             autofocus: true,
                             value: "{name}",
@@ -68,14 +69,14 @@ pub fn CollectionModal(
                 }
 
                 // Footer
-                div { class: "p-4 bg-slate-800/50 border-t border-slate-700 flex justify-end gap-3",
+                div { class: "px-6 py-4 bg-panel border-t border-edge flex justify-end gap-3",
                     button {
-                        class: "px-4 py-2 text-sm font-medium text-slate-400 hover:text-slate-200 transition-colors",
+                        class: theme::BUTTON_GHOST,
                         onclick: move |_| on_close.call(()),
                         "Cancel"
                     }
                     button {
-                        class: "px-6 py-2 bg-blue-600 hover:bg-blue-500 text-white rounded-lg text-sm font-bold transition-all flex items-center gap-2",
+                        class: theme::BUTTON_PRIMARY,
                         onclick: handle_submit,
                         Check { size: 16 }
                         "{button_label}"

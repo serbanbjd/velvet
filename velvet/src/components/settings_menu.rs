@@ -1,0 +1,55 @@
+use dioxus::prelude::*;
+use crate::engine::models::{AppData, ColorScheme};
+use crate::icons::*;
+use crate::theme;
+
+/// Gear button in the top bar opening app-wide preferences. For now this is
+/// the accent color scheme (the two palettes from the Stitch design).
+#[component]
+pub fn SettingsMenu() -> Element {
+    let mut app_data = use_context::<Signal<AppData>>();
+    let mut is_open = use_signal(|| false);
+    let current = app_data.read().color_scheme;
+
+    let schemes = [
+        (ColorScheme::Velvet, "Velvet", "Violet accent", "bg-[#8b5cf6]"),
+        (ColorScheme::Nord, "Nord", "Blue accent", "bg-[#137fec]"),
+    ];
+
+    rsx! {
+        div { class: "relative",
+            button {
+                class: format!("{} {}", theme::ICON_BUTTON, if *is_open.read() { "bg-hover text-slate-100" } else { "" }),
+                title: "Settings",
+                onclick: move |_| is_open.toggle(),
+                SettingsIcon { size: 18 }
+            }
+            if *is_open.read() {
+                div {
+                    class: "fixed inset-0 z-40",
+                    onclick: move |_| is_open.set(false),
+                }
+                div { class: "absolute right-0 top-full mt-2 w-64 z-50 {theme::MENU}",
+                    div { class: "px-3 pt-2 pb-1.5 {theme::SECTION_LABEL}", "Color scheme" }
+                    for (scheme, name, hint, swatch) in schemes {
+                        button {
+                            key: "{name}",
+                            class: theme::MENU_ITEM,
+                            onclick: move |_| {
+                                app_data.write().color_scheme = scheme;
+                            },
+                            span { class: "size-4 rounded-full ring-2 ring-white/10 {swatch}" }
+                            span { class: "flex-1 flex flex-col",
+                                span { class: "text-slate-100 font-medium", "{name}" }
+                                span { class: "text-xs text-slate-500", "{hint}" }
+                            }
+                            if current == scheme {
+                                Check { size: 16, class: "text-accent" }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

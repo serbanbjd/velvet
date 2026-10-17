@@ -189,3 +189,102 @@ pub fn AlertCircle(props: IconProps) -> Element {
         line { x1: "12", y1: "16", x2: "12.01", y2: "16" }
     })
 }
+
+#[component]
+pub fn SendIcon(props: IconProps) -> Element {
+    svg_wrap(props.size, props.class, rsx! {
+        path { d: "M14.536 21.686a.5.5 0 0 0 .937-.024l6.5-19a.496.496 0 0 0-.635-.635l-19 6.5a.5.5 0 0 0-.024.937l7.93 3.18a2 2 0 0 1 1.112 1.11z" }
+        path { d: "m21.854 2.147-10.94 10.939" }
+    })
+}
+
+#[component]
+pub fn SaveIcon(props: IconProps) -> Element {
+    svg_wrap(props.size, props.class, rsx! {
+        path { d: "M15.2 3a2 2 0 0 1 1.4.6l3.8 3.8a2 2 0 0 1 .6 1.4V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z" }
+        path { d: "M17 21v-7a1 1 0 0 0-1-1H8a1 1 0 0 0-1 1v7" }
+        path { d: "M7 3v4a1 1 0 0 0 1 1h7" }
+    })
+}
+
+#[component]
+pub fn SettingsIcon(props: IconProps) -> Element {
+    svg_wrap(props.size, props.class, rsx! {
+        path { d: "M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z" }
+        circle { cx: "12", cy: "12", r: "3" }
+    })
+}
+
+#[component]
+pub fn CopyIcon(props: IconProps) -> Element {
+    svg_wrap(props.size, props.class, rsx! {
+        rect { width: "14", height: "14", x: "8", y: "8", rx: "2", ry: "2" }
+        path { d: "M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" }
+    })
+}
+
+#[component]
+pub fn SearchIcon(props: IconProps) -> Element {
+    svg_wrap(props.size, props.class, rsx! {
+        circle { cx: "11", cy: "11", r: "8" }
+        path { d: "m21 21-4.3-4.3" }
+    })
+}
+
+#[component]
+pub fn Folder(props: IconProps) -> Element {
+    svg_wrap(props.size, props.class, rsx! {
+        path { d: "M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z" }
+    })
+}
+
+#[component]
+pub fn Info(props: IconProps) -> Element {
+    svg_wrap(props.size, props.class, rsx! {
+        circle { cx: "12", cy: "12", r: "10" }
+        path { d: "M12 16v-4" }
+        path { d: "M12 8h.01" }
+    })
+}
+
+#[component]
+pub fn CloudUpload(props: IconProps) -> Element {
+    svg_wrap(props.size, props.class, rsx! {
+        path { d: "M12 13v8" }
+        path { d: "M4 14.899A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 2.5 8.242" }
+        path { d: "m8 17 4-4 4 4" }
+    })
+}
+
+#[component]
+pub fn CodeIcon(props: IconProps) -> Element {
+    svg_wrap(props.size, props.class, rsx! {
+        path { d: "m16 18 6-6-6-6" }
+        path { d: "m8 6-6 6 6 6" }
+    })
+}
+
+#[component]
+pub fn Inbox(props: IconProps) -> Element {
+    svg_wrap(props.size, props.class, rsx! {
+        path { d: "M22 12h-6l-2 3h-4l-2-3H2" }
+        path { d: "M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z" }
+    })
+}
+
+/// The Velvet brand mark: a "V" built from two facets.
+#[component]
+pub fn VelvetLogo(props: IconProps) -> Element {
+    rsx! {
+        svg {
+            xmlns: "http://www.w3.org/2000/svg",
+            width: "{props.size}",
+            height: "{props.size}",
+            "viewBox": "0 0 24 24",
+            fill: "none",
+            class: if let Some(c) = props.class { "{c}" },
+            path { d: "M4 4L12 20L20 4H15L12 10L9 4H4Z", fill: "currentColor", "fill-opacity": "0.9" }
+            path { d: "M12 20L15 14L12 10L9 14L12 20Z", fill: "currentColor", "fill-opacity": "0.5" }
+        }
+    }
+}

@@ -1,11 +1,19 @@
 use dioxus::prelude::*;
 use dioxus::html::HasFileData;
 use crate::icons::*;
+use crate::theme;
 use crate::engine::format::parse_json_or_yaml;
 use crate::engine::openapi::parse_openapi;
 use crate::engine::postman::{is_postman_collection, parse_postman};
 use crate::engine::insomnia::{is_insomnia_collection, parse_insomnia};
 use crate::engine::models::{AppData, Environment};
+
+#[derive(Clone, Copy, PartialEq)]
+enum ImportMode {
+    File,
+    Url,
+    Raw,
+}
 
 #[component]
 pub fn ImportModal(on_close: EventHandler<()>) -> Element {
@@ -15,6 +23,7 @@ pub fn ImportModal(on_close: EventHandler<()>) -> Element {
     let mut error_message = use_signal(|| Option::<String>::None);
     let mut is_loading = use_signal(|| false);
     let mut hovered = use_signal(|| false);
+    let mut import_mode = use_signal(|| ImportMode::File);
 
     let mut handle_import = move |content: String, url: Option<String>| {
         // Sniff the format from a JSON-or-YAML parse of the content so
@@ -77,149 +86,191 @@ pub fn ImportModal(on_close: EventHandler<()>) -> Element {
         });
     };
 
+    let mode = *import_mode.read();
+    let tab_class = |active: bool| if active {
+        "flex items-center gap-2 px-1 pb-3 -mb-px border-b-2 border-accent text-accent-ink text-sm font-medium"
+    } else {
+        "flex items-center gap-2 px-1 pb-3 -mb-px border-b-2 border-transparent text-slate-400 hover:text-slate-200 text-sm font-medium transition-colors"
+    };
+
     rsx! {
         div {
-            class: "fixed inset-0 bg-slate-900/80 backdrop-blur-sm z-50 flex items-center justify-center p-4",
+            class: theme::MODAL_BACKDROP,
             onclick: move |_| on_close.call(()),
             div {
-                class: "bg-slate-800 border border-slate-700 w-full max-w-lg rounded-xl shadow-2xl overflow-hidden flex flex-col",
+                class: "{theme::MODAL_PANEL} max-w-xl",
                 onclick: move |e| e.stop_propagation(),
-                
+
                 // Header
-                div { class: "p-4 border-b border-slate-700 flex items-center justify-between bg-slate-800/50",
-                    div { class: "flex items-center gap-2",
-                        Upload { size: 20, class: "text-blue-500" }
-                        h3 { class: "font-bold text-sm text-slate-100", "Import Collection" }
+                div { class: "px-6 py-4 border-b border-edge flex items-center justify-between",
+                    div { class: "flex items-center gap-3",
+                        div { class: "size-8 rounded-lg bg-accent/15 text-accent flex items-center justify-center",
+                            Upload { size: 18 }
+                        }
+                        h3 { class: "font-semibold text-base text-slate-100", "Import Collection" }
                     }
                     button {
-                        class: "text-slate-400 hover:text-white transition-colors",
+                        class: theme::ICON_BUTTON,
                         onclick: move |_| on_close.call(()),
-                        X { size: 20 }
+                        X { size: 18 }
+                    }
+                }
+
+                // Source tabs
+                div { class: "flex gap-6 px-6 pt-3 border-b border-edge",
+                    button {
+                        class: tab_class(mode == ImportMode::File),
+                        onclick: move |_| { import_mode.set(ImportMode::File); error_message.set(None); },
+                        File { size: 16 }
+                        "File"
+                    }
+                    button {
+                        class: tab_class(mode == ImportMode::Url),
+                        onclick: move |_| { import_mode.set(ImportMode::Url); error_message.set(None); },
+                        Link { size: 16 }
+                        "URL"
+                    }
+                    button {
+                        class: tab_class(mode == ImportMode::Raw),
+                        onclick: move |_| { import_mode.set(ImportMode::Raw); error_message.set(None); },
+                        CodeIcon { size: 16 }
+                        "Raw Text"
                     }
                 }
 
                 // Body
-                div { class: "p-6 flex flex-col gap-6",
-                    // File Upload
-                    div {
-                        class: format!(
-                            "border-2 border-dashed rounded-lg p-8 flex flex-col items-center justify-center gap-3 transition-colors group cursor-pointer {}",
-                            if *hovered.read() { "border-blue-500 bg-blue-500/10" } else { "border-slate-700 hover:border-blue-500/50" }
-                        ),
-                        ondragover: move |e| {
-                            e.prevent_default();
-                            hovered.set(true);
-                        },
-                        ondragleave: move |_| hovered.set(false),
-                        ondrop: move |e| async move {
-                            e.prevent_default();
-                            hovered.set(false);
-                            for file in e.files() {
-                                if let Ok(contents) = file.read_string().await {
-                                    handle_import(contents, None);
-                                }
-                            }
-                        },
-                        onclick: move |_| {
-                            // Trigger the hidden file input
-                        },
+                div { class: "p-6 flex flex-col gap-4",
+                    match mode {
+                        ImportMode::File => rsx! {
+                            div {
+                                class: format!(
+                                    "relative border-2 border-dashed rounded-xl px-8 py-10 flex flex-col items-center justify-center gap-3 transition-colors group {}",
+                                    if *hovered.read() { "border-accent bg-accent/10" } else { "border-edge hover:border-accent/50 bg-panel" }
+                                ),
+                                ondragover: move |e| {
+                                    e.prevent_default();
+                                    hovered.set(true);
+                                },
+                                ondragleave: move |_| hovered.set(false),
+                                ondrop: move |e| async move {
+                                    e.prevent_default();
+                                    hovered.set(false);
+                                    for file in e.files() {
+                                        if let Ok(contents) = file.read_string().await {
+                                            handle_import(contents, None);
+                                        }
+                                    }
+                                },
 
-                        // Hidden file input
-                        input {
-                            r#type: "file",
-                            accept: ".json,.yaml,.yml",
-                            multiple: false,
-                            class: "hidden",
-                            id: "file-upload",
-                            onchange: move |e| async move {
-                                for file in e.files() {
-                                    if let Ok(contents) = file.read_string().await {
-                                        handle_import(contents, None);
+                                // Hidden file input
+                                input {
+                                    r#type: "file",
+                                    accept: ".json,.yaml,.yml",
+                                    multiple: false,
+                                    class: "hidden",
+                                    id: "file-upload",
+                                    onchange: move |e| async move {
+                                        for file in e.files() {
+                                            if let Ok(contents) = file.read_string().await {
+                                                handle_import(contents, None);
+                                            }
+                                        }
+                                    }
+                                }
+
+                                label {
+                                    r#for: "file-upload",
+                                    class: "flex flex-col items-center justify-center gap-3 cursor-pointer text-center",
+                                    div { class: "size-14 rounded-full bg-accent/15 text-accent flex items-center justify-center group-hover:scale-105 transition-transform",
+                                        CloudUpload { size: 26 }
+                                    }
+                                    p { class: "text-base font-semibold text-slate-100", "Drag and drop a file here" }
+                                    p { class: "text-sm text-slate-400",
+                                        "or "
+                                        span { class: "text-accent-ink hover:underline", "browse your computer" }
+                                    }
+                                    p { class: "text-xs text-slate-500 max-w-sm leading-relaxed",
+                                        "Supported: OpenAPI JSON / YAML, Postman Collection v2.1, Insomnia v4 / v5 export"
                                     }
                                 }
                             }
-                        }
-
-                        label {
-                            r#for: "file-upload",
-                            class: "flex flex-col items-center justify-center gap-3 cursor-pointer",
-                            Upload { size: 32, class: if *hovered.read() { "text-blue-500" } else { "text-slate-500 group-hover:text-blue-500" } }
-                            p { class: "text-xs text-slate-400 text-center",
-                                "Drag and drop or "
-                                span { class: "text-blue-500 hover:underline", "click to browse" }
-                                br {}
-                                "OpenAPI "
-                                span { class: "text-slate-200", "JSON" }
-                                " / "
-                                span { class: "text-slate-200", "YAML" }
-                                ", Postman "
-                                span { class: "text-slate-200", "Collection v2.1" }
-                                " or Insomnia "
-                                span { class: "text-slate-200", "v4 / v5 export" }
+                        },
+                        ImportMode::Url => rsx! {
+                            label { class: "flex flex-col gap-2",
+                                span { class: theme::SECTION_LABEL, "Collection or spec URL" }
+                                input {
+                                    autocorrect: "off",
+                                    autocapitalize: "off",
+                                    spellcheck: false,
+                                    autofocus: true,
+                                    class: "{theme::INPUT_MONO} py-2.5",
+                                    placeholder: "https://api.example.com/openapi.json",
+                                    r#type: "text",
+                                    value: "{import_url}",
+                                    oninput: move |e| import_url.set(e.value()),
+                                    onkeydown: move |e| {
+                                        if e.key() == Key::Enter {
+                                            fetch_and_import(());
+                                        }
+                                    }
+                                }
+                                span { class: "text-xs text-slate-500", "Collections imported from a URL can be refreshed later from the folder menu." }
                             }
-                        }
-                    }
-
-                    // URL Import
-                    div { class: "flex flex-col gap-2",
-                        label { class: "text-xs font-bold text-slate-500 uppercase tracking-wider", "Import from URL" }
-                        div { class: "flex gap-2",
-                            input {
-                                autocorrect: "off",
-                                autocapitalize: "off",
-                                spellcheck: false,
-                                class: "flex-1 bg-slate-900 border border-slate-700 rounded-lg text-sm px-3 py-2 text-slate-200 focus:ring-1 focus:ring-blue-500 focus:border-blue-500 outline-none",
-                                placeholder: "https://api.example.com/openapi.json",
-                                r#type: "text",
-                                value: "{import_url}",
-                                oninput: move |e| import_url.set(e.value())
+                        },
+                        ImportMode::Raw => rsx! {
+                            label { class: "flex flex-col gap-2",
+                                span { class: theme::SECTION_LABEL, "Paste collection content" }
+                                textarea {
+                                    autocorrect: "off",
+                                    autocapitalize: "off",
+                                    spellcheck: false,
+                                    autofocus: true,
+                                    class: "{theme::INPUT_MONO} min-h-[220px] resize-y text-[13px]",
+                                    placeholder: "Paste OpenAPI, Postman, or Insomnia collection JSON / YAML…",
+                                    value: "{import_content}",
+                                    oninput: move |e| import_content.set(e.value())
+                                }
                             }
-                        }
-                    }
-
-                    // Raw Content Import
-                    div { class: "flex flex-col gap-2",
-                        label { class: "text-xs font-bold text-slate-500 uppercase tracking-wider", "Paste Collection Content" }
-                        textarea {
-                            autocorrect: "off",
-                            autocapitalize: "off",
-                            spellcheck: false,
-                            class: "w-full bg-slate-900 border border-slate-700 rounded-lg text-sm px-3 py-2 text-slate-200 focus:ring-1 focus:ring-blue-500 focus:border-blue-500 outline-none min-h-[120px] font-mono",
-                            placeholder: "Paste OpenAPI, Postman, or Insomnia collection JSON / YAML...",
-                            value: "{import_content}",
-                            oninput: move |e| import_content.set(e.value())
-                        }
+                        },
                     }
 
                     if let Some(error) = error_message.read().as_ref() {
-                        div { class: "text-red-400 text-xs bg-red-400/10 p-2 rounded border border-red-400/20",
-                            "{error}"
+                        div { class: "flex items-start gap-2 text-rose-300 text-sm bg-rose-500/10 px-3 py-2.5 rounded-lg border border-rose-500/30",
+                            AlertCircle { size: 16, class: "shrink-0 mt-0.5" }
+                            span { "{error}" }
                         }
                     }
                 }
 
                 // Footer
-                div { class: "p-4 border-t border-slate-700 flex justify-end gap-3 bg-slate-800/50",
+                div { class: "px-6 py-4 border-t border-edge flex justify-end gap-3 bg-panel",
                     button {
-                        class: "px-4 py-2 text-sm font-medium text-slate-400 hover:text-slate-200",
+                        class: theme::BUTTON_GHOST,
                         onclick: move |_| on_close.call(()),
                         "Cancel"
                     }
-                    button {
-                        class: "bg-blue-600 hover:bg-blue-500 text-white px-5 py-2 rounded-lg text-sm font-bold disabled:opacity-50 flex items-center gap-2",
-                        disabled: *is_loading.read(),
-                        onclick: move |_| {
-                            let content = import_content.read().clone();
-                            if !content.is_empty() {
-                                handle_import(content, None);
+                    if mode != ImportMode::File {
+                        button {
+                            class: theme::BUTTON_PRIMARY,
+                            disabled: *is_loading.read(),
+                            onclick: move |_| {
+                                if mode == ImportMode::Raw {
+                                    let content = import_content.read().clone();
+                                    if content.trim().is_empty() {
+                                        error_message.set(Some("Paste a collection first".to_string()));
+                                    } else {
+                                        handle_import(content, None);
+                                    }
+                                } else {
+                                    fetch_and_import(());
+                                }
+                            },
+                            if *is_loading.read() {
+                                span { class: "size-4 rounded-full border-2 border-white/30 border-t-white animate-spin" }
+                                "Importing…"
                             } else {
-                                fetch_and_import(());
+                                "Import"
                             }
-                        },
-                        if *is_loading.read() {
-                             "Importing..."
-                        } else {
-                             "Import"
                         }
                     }
                 }

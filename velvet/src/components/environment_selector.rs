@@ -1,5 +1,7 @@
 use dioxus::prelude::*;
 use crate::engine::models::{AppData, AppView, Workspace};
+use crate::icons::*;
+use crate::theme;
 
 #[component]
 pub fn EnvironmentSelector() -> Element {
@@ -8,82 +10,79 @@ pub fn EnvironmentSelector() -> Element {
     let mut is_dropdown_open = use_signal(|| false);
 
     let active_env = app_data.read().environments.iter().find(|e| e.is_active).cloned();
+    let has_active = active_env.is_some();
     let env_name = active_env.map(|e| e.name).unwrap_or_else(|| "No Environment".to_string());
-
-    let get_color_class = |name: &str| {
-        let colors = ["bg-green-500", "bg-yellow-500", "bg-blue-500", "bg-slate-500", "bg-purple-500", "bg-pink-500"];
-        let hash = name.chars().fold(0, |acc, c| acc + c as usize);
-        colors[hash % colors.len()]
+    let active_dot_color = if has_active { theme::env_dot_class(&env_name) } else { "bg-slate-600" };
+    let trigger_ring = if *is_dropdown_open.read() {
+        "border-accent ring-2 ring-accent/20"
+    } else {
+        "border-edge hover:border-slate-500"
     };
 
-    let active_dot_color = get_color_class(&env_name);
-
     rsx! {
-        div { class: "relative z-20",
-            div { class: "relative",
+        div { class: "relative",
+            button {
+                class: "flex items-center gap-2 bg-raised pl-3 pr-2 h-9 rounded-lg border transition-colors {trigger_ring}",
+                onclick: move |_| is_dropdown_open.toggle(),
+                span { class: "size-2 rounded-full {active_dot_color}" }
+                span { class: if has_active { "text-sm font-medium text-slate-100" } else { "text-sm text-slate-400" }, "{env_name}" }
+                ChevronDown { size: 16, class: "text-slate-400" }
+            }
+            if *is_dropdown_open.read() {
                 div {
-                    class: "flex items-center gap-1.5 bg-slate-900 px-2 py-1 rounded-md border border-blue-600 ring-2 ring-blue-600/20 cursor-pointer",
-                    onclick: move |_| {
-                        let current = is_dropdown_open.read().clone();
-                        is_dropdown_open.set(!current);
-                    },
-                    div { class: "w-1.5 h-1.5 rounded-full {active_dot_color}" }
-                    span { class: "text-[0.65rem] font-medium text-slate-200", "{env_name}" }
-                    div {
-                        class: "text-slate-400 w-3 h-3 ml-0.5 flex items-center justify-center",
-                        dangerous_inner_html: r#"<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>"#
-                    }
+                    class: "fixed inset-0 z-40",
+                    onclick: move |_| is_dropdown_open.set(false),
                 }
-                if *is_dropdown_open.read() {
-                    div { class: "absolute right-0 mt-2 w-64 bg-slate-900 border border-slate-700 rounded-lg shadow-2xl overflow-hidden z-30",
-                        div { class: "py-1",
-                            for env in app_data.read().environments.iter().cloned() {
-                                {
-                                    let is_active = env.is_active;
-                                    let env_name_clone = env.name.clone();
-                                    let dot_color = get_color_class(&env.name);
-                                    rsx! {
-                                        div {
-                                            class: format!("flex items-center justify-between px-3 py-2 cursor-pointer transition-colors {}", if is_active { "bg-blue-600/10 hover:bg-blue-600/20" } else { "hover:bg-slate-800" }),
-                                            onclick: move |_| {
-                                                let mut data = app_data.write();
-                                                for e in data.environments.iter_mut() {
-                                                    e.is_active = e.name == env_name_clone;
-                                                }
-                                                is_dropdown_open.set(false);
-                                            },
-                                            div { class: "flex items-center gap-3",
-                                                div { class: "w-2 h-2 rounded-full {dot_color}" }
-                                                span { class: format!("text-sm {}", if is_active { "font-medium text-slate-100" } else { "text-slate-300" }), "{env.name}" }
-                                            }
-                                            if is_active {
-                                                div {
-                                                    class: "text-blue-500 w-4 h-4 flex items-center justify-center",
-                                                    dangerous_inner_html: r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>"#
-                                                }
-                                            }
+                div { class: "absolute right-0 mt-2 w-64 z-50 overflow-hidden {theme::MENU}",
+                    button {
+                        class: theme::MENU_ITEM,
+                        onclick: move |_| {
+                            for e in app_data.write().environments.iter_mut() {
+                                e.is_active = false;
+                            }
+                            is_dropdown_open.set(false);
+                        },
+                        span { class: "size-2 rounded-full bg-slate-600" }
+                        span { class: "flex-1 text-slate-400", "No Environment" }
+                        if !has_active {
+                            Check { size: 16, class: "text-accent" }
+                        }
+                    }
+                    for (i, env) in app_data.read().environments.iter().cloned().enumerate() {
+                        {
+                            let is_active = env.is_active;
+                            let dot_color = theme::env_dot_class(&env.name);
+                            rsx! {
+                                button {
+                                    key: "{i}",
+                                    class: format!("{} {}", theme::MENU_ITEM, if is_active { "bg-accent/10" } else { "" }),
+                                    onclick: move |_| {
+                                        for (j, e) in app_data.write().environments.iter_mut().enumerate() {
+                                            e.is_active = j == i;
                                         }
+                                        is_dropdown_open.set(false);
+                                    },
+                                    span { class: "size-2 rounded-full {dot_color}" }
+                                    span { class: if is_active { "flex-1 truncate font-medium text-slate-100" } else { "flex-1 truncate" }, "{env.name}" }
+                                    if is_active {
+                                        Check { size: 16, class: "text-accent" }
                                     }
                                 }
                             }
                         }
-                        div {
-                            class: "border-t border-slate-700 p-2",
-                            button {
-                                class: "w-full flex items-center gap-2 px-2 py-1.5 text-xs font-medium text-slate-400 hover:text-white hover:bg-slate-800 rounded transition-colors text-left",
-                                onclick: move |_| {
-                                    let active_index = app_data.read().environments.iter().position(|e| e.is_active);
-                                    let mut ws = workspace.write();
-                                    ws.selected_env_index = active_index;
-                                    ws.active_view = AppView::Environments;
-                                    is_dropdown_open.set(false);
-                                },
-                                div {
-                                    class: "w-4 h-4 flex items-center justify-center",
-                                    dangerous_inner_html: r#"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>"#
-                                }
-                                "Manage Environments..."
-                            }
+                    }
+                    div { class: "border-t border-edge mt-1 pt-1",
+                        button {
+                            class: format!("{} text-slate-400", theme::MENU_ITEM),
+                            onclick: move |_| {
+                                let active_index = app_data.read().environments.iter().position(|e| e.is_active);
+                                let mut ws = workspace.write();
+                                ws.selected_env_index = active_index.or(if app_data.read().environments.is_empty() { None } else { Some(0) });
+                                ws.active_view = AppView::Environments;
+                                is_dropdown_open.set(false);
+                            },
+                            SettingsIcon { size: 16 }
+                            "Manage Environments…"
                         }
                     }
                 }

@@ -3,6 +3,7 @@ use dioxus::desktop::muda::accelerator::{Accelerator, Code, CMD_OR_CTRL};
 use dioxus::desktop::muda::{Menu, MenuItem, PredefinedMenuItem, Submenu};
 
 mod icons;
+mod theme;
 mod engine;
 mod components;
 
@@ -13,6 +14,7 @@ use crate::components::tab_list::TabList;
 use crate::components::workbench::Workbench;
 use crate::components::response_viewer::ResponseViewer;
 use crate::components::environment_manager::EnvironmentManager;
+use crate::components::top_bar::TopBar;
 
 /// Id of the "Close Tab" menu item. dioxus' `use_muda_event_handler` matches
 /// on this to close the active tab instead of the window.
@@ -144,8 +146,8 @@ fn App() -> Element {
             next_tab_id,
             active_view: AppView::Collections,
             selected_env_index: None,
-            sidebar_width: 256.0,
-            response_height: 300.0,
+            sidebar_width: 272.0,
+            response_height: 320.0,
         }
     });
     use_context_provider(|| workspace);
@@ -215,49 +217,51 @@ fn App() -> Element {
     });
 
     let active_view = workspace.read().active_view.clone();
+    let data_theme = app_data.read().color_scheme.data_theme();
 
     rsx! {
         Stylesheet { href: asset!("/assets/tailwind.css") }
-        div { class: "h-screen w-screen flex flex-col bg-slate-900 text-slate-100 font-sans",
-            div { 
-                class: "flex-1 flex overflow-hidden",
-                onmousemove: move |e| {
-                    match *resizing_state.read() {
-                        ResizingState::Sidebar => {
-                            workspace.write().sidebar_width = (e.client_coordinates().x as f64).clamp(150.0, 600.0);
-                        },
-                        ResizingState::Response { initial_y, initial_height } => {
-                            let delta_y = e.client_coordinates().y as f64 - initial_y;
-                            workspace.write().response_height = (initial_height - delta_y).clamp(100.0, 600.0);
-                        },
-                        ResizingState::None => {}
-                    }
-                },
-                onmouseup: move |_| {
-                    resizing_state.set(ResizingState::None);
-                },
-                Sidebar { 
-                    on_resize: move |_| resizing_state.set(ResizingState::Sidebar)
-                },
-                div { class: "flex-1 flex flex-col min-w-0 bg-slate-900",
-                    if active_view == AppView::Collections {
-                        TabList {
-                            on_new_tab: move |_| {
-                                workspace.write().add_tab(RequestState::new(HttpMethod::GET), None);
-                            }                        }
-                        Workbench {}
-                        ResponseViewer {
-                            on_resize: move |e: MouseEvent| {
-                                let h = workspace.read().response_height;
-                                resizing_state.set(ResizingState::Response { 
-                                    initial_y: e.client_coordinates().y as f64,
-                                    initial_height: h 
-                                });
-                            }
+        div {
+            class: "h-screen w-screen flex overflow-hidden bg-canvas text-slate-200 font-sans text-sm antialiased select-none",
+            "data-theme": "{data_theme}",
+            onmousemove: move |e| {
+                match *resizing_state.read() {
+                    ResizingState::Sidebar => {
+                        workspace.write().sidebar_width = (e.client_coordinates().x as f64).clamp(200.0, 600.0);
+                    },
+                    ResizingState::Response { initial_y, initial_height } => {
+                        let delta_y = e.client_coordinates().y as f64 - initial_y;
+                        workspace.write().response_height = (initial_height - delta_y).clamp(120.0, 800.0);
+                    },
+                    ResizingState::None => {}
+                }
+            },
+            onmouseup: move |_| {
+                resizing_state.set(ResizingState::None);
+            },
+            Sidebar {
+                on_resize: move |_| resizing_state.set(ResizingState::Sidebar)
+            },
+            div { class: "flex-1 flex flex-col min-w-0 bg-canvas",
+                TopBar {}
+                if active_view == AppView::Collections {
+                    TabList {
+                        on_new_tab: move |_| {
+                            workspace.write().add_tab(RequestState::new(HttpMethod::GET), None);
                         }
-                    } else if active_view == AppView::Environments {
-                        EnvironmentManager {}
                     }
+                    Workbench {}
+                    ResponseViewer {
+                        on_resize: move |e: MouseEvent| {
+                            let h = workspace.read().response_height;
+                            resizing_state.set(ResizingState::Response {
+                                initial_y: e.client_coordinates().y as f64,
+                                initial_height: h
+                            });
+                        }
+                    }
+                } else if active_view == AppView::Environments {
+                    EnvironmentManager {}
                 }
             }
         }

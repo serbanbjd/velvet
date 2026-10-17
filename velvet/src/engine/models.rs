@@ -89,6 +89,26 @@ pub struct AppData {
     pub active_tab_id: usize,
     #[serde(default)]
     pub next_tab_id: usize,
+    #[serde(default)]
+    pub color_scheme: ColorScheme,
+}
+
+/// Accent palette for the UI. Both come from the Stitch design export; the
+/// value is written to the app root as `data-theme` (see `tailwind.css`).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Default)]
+pub enum ColorScheme {
+    #[default]
+    Velvet,
+    Nord,
+}
+
+impl ColorScheme {
+    pub fn data_theme(&self) -> &'static str {
+        match self {
+            ColorScheme::Velvet => "velvet",
+            ColorScheme::Nord => "nord",
+        }
+    }
 }
 
 fn default_workspace_name() -> String {
@@ -117,6 +137,7 @@ impl Default for AppData {
             tabs: Vec::new(),
             active_tab_id: 0,
             next_tab_id: 0,
+            color_scheme: ColorScheme::default(),
         }
     }
 }

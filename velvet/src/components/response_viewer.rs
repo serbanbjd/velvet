@@ -1,5 +1,8 @@
 use dioxus::prelude::*;
+use dioxus::document::eval;
 use crate::engine::models::Workspace;
+use crate::icons::*;
+use crate::theme;
 
 pub fn highlight_json(json: &str) -> String {
     static RE_STRING: once_cell::sync::Lazy<regex::Regex> = once_cell::sync::Lazy::new(|| regex::Regex::new(r#"(".*?")\s*:"#).unwrap());
@@ -9,10 +12,10 @@ pub fn highlight_json(json: &str) -> String {
 
     let escaped_json = html_escape::encode_text(json).into_owned();
 
-    let res = RE_STRING.replace_all(&escaped_json, r#"<span class="text-blue-400">$1</span>:"#).to_string();
-    let res = RE_VAL.replace_all(&res, r#": <span class="text-green-400">$1</span>"#).to_string();
-    let res = RE_NUM.replace_all(&res, r#": <span class="text-orange-400">$1</span>"#).to_string();
-    let res = RE_BOOL.replace_all(&res, r#": <span class="text-purple-400">$1</span>"#).to_string();
+    let res = RE_STRING.replace_all(&escaped_json, r#"<span class="text-sky-300">$1</span>:"#).to_string();
+    let res = RE_VAL.replace_all(&res, r#": <span class="text-emerald-400">$1</span>"#).to_string();
+    let res = RE_NUM.replace_all(&res, r#": <span class="text-amber-400">$1</span>"#).to_string();
+    let res = RE_BOOL.replace_all(&res, r#": <span class="text-accent-ink">$1</span>"#).to_string();
     res
 }
 
@@ -21,36 +24,64 @@ pub fn ResponseViewer(on_resize: EventHandler<MouseEvent>) -> Element {
     let workspace = use_context::<Signal<Workspace>>();
     let ws_read = workspace.read();
     let response_height = ws_read.response_height;
-    let selected_tab = ws_read.tabs.iter().find(|t| t.id == ws_read.active_tab_id);
+    let selected_tab = ws_read.tabs.iter().find(|t| t.id == ws_read.active_tab_id).cloned();
+    drop(ws_read);
     let mut active_mode = use_signal(|| "Pretty");
     let mut search_query = use_signal(|| String::new());
+    let mut is_copied = use_signal(|| false);
 
-    // We'll use JS interop for clipboard since it's simple enough in this app or just fake it visually
-    let mut copy_status = use_signal(|| "Copy");
-
-    let response = selected_tab.and_then(|t| t.request.response.clone());
+    let response = selected_tab.as_ref().and_then(|t| t.request.response.clone());
+    let is_loading = selected_tab.as_ref().map(|t| t.request.is_loading).unwrap_or(false);
 
     rsx! {
-        div { 
-            class: "border-t border-slate-700 bg-slate-800 flex flex-col relative",
+        div {
+            class: "border-t border-edge bg-panel flex flex-col relative shrink-0",
             style: "height: {response_height}px",
-            div { 
-                class: "absolute -top-1 left-0 w-full h-2 cursor-row-resize hover:bg-blue-500/50 transition-colors z-[100]",
+            div {
+                class: "absolute -top-1 left-0 w-full h-2 cursor-row-resize hover:bg-accent/40 transition-colors z-[100]",
                 onmousedown: move |e| {
                     on_resize.call(e);
                 },
             }
-            div { class: "flex justify-between items-center p-2 border-b border-slate-700 bg-slate-900/50 text-sm",
-                div { class: "flex items-center space-x-4",
-                    div { class: "font-bold text-slate-300", "Response" }
-                    if response.is_some() {
-                        div { class: "flex space-x-2",
+            div { class: "flex items-center justify-between gap-4 h-12 px-5 border-b border-edge shrink-0",
+                if let Some(res) = &response {
+                    div { class: "flex items-center gap-5 text-xs",
+                        div { class: "flex items-center gap-2",
+                            span { class: theme::SECTION_LABEL, "Status" }
+                            span { class: "px-2 py-0.5 rounded border font-mono font-semibold {theme::status_pill_class(res.status)}",
+                                if res.status == 0 { "Error" } else { "{res.status} {res.status_text}" }
+                            }
+                        }
+                        div { class: "flex items-center gap-2",
+                            span { class: theme::SECTION_LABEL, "Time" }
+                            span { class: "font-mono text-slate-200", "{theme::format_duration(res.time_ms)}" }
+                        }
+                        div { class: "flex items-center gap-2",
+                            span { class: theme::SECTION_LABEL, "Size" }
+                            span { class: "font-mono text-slate-200", "{theme::format_size(res.size_bytes)}" }
+                        }
+                    }
+                    div { class: "flex items-center gap-2",
+                        div { class: "relative",
+                            SearchIcon { size: 14, class: "absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-500 pointer-events-none" }
+                            input {
+                                autocorrect: "off",
+                                autocapitalize: "off",
+                                spellcheck: false,
+                                class: "w-40 bg-canvas border border-edge text-slate-200 placeholder:text-slate-500 rounded-md pl-8 pr-2 py-1.5 text-xs outline-none transition-colors focus:border-accent focus:ring-2 focus:ring-accent/20",
+                                placeholder: "Search",
+                                value: "{search_query}",
+                                oninput: move |evt| search_query.set(evt.value())
+                            }
+                        }
+                        div { class: "flex items-center gap-0.5 p-0.5 rounded-lg bg-canvas border border-edge",
                             for mode in ["Pretty", "Raw", "Preview"] {
                                 {
                                     let is_active = *active_mode.read() == mode;
                                     rsx! {
                                         button {
-                                            class: format!("px-2 py-1 rounded text-xs {}", if is_active { "bg-blue-600/30 text-blue-400" } else { "text-slate-400 hover:text-slate-200 hover:bg-slate-700" }),
+                                            key: "{mode}",
+                                            class: if is_active { "px-3 py-1 rounded-md text-xs font-semibold bg-accent text-white" } else { "px-3 py-1 rounded-md text-xs font-medium text-slate-400 hover:text-slate-100 transition-colors" },
                                             onclick: move |_| active_mode.set(mode),
                                             "{mode}"
                                         }
@@ -58,96 +89,101 @@ pub fn ResponseViewer(on_resize: EventHandler<MouseEvent>) -> Element {
                                 }
                             }
                         }
-                    }
-                }
-
-                if let Some(res) = &response {
-                    div { class: "flex items-center space-x-4",
-                        input {
-                            autocorrect: "off",
-                            autocapitalize: "off",
-                            spellcheck: false,
-                            class: "bg-slate-800 border border-slate-700 text-slate-300 px-2 py-1 text-xs rounded focus:outline-none focus:border-blue-500 w-32",
-                            placeholder: "Search...",
-                            value: "{search_query}",
-                            oninput: move |evt| search_query.set(evt.value())
-                        }
-                        button {
-                            class: "px-2 py-1 rounded text-xs text-slate-400 hover:text-slate-200 hover:bg-slate-700 flex items-center gap-1",
-                            onclick: move |_| {
-                                copy_status.set("Copied!");
-                                let mut status = copy_status;
-                                spawn(async move {
-                                    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
-                                    status.set("Copy");
-                                });
-                            },
-                            "{copy_status}"
-                        }
-                        div { class: "flex space-x-4 text-xs font-mono ml-4",
-                            span { class: if res.status >= 200 && res.status < 300 { "text-green-400" } else { "text-red-400" },
-                                "Status: {res.status} {res.status_text}"
+                        {
+                            let body = res.body.clone();
+                            rsx! {
+                                button {
+                                    class: format!("{} {}", theme::ICON_BUTTON, if *is_copied.read() { "!text-emerald-400" } else { "" }),
+                                    title: if *is_copied.read() { "Copied" } else { "Copy response body" },
+                                    onclick: move |_| {
+                                        let js_value = serde_json::to_string(&body).unwrap_or_else(|_| "\"\"".to_string());
+                                        // navigator.clipboard is not available in every webview, so fall
+                                        // back to a hidden textarea + execCommand.
+                                        let _ = eval(&format!(r#"
+                                            const text = {js_value};
+                                            const fallback = () => {{
+                                                const ta = document.createElement('textarea');
+                                                ta.value = text;
+                                                ta.style.position = 'fixed';
+                                                ta.style.opacity = '0';
+                                                document.body.appendChild(ta);
+                                                ta.select();
+                                                document.execCommand('copy');
+                                                document.body.removeChild(ta);
+                                            }};
+                                            if (navigator.clipboard && navigator.clipboard.writeText) {{
+                                                navigator.clipboard.writeText(text).catch(fallback);
+                                            }} else {{
+                                                fallback();
+                                            }}
+                                        "#));
+                                        is_copied.set(true);
+                                        spawn(async move {
+                                            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                                            is_copied.set(false);
+                                        });
+                                    },
+                                    if *is_copied.read() { Check { size: 16 } } else { CopyIcon { size: 16 } }
+                                }
                             }
-                            span { class: "text-slate-400", "Time: {res.time_ms}ms" }
-                            span { class: "text-slate-400", "Size: {res.size_bytes} B" }
                         }
                     }
                 } else {
-                    div { class: "flex space-x-4 text-xs font-mono",
-                        span { class: "text-slate-500", "No Response" }
-                    }
+                    span { class: "text-sm font-semibold text-slate-300", "Response" }
                 }
             }
-            div { class: "flex-1 p-4 font-mono text-sm overflow-auto text-slate-300",
-                if let Some(tab) = selected_tab {
-                    if tab.request.is_loading {
-                        div { class: "flex items-center justify-center h-full text-slate-400 space-x-2",
-                            div { class: "animate-spin rounded-full h-8 w-8 border-b-2 border-blue-500" }
-                            span { "Loading..." }
-                        }
-                    } else if let Some(res) = &response {
-                        match *active_mode.read() {
-                            "Pretty" => {
-                                let body_text = &res.body;
-                                let display_text = if let Ok(json) = serde_json::from_str::<serde_json::Value>(body_text) {
-                                    serde_json::to_string_pretty(&json).unwrap_or_else(|_| body_text.clone())
-                                } else {
-                                    body_text.clone()
-                                };
-                                let q = search_query.read().clone();
-                                let final_html = if !q.is_empty() && display_text.contains(&q) {
-                                    let safe_q = html_escape::encode_text(&q).into_owned();
-                                    let escaped_body = highlight_json(&display_text);
-                                    escaped_body.replace(&safe_q, &format!("<mark class=\"bg-yellow-500/50 text-white rounded px-1\">{}</mark>", safe_q))
-                                } else {
-                                    highlight_json(&display_text)
-                                };
+            div { class: "flex-1 min-h-0 overflow-auto font-mono text-[13px] leading-relaxed text-slate-300 select-text",
+                if selected_tab.is_none() {
+                    div { class: "h-full flex items-center justify-center font-sans text-sm text-slate-500", "No tab selected." }
+                } else if is_loading {
+                    div { class: "h-full flex items-center justify-center gap-3 font-sans text-sm text-slate-400",
+                        span { class: "size-5 rounded-full border-2 border-accent/30 border-t-accent animate-spin" }
+                        "Sending request…"
+                    }
+                } else if let Some(res) = &response {
+                    match *active_mode.read() {
+                        "Pretty" => {
+                            let body_text = &res.body;
+                            let display_text = if let Ok(json) = serde_json::from_str::<serde_json::Value>(body_text) {
+                                serde_json::to_string_pretty(&json).unwrap_or_else(|_| body_text.clone())
+                            } else {
+                                body_text.clone()
+                            };
+                            let q = search_query.read().clone();
+                            let final_html = if !q.is_empty() && display_text.contains(&q) {
+                                let safe_q = html_escape::encode_text(&q).into_owned();
+                                let escaped_body = highlight_json(&display_text);
+                                escaped_body.replace(&safe_q, &format!("<mark class=\"bg-amber-400/40 text-white rounded-sm\">{}</mark>", safe_q))
+                            } else {
+                                highlight_json(&display_text)
+                            };
 
-                                rsx! {
-                                    pre { class: "whitespace-pre-wrap break-all", dangerous_inner_html: "{final_html}" }
+                            rsx! {
+                                pre { class: "px-5 py-4 whitespace-pre-wrap break-all", dangerous_inner_html: "{final_html}" }
+                            }
+                        },
+                        "Raw" => {
+                            rsx! {
+                                pre { class: "px-5 py-4 whitespace-pre-wrap break-all", "{res.body}" }
+                            }
+                        },
+                        "Preview" => {
+                            rsx! {
+                                iframe {
+                                    class: "w-full h-full bg-white",
+                                    srcdoc: "{res.body}",
+                                    "sandbox": ""
                                 }
-                            },
-                            "Raw" => {
-                                rsx! {
-                                    pre { class: "whitespace-pre-wrap break-all", "{res.body}" }
-                                }
-                            },
-                            "Preview" => {
-                                rsx! {
-                                    iframe {
-                                        class: "w-full h-full bg-transparent rounded",
-                                        srcdoc: "{res.body}",
-                                        "sandbox": ""
-                                    }
-                                }
-                            },
-                            _ => rsx! { div {} }
-                        }
-                    } else {
-                        div { class: "text-slate-500 flex items-center justify-center h-full", "Send a request to see the response here." }
+                            }
+                        },
+                        _ => rsx! { div {} }
                     }
                 } else {
-                    div { class: "text-slate-500 flex items-center justify-center h-full", "No tab selected." }
+                    div { class: "h-full flex flex-col items-center justify-center gap-2 font-sans text-sm text-slate-500",
+                        SendIcon { size: 28, class: "text-slate-600" }
+                        span { "Send a request to see the response here" }
+                        span { class: "text-xs text-slate-600", "Press Enter in the URL bar to send" }
+                    }
                 }
             }
         }
