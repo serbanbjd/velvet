@@ -44,5 +44,5 @@ git tag vx.y.z && git push origin vx.y.z
 
 for example 
 ```bash
-git tag v0.3.3 && git push origin v0.3.3
+git tag v0.4.12 && git push origin v0.4.12
 ```
