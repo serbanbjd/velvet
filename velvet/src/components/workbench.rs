@@ -59,6 +59,7 @@ pub fn Workbench() -> Element {
     let mut app_data = use_context::<Signal<AppData>>();
     let client = use_context::<reqwest::Client>();
     let mut is_save_open = use_signal(|| false);
+    let mut just_saved = use_signal(|| false);
     let mut active_sub_tab = use_signal(|| "Params");
     let mut raw_format = use_signal(|| (usize::MAX, None::<bool>));
     let ws_read = workspace.read();
@@ -124,7 +125,13 @@ pub fn Workbench() -> Element {
                 });
                 match saved_path {
                     Some(path) => {
-                        replace_request(&mut data.collections, &path, request);
+                        if replace_request(&mut data.collections, &path, request) {
+                            just_saved.set(true);
+                            spawn(async move {
+                                tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+                                just_saved.set(false);
+                            });
+                        }
                     }
                     // The saved entry is gone (deleted elsewhere): save it anew.
                     None => is_save_open.set(true),
@@ -245,8 +252,13 @@ pub fn Workbench() -> Element {
                     class: "{theme::BUTTON_SECONDARY} h-10",
                     title: if is_saved { "Save changes to the collection (Ctrl/Cmd+S)" } else { "Save to a collection (Ctrl/Cmd+S)" },
                     onclick: move |_| save.call(()),
-                    "Save"
-                    SaveIcon { size: 16 }
+                    if *just_saved.read() {
+                        "Saved"
+                        Check { size: 16, class: "text-emerald-400" }
+                    } else {
+                        "Save"
+                        SaveIcon { size: 16 }
+                    }
                 }
             }
 
