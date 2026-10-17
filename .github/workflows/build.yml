@@ -83,6 +83,9 @@ jobs:
 
       - name: Build bundle
         working-directory: velvet
+        env:
+          # Tag builds show the tag as the app version (see velvet/build.rs).
+          VELVET_VERSION: ${{ startsWith(inputs.ref, 'refs/tags/v') && inputs.release_tag || '' }}
         run: dx bundle --release ${{ runner.os == 'Linux' && '--package-types appimage' || '' }} 2>&1
 
       - name: Package (Linux)

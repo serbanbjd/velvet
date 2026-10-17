@@ -3,8 +3,13 @@ use crate::engine::models::{AppData, ColorScheme};
 use crate::icons::*;
 use crate::theme;
 
+/// The released version, e.g. "0.5.0". Set by build.rs from the git tag or
+/// Cargo.toml.
+const APP_VERSION: &str = env!("VELVET_VERSION");
+
 /// Gear button in the top bar opening app-wide preferences. For now this is
-/// the accent color scheme (the two palettes from the Stitch design).
+/// the accent color scheme (the two palettes from the Stitch design), with the
+/// app version in the footer.
 #[component]
 pub fn SettingsMenu() -> Element {
     let mut app_data = use_context::<Signal<AppData>>();
@@ -47,6 +52,10 @@ pub fn SettingsMenu() -> Element {
                                 Check { size: 16, class: "text-accent" }
                             }
                         }
+                    }
+                    div { class: "border-t border-edge mt-1 pt-2 pb-1.5 px-3 flex items-center justify-between text-xs",
+                        span { class: "text-slate-500", "Velvet" }
+                        span { class: "font-mono text-slate-400", title: "App version", "v{APP_VERSION}" }
                     }
                 }
             }
