@@ -19,6 +19,8 @@ use crate::components::top_bar::TopBar;
 /// Id of the "Close Tab" menu item. dioxus' `use_muda_event_handler` matches
 /// on this to close the active tab instead of the window.
 const CLOSE_TAB_MENU_ID: &str = "velvet-close-tab";
+/// Id of the "Save Request" menu item (Cmd/Ctrl+S).
+const SAVE_REQUEST_MENU_ID: &str = "velvet-save-request";
 
 /// Mirrors dioxus' default desktop menu bar, but swaps the built-in
 /// "Close Window" item (which natively binds Cmd/Ctrl+W to closing the
@@ -62,7 +64,17 @@ fn build_menu_bar() -> Menu {
         ])
         .unwrap();
 
-    menu.append_items(&[&window_menu, &edit_menu]).unwrap();
+    let request_menu = Submenu::new("Request", true);
+    request_menu
+        .append_items(&[&MenuItem::with_id(
+            SAVE_REQUEST_MENU_ID,
+            "Save Request",
+            true,
+            Some(Accelerator::new(Some(CMD_OR_CTRL), Code::KeyS)),
+        )])
+        .unwrap();
+
+    menu.append_items(&[&window_menu, &edit_menu, &request_menu]).unwrap();
 
     #[cfg(target_os = "macos")]
     {
@@ -148,6 +160,7 @@ fn App() -> Element {
             selected_env_index: None,
             sidebar_width: 272.0,
             response_height: 320.0,
+            save_requests: 0,
         }
     });
     use_context_provider(|| workspace);
@@ -156,6 +169,8 @@ fn App() -> Element {
         if event.id().0 == CLOSE_TAB_MENU_ID {
             let active_tab_id = workspace.read().active_tab_id;
             workspace.write().close_tab(active_tab_id);
+        } else if event.id().0 == SAVE_REQUEST_MENU_ID {
+            workspace.write().save_requests += 1;
         }
     });
 

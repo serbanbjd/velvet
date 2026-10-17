@@ -266,6 +266,61 @@ pub fn retarget_request_tabs(tabs: &mut [Tab], old: &(String, String), new: Opti
     }
 }
 
+/// What tabs use to address the item at `index_path`.
+enum TabTarget {
+    Folder(String),
+    Request((String, String)),
+}
+
+fn tab_target(items: &[CollectionItem], index_path: &[usize]) -> Option<TabTarget> {
+    match item_at(items, index_path)? {
+        CollectionItem::Folder { .. } => folder_name_path(items, index_path).map(TabTarget::Folder),
+        CollectionItem::Request(name, _) => {
+            let parent = folder_name_path(items, &index_path[..index_path.len() - 1])?;
+            Some(TabTarget::Request((parent, name.clone())))
+        }
+    }
+}
+
+/// Re-points tabs that addressed `before` (computed before a change) at the
+/// item now at `after_path`, or turns them into drafts when it's gone.
+fn retarget(items: &[CollectionItem], tabs: &mut [Tab], before: Option<TabTarget>, after_path: Option<&[usize]>) {
+    let after = after_path.and_then(|p| tab_target(items, p));
+    match (before, after) {
+        (Some(TabTarget::Folder(old)), Some(TabTarget::Folder(new))) => retarget_folder_tabs(tabs, &old, Some(&new)),
+        (Some(TabTarget::Folder(old)), _) => retarget_folder_tabs(tabs, &old, None),
+        (Some(TabTarget::Request(old)), Some(TabTarget::Request(new))) => retarget_request_tabs(tabs, &old, Some(new)),
+        (Some(TabTarget::Request(old)), _) => retarget_request_tabs(tabs, &old, None),
+        (None, _) => {}
+    }
+}
+
+/// [`rename_item`], keeping open tabs attached.
+pub fn rename_item_and_tabs(items: &mut Vec<CollectionItem>, tabs: &mut [Tab], index_path: &[usize], new_name: &str) -> bool {
+    let before = tab_target(items, index_path);
+    let renamed = rename_item(items, index_path, new_name);
+    if renamed {
+        retarget(items, tabs, before, Some(index_path));
+    }
+    renamed
+}
+
+/// [`remove_item`]; tabs that were open on it become unsaved drafts.
+pub fn remove_item_and_tabs(items: &mut Vec<CollectionItem>, tabs: &mut [Tab], index_path: &[usize]) -> Option<CollectionItem> {
+    let before = tab_target(items, index_path);
+    let removed = remove_item(items, index_path)?;
+    retarget(items, tabs, before, None);
+    Some(removed)
+}
+
+/// [`move_item`], keeping open tabs attached.
+pub fn move_item_and_tabs(items: &mut Vec<CollectionItem>, tabs: &mut [Tab], from: &[usize], to_folder: &[usize]) -> Result<Vec<usize>, MoveError> {
+    let before = tab_target(items, from);
+    let new_path = move_item(items, from, to_folder)?;
+    retarget(items, tabs, before, Some(&new_path));
+    Ok(new_path)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -366,6 +421,21 @@ mod tests {
 
         retarget_folder_tabs(&mut tabs, "Identity/Users", None);
         assert_eq!(tabs[0].collection_ref, None);
+    }
+
+    #[test]
+    fn rename_and_move_keep_tabs_attached() {
+        let mut items = tree();
+        let mut tabs = vec![tab(1, "Auth/Users", "Get"), tab(2, "Auth", "Login")];
+        assert!(rename_item_and_tabs(&mut items, &mut tabs, &[0], "Identity"));
+        assert_eq!(tabs[0].collection_ref, Some(("Identity/Users".to_string(), "Get".to_string())));
+
+        move_item_and_tabs(&mut items, &mut tabs, &[0, 0], &[1]).unwrap();
+        assert_eq!(tabs[1].collection_ref, Some(("Orders".to_string(), "Login".to_string())));
+
+        remove_item_and_tabs(&mut items, &mut tabs, &[0]);
+        assert_eq!(tabs[0].collection_ref, None);
+        assert_eq!(tabs[1].collection_ref, Some(("Orders".to_string(), "Login".to_string())));
     }
 
     #[test]

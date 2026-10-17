@@ -344,6 +344,9 @@ pub struct Workspace {
     pub selected_env_index: Option<usize>,
     pub sidebar_width: f64,
     pub response_height: f64,
+    /// Bumped by the Ctrl/Cmd+S menu item; the workbench saves the active
+    /// tab whenever it changes.
+    pub save_requests: u64,
 }
 
 impl Workspace {
@@ -524,101 +527,6 @@ pub fn add_item_to_path(items: &mut Vec<CollectionItem>, target_path: &str, curr
     false
 }
 
-pub fn update_request_at_path(items: &mut Vec<CollectionItem>, folder_path: &str, current_path: &str, req_name: &str, updated_req: RequestState) -> bool {
-    let mut parts = folder_path.strip_prefix(if current_path.is_empty() { "" } else { current_path }).unwrap_or(folder_path).trim_start_matches('/').splitn(2, '/');
-    let next_folder = parts.next().unwrap_or("");
-    let remaining_path = parts.next().unwrap_or("");
-
-    for item in items.iter_mut() {
-        if let CollectionItem::Folder { name, items: folder_items, .. } = item {
-            if name == next_folder {
-                if remaining_path.is_empty() {
-                    for child in folder_items.iter_mut() {
-                        if let CollectionItem::Request(n, r) = child {
-                            if *n == req_name {
-                                *r = updated_req;
-                                return true;
-                            }
-                        }
-                    }
-                } else {
-                    let next_current_path = if current_path.is_empty() { name.clone() } else { format!("{}/{}", current_path, name) };
-                    return update_request_at_path(folder_items, folder_path, &next_current_path, req_name, updated_req);
-                }
-            }
-        }
-    }
-    false
-}
-
-pub fn rename_folder_at_index_path(
-    items: &mut Vec<CollectionItem>,
-    index_path: &[usize],
-    new_name: String,
-) -> bool {
-    if index_path.is_empty() {
-        return false;
-    }
-    let idx = index_path[0];
-    if idx >= items.len() {
-        return false;
-    }
-    if index_path.len() == 1 {
-        if let CollectionItem::Folder { name, .. } = &mut items[idx] {
-            *name = new_name;
-            return true;
-        }
-        return false;
-    }
-    if let CollectionItem::Folder { items: sub_items, .. } = &mut items[idx] {
-        return rename_folder_at_index_path(sub_items, &index_path[1..], new_name);
-    }
-    false
-}
-
-pub fn delete_folder_at_index_path(
-    items: &mut Vec<CollectionItem>,
-    index_path: &[usize],
-) -> bool {
-    if index_path.is_empty() {
-        return false;
-    }
-    let idx = index_path[0];
-    if idx >= items.len() {
-        return false;
-    }
-    if index_path.len() == 1 {
-        if matches!(items[idx], CollectionItem::Folder { .. }) {
-            items.remove(idx);
-            return true;
-        }
-        return false;
-    }
-    if let CollectionItem::Folder { items: sub_items, .. } = &mut items[idx] {
-        return delete_folder_at_index_path(sub_items, &index_path[1..]);
-    }
-    false
-}
-
-pub fn get_folder_name_at_index_path(
-    items: &[CollectionItem],
-    index_path: &[usize],
-) -> Option<String> {
-    if index_path.is_empty() {
-        return None;
-    }
-    let idx = index_path[0];
-    if let Some(CollectionItem::Folder { name, items: sub_items, .. }) = items.get(idx) {
-        if index_path.len() == 1 {
-            Some(name.clone())
-        } else {
-            get_folder_name_at_index_path(sub_items, &index_path[1..])
-        }
-    } else {
-        None
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -754,6 +662,7 @@ mod tests {
             selected_env_index: None,
             sidebar_width: 256.0,
             response_height: 300.0,
+            save_requests: 0,
         }
     }
 
@@ -799,141 +708,6 @@ mod tests {
         assert_eq!(workspace.tabs.len(), 2);
     }
 
-    #[test]
-    fn rename_folder_root_by_index() {
-        let mut items = vec![
-            CollectionItem::Folder { name: "A".to_string(), items: vec![], source_url: None },
-            CollectionItem::Folder { name: "A".to_string(), items: vec![], source_url: None },
-        ];
-        assert!(rename_folder_at_index_path(&mut items, &[1], "B".to_string()));
-        // index 0 is untouched
-        assert!(matches!(&items[0], CollectionItem::Folder { name, .. } if name == "A"));
-        // index 1 is renamed
-        assert!(matches!(&items[1], CollectionItem::Folder { name, .. } if name == "B"));
-    }
-
-    #[test]
-    fn rename_folder_nested_by_index() {
-        let mut items = vec![
-            CollectionItem::Folder {
-                name: "Root".to_string(),
-                items: vec![
-                    CollectionItem::Folder { name: "Child".to_string(), items: vec![], source_url: None },
-                ],
-                source_url: None,
-            },
-        ];
-        assert!(rename_folder_at_index_path(&mut items, &[0, 0], "NewChild".to_string()));
-        if let CollectionItem::Folder { items: children, .. } = &items[0] {
-            assert!(matches!(&children[0], CollectionItem::Folder { name, .. } if name == "NewChild"));
-        } else {
-            panic!("expected folder");
-        }
-    }
-
-    #[test]
-    fn rename_folder_out_of_bounds_returns_false() {
-        let mut items = vec![
-            CollectionItem::Folder { name: "A".to_string(), items: vec![], source_url: None },
-        ];
-        assert!(!rename_folder_at_index_path(&mut items, &[5], "B".to_string()));
-    }
-
-    #[test]
-    fn rename_folder_empty_path_returns_false() {
-        let mut items = vec![
-            CollectionItem::Folder { name: "A".to_string(), items: vec![], source_url: None },
-        ];
-        assert!(!rename_folder_at_index_path(&mut items, &[], "B".to_string()));
-    }
-
-    #[test]
-    fn rename_folder_returns_false_on_request() {
-        let mut items = vec![
-            CollectionItem::Request("MyReq".to_string(), RequestState::new(HttpMethod::GET)),
-        ];
-        assert!(!rename_folder_at_index_path(&mut items, &[0], "NewName".to_string()));
-    }
-
-    #[test]
-    fn delete_folder_root_by_index() {
-        let mut items = vec![
-            CollectionItem::Folder { name: "A".to_string(), items: vec![], source_url: None },
-            CollectionItem::Folder { name: "B".to_string(), items: vec![], source_url: None },
-        ];
-        assert!(delete_folder_at_index_path(&mut items, &[0]));
-        assert_eq!(items.len(), 1);
-        assert!(matches!(&items[0], CollectionItem::Folder { name, .. } if name == "B"));
-    }
-
-    #[test]
-    fn delete_folder_same_name_siblings_uses_index() {
-        let mut items = vec![
-            CollectionItem::Folder { name: "A".to_string(), items: vec![], source_url: None },
-            CollectionItem::Folder { name: "A".to_string(), items: vec![], source_url: None },
-        ];
-        // delete the first "A" by index
-        assert!(delete_folder_at_index_path(&mut items, &[0]));
-        assert_eq!(items.len(), 1);
-        assert!(matches!(&items[0], CollectionItem::Folder { name, .. } if name == "A"));
-    }
-
-    #[test]
-    fn delete_folder_nested_by_index() {
-        let mut items = vec![
-            CollectionItem::Folder {
-                name: "Root".to_string(),
-                items: vec![
-                    CollectionItem::Folder { name: "Child".to_string(), items: vec![], source_url: None },
-                ],
-                source_url: None,
-            },
-        ];
-        assert!(delete_folder_at_index_path(&mut items, &[0, 0]));
-        if let CollectionItem::Folder { items: children, .. } = &items[0] {
-            assert!(children.is_empty());
-        } else {
-            panic!("expected folder");
-        }
-    }
-
-    #[test]
-    fn delete_folder_out_of_bounds_returns_false() {
-        let mut items = vec![
-            CollectionItem::Folder { name: "A".to_string(), items: vec![], source_url: None },
-        ];
-        assert!(!delete_folder_at_index_path(&mut items, &[5]));
-    }
-
-    #[test]
-    fn get_folder_name_root() {
-        let items = vec![
-            CollectionItem::Folder { name: "Alpha".to_string(), items: vec![], source_url: None },
-        ];
-        assert_eq!(get_folder_name_at_index_path(&items, &[0]), Some("Alpha".to_string()));
-    }
-
-    #[test]
-    fn get_folder_name_nested() {
-        let items = vec![
-            CollectionItem::Folder {
-                name: "Root".to_string(),
-                items: vec![
-                    CollectionItem::Folder { name: "Sub".to_string(), items: vec![], source_url: None },
-                ],
-                source_url: None,
-            },
-        ];
-        assert_eq!(get_folder_name_at_index_path(&items, &[0, 0]), Some("Sub".to_string()));
-    }
-
-    #[test]
-    fn get_folder_name_out_of_bounds() {
-        let items = vec![
-            CollectionItem::Folder { name: "A".to_string(), items: vec![], source_url: None },
-        ];
-        assert_eq!(get_folder_name_at_index_path(&items, &[9]), None);
-    }
 }
 
 pub fn split_url(url: &str) -> (String, Vec<(String, String)>) {
