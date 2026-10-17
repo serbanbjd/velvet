@@ -1,6 +1,7 @@
 use dioxus::prelude::*;
 use crate::engine::models::{AppData, Workspace};
 use crate::icons::*;
+use crate::theme;
 
 #[component]
 pub fn EnvironmentManager() -> Element {
@@ -8,48 +9,67 @@ pub fn EnvironmentManager() -> Element {
     let mut workspace = use_context::<Signal<Workspace>>();
 
     let selected_index = workspace.read().selected_env_index;
-    let data = app_data.read().clone();
+    let selected_env = selected_index.and_then(|idx| app_data.read().environments.get(idx).cloned());
 
-    let (env_name, total_vars, is_active) = if let Some(idx) = selected_index {
-        if let Some(env) = data.environments.get(idx) {
-            (env.name.clone(), env.variables.len(), env.is_active)
-        } else {
-            ("No Environment Selected".to_string(), 0, false)
-        }
-    } else {
-        ("No Environment Selected".to_string(), 0, false)
+    let Some(env) = selected_env else {
+        return rsx! {
+            div { class: "flex-1 flex flex-col items-center justify-center gap-3 text-slate-500",
+                div { class: "size-12 rounded-full bg-raised flex items-center justify-center",
+                    Layers { size: 22, class: "text-slate-400" }
+                }
+                p { "Select an environment from the sidebar, or create one with +" }
+            }
+        };
     };
+    let idx = selected_index.unwrap_or_default();
+    let env_name = env.name.clone();
+    let is_active = env.is_active;
+    let total_vars = env.variables.len();
+    let dot_color = theme::env_dot_class(&env.name);
+
+    // HashMap order changes as keys are added; sort so rows don't jump around.
+    let mut variables: Vec<(String, String)> = env.variables.into_iter().collect();
+    variables.sort_by(|a, b| a.0.cmp(&b.0));
 
     rsx! {
-        div { class: "flex-1 flex flex-col bg-slate-900 overflow-hidden",
-            header { class: "flex items-center justify-between px-6 py-4 border-b border-slate-700 h-16 shrink-0 bg-slate-800/50",
-                div { class: "flex items-center gap-2 text-sm",
-                    span { class: "text-slate-400", "Environments" }
-                    ChevronRight { size: 16, class: "text-slate-600".to_owned() }
-                    span { class: "font-medium text-slate-100", "{env_name}" }
-                }
-                div { class: "flex items-center gap-3",
-                    button {
-                        class: format!("px-4 py-1.5 rounded-lg text-sm font-bold flex items-center gap-2 transition-all {}", if is_active { "bg-blue-600 text-white" } else { "bg-slate-700 text-slate-300 hover:bg-slate-600" }),
-                        onclick: move |_| {
-                            if let Some(idx) = selected_index {
-                                let mut d = app_data.write();
-                                for (i, e) in d.environments.iter_mut().enumerate() {
-                                    e.is_active = i == idx;
+        div { class: "flex-1 flex flex-col min-h-0 bg-canvas",
+            div { class: "flex-1 overflow-y-auto px-8 py-7",
+                div { class: "flex items-start justify-between gap-6 mb-6",
+                    div { class: "flex-1 min-w-0",
+                        div { class: "group flex items-center gap-3",
+                            span { class: "size-2.5 rounded-full shrink-0 {dot_color}" }
+                            input {
+                                autocorrect: "off",
+                                autocapitalize: "off",
+                                spellcheck: false,
+                                class: "flex-1 min-w-0 max-w-md text-xl font-bold bg-transparent text-slate-100 outline-none border-b-2 border-transparent hover:border-edge focus:border-accent transition-colors pb-0.5",
+                                value: "{env_name}",
+                                placeholder: "Environment name",
+                                oninput: move |evt| {
+                                    if let Some(env) = app_data.write().environments.get_mut(idx) {
+                                        env.name = evt.value();
+                                    }
                                 }
                             }
-                        },
-                        if is_active {
-                            CircleCheck { size: 16 }
-                        } else {
-                            Circle { size: 16 }
+                            Pencil { size: 14, class: "text-slate-600 group-hover:text-slate-400 shrink-0 transition-colors" }
                         }
-                        if is_active { "Active" } else { "Set Active" }
+                        p { class: "mt-1.5 ml-5.5 text-sm text-slate-400", "Manage environment-specific variables and their values." }
                     }
-                    button {
-                        class: "px-3 py-1.5 rounded-lg text-sm font-bold flex items-center gap-2 transition-all bg-slate-700 text-red-400 hover:bg-red-500/20",
-                        onclick: move |_| {
-                            if let Some(idx) = selected_index {
+                    div { class: "flex items-center gap-2 shrink-0",
+                        button {
+                            class: if is_active { theme::BUTTON_PRIMARY } else { theme::BUTTON_SECONDARY },
+                            onclick: move |_| {
+                                for (i, e) in app_data.write().environments.iter_mut().enumerate() {
+                                    e.is_active = i == idx && !is_active;
+                                }
+                            },
+                            title: if is_active { "Click to deactivate" } else { "Use this environment for requests" },
+                            if is_active { CircleCheck { size: 16 } } else { Circle { size: 16 } }
+                            if is_active { "Active" } else { "Set Active" }
+                        }
+                        button {
+                            class: "inline-flex items-center gap-2 px-3 py-2 rounded-md text-sm font-semibold text-rose-400 border border-edge hover:bg-rose-500/10 hover:border-rose-500/40 transition-colors",
+                            onclick: move |_| {
                                 let mut d = app_data.write();
                                 d.environments.remove(idx);
                                 let new_sel = if d.environments.is_empty() {
@@ -59,150 +79,99 @@ pub fn EnvironmentManager() -> Element {
                                 };
                                 drop(d);
                                 workspace.write().selected_env_index = new_sel;
+                            },
+                            Trash2 { size: 16 }
+                            "Delete"
+                        }
+                    }
+                }
+
+                div { class: "rounded-xl border border-edge bg-panel overflow-hidden",
+                    div { class: "grid grid-cols-[minmax(0,2fr)_minmax(0,3fr)_48px] border-b border-edge bg-raised/60 text-xs font-medium text-slate-400",
+                        div { class: "px-5 py-3", "Variable" }
+                        div { class: "px-5 py-3", "Value" }
+                        div {}
+                    }
+                    for (key, value) in variables {
+                        {
+                            let key_for_edit = key.clone();
+                            let key_for_remove = key.clone();
+                            rsx! {
+                                div {
+                                    key: "{key}",
+                                    class: "grid grid-cols-[minmax(0,2fr)_minmax(0,3fr)_48px] items-center border-b border-edge-soft group hover:bg-raised/40 transition-colors",
+                                    div { class: "px-5 py-2.5 font-mono font-semibold text-accent-ink truncate select-text", "{key}" }
+                                    div { class: "px-3 py-1.5",
+                                        input {
+                                            autocorrect: "off",
+                                            autocapitalize: "off",
+                                            spellcheck: false,
+                                            class: "w-full {theme::INPUT_MONO} py-1.5 text-[13px]",
+                                            value: "{value}",
+                                            oninput: move |evt| {
+                                                if let Some(env) = app_data.write().environments.get_mut(idx) {
+                                                    env.variables.insert(key_for_edit.clone(), evt.value());
+                                                }
+                                            }
+                                        }
+                                    }
+                                    button {
+                                        class: "mx-auto p-1.5 rounded text-slate-500 hover:text-rose-400 hover:bg-rose-500/10 opacity-0 group-hover:opacity-100 transition",
+                                        title: "Delete variable",
+                                        onclick: move |_| {
+                                            if let Some(env) = app_data.write().environments.get_mut(idx) {
+                                                env.variables.remove(&key_for_remove);
+                                            }
+                                        },
+                                        Trash2 { size: 16 }
+                                    }
+                                }
                             }
-                        },
-                        Trash2 { size: 16 }
-                        "Delete"
+                        }
+                    }
+                    div { class: "flex items-center gap-2 px-5",
+                        Plus { size: 14, class: "text-slate-500 shrink-0" }
+                        input {
+                            autocorrect: "off",
+                            autocapitalize: "off",
+                            spellcheck: false,
+                            class: "flex-1 bg-transparent py-3 text-sm font-mono text-slate-200 placeholder:text-slate-500 placeholder:font-sans placeholder:italic outline-none",
+                            placeholder: "Add variable… (type a name and press Enter)",
+                            onchange: move |evt| {
+                                let new_key = evt.value().trim().to_string();
+                                if !new_key.is_empty() {
+                                    if let Some(env) = app_data.write().environments.get_mut(idx) {
+                                        env.variables.entry(new_key).or_default();
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                div { class: "mt-10 flex flex-col items-center gap-3 text-center",
+                    div { class: "size-10 rounded-full bg-raised flex items-center justify-center",
+                        Info { size: 18, class: "text-slate-400" }
+                    }
+                    p { class: "text-sm text-slate-500 max-w-md",
+                        "Selecting an environment makes its variables available across all requests in the workspace using the "
+                        code { class: "font-mono text-accent-ink", "{{{{variable_name}}}}" }
+                        " syntax."
                     }
                 }
             }
-            if selected_index.is_some() {
-                div { class: "flex-1 flex flex-col overflow-hidden",
-                    div { class: "flex-1 overflow-y-auto p-6",
-                        div { class: "mb-6",
-                            p { class: "text-xs font-semibold text-slate-500 uppercase tracking-wider mb-1", "Environment Name" }
-                            div { class: "group flex items-center gap-2 mb-3",
-                                input {
-                                    autocorrect: "off",
-                                    autocapitalize: "off",
-                                    spellcheck: false,
-                                    class: "text-xl font-bold bg-transparent text-white focus:outline-none border-b-2 border-transparent focus:border-blue-500 hover:border-slate-600 transition-colors w-full pb-0.5",
-                                    value: "{env_name}",
-                                    placeholder: "Enter environment name...",
-                                    oninput: move |evt| {
-                                        if let Some(idx) = selected_index {
-                                            let mut d = app_data.write();
-                                            if let Some(env) = d.environments.get_mut(idx) {
-                                                env.name = evt.value().clone();
-                                            }
-                                        }
-                                    }
-                                }
-                                Pencil { size: 14, class: "text-slate-600 group-hover:text-slate-400 shrink-0 transition-colors".to_owned() }
-                            }
-                            p { class: "text-sm text-slate-400", "Manage environment-specific variables and their values." }
-                        }
-                        div { class: "bg-slate-800/30 border border-slate-700 rounded-xl overflow-hidden",
-                            table { class: "w-full text-left text-sm",
-                                thead { class: "bg-slate-800/80 border-b border-slate-700",
-                                    tr {
-                                        th { class: "px-4 py-3 font-semibold text-slate-400", "Variable" }
-                                        th { class: "px-4 py-3 font-semibold text-slate-400", "Value" }
-                                        th { class: "px-4 py-3 font-semibold text-slate-400 w-20", "" }
-                                    }
-                                }
-                                tbody { class: "divide-y divide-slate-700/50",
-                                    if let Some(env) = data.environments.get(selected_index.unwrap()) {
-                                        for (key, value) in env.variables.iter() {
-                                            {
-                                                let key_clone = key.clone();
-                                                let key_clone2 = key.clone();
-                                                let val_clone = value.clone();
-                                                let idx = selected_index.unwrap();
-                                                rsx! {
-                                                    tr { class: "hover:bg-white/5 transition-colors group",
-                                                        td { class: "px-4 py-3",
-                                                            input {
-                                                                class: "w-full bg-transparent border-none p-0 focus:ring-0 text-blue-400 font-mono font-bold",
-                                                                value: "{key_clone}",
-                                                                readonly: true,
-                                                            }
-                                                        }
-                                                        td { class: "px-4 py-3",
-                                                            input {
-                                                                autocorrect: "off",
-                                                                autocapitalize: "off",
-                                                                spellcheck: false,
-                                                                class: "w-full bg-slate-800/50 border border-slate-700 rounded px-3 py-1 text-slate-300 font-mono text-xs focus:border-blue-500 focus:ring-1 focus:ring-blue-500",
-                                                                value: "{val_clone}",
-                                                                oninput: move |evt| {
-                                                                    let mut d = app_data.write();
-                                                                    if let Some(env) = d.environments.get_mut(idx) {
-                                                                        env.variables.insert(key_clone.clone(), evt.value().clone());
-                                                                    }
-                                                                }
-                                                            }
-                                                        }
-                                                        td { class: "px-4 py-3 flex justify-end gap-2 opacity-0 group-hover:opacity-100 transition-opacity",
-                                                            button {
-                                                                class: "text-slate-500 hover:text-red-400",
-                                                                onclick: move |_| {
-                                                                    let mut d = app_data.write();
-                                                                    if let Some(env) = d.environments.get_mut(idx) {
-                                                                        env.variables.remove(&key_clone2);
-                                                                    }
-                                                                },
-                                                                Trash2 { size: 18 }
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                    tr {
-                                        td { class: "px-4 py-3",
-                                            input {
-                                                autocorrect: "off",
-                                                autocapitalize: "off",
-                                                spellcheck: false,
-                                                class: "w-full bg-transparent border-none p-0 focus:ring-0 text-slate-500 italic",
-                                                placeholder: "Add variable...",
-                                                onchange: move |evt| {
-                                                    let new_key = evt.value();
-                                                    if !new_key.is_empty() {
-                                                        let mut d = app_data.write();
-                                                        if let Some(idx) = selected_index {
-                                                            if let Some(env) = d.environments.get_mut(idx) {
-                                                                env.variables.insert(new_key, String::new());
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                        td { class: "px-4 py-3" }
-                                        td { class: "px-4 py-3" }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    div { class: "h-32 border-t border-slate-700 bg-slate-800/50 flex flex-col shrink-0",
-                        div { class: "flex items-center justify-between px-6 py-3 border-b border-slate-700 bg-slate-800",
-                            div { class: "flex items-center gap-6",
-                                div { class: "flex items-center gap-2",
-                                    span { class: "text-xs font-bold text-slate-500 uppercase tracking-wider", "Active Scope:" }
-                                    span { class: "px-2 py-0.5 rounded bg-blue-600/20 text-blue-500 text-xs font-bold border border-blue-600/30",
-                                        "Environment ({env_name})"
-                                    }
-                                }
-                                div { class: "flex items-center gap-2",
-                                    span { class: "text-xs font-bold text-slate-500 uppercase tracking-wider", "Total Variables:" }
-                                    span { class: "text-xs font-mono text-slate-300", "{total_vars} defined" }
-                                }
-                            }
-                        }
-                        div { class: "flex-1 p-4 overflow-y-auto flex items-center justify-center",
-                            div { class: "text-center",
-                                p { class: "text-slate-500 text-sm max-w-md", "Variables are available across all requests using the {{variable_name}} syntax." }
-                            }
-                        }
+            div { class: "h-11 shrink-0 flex items-center gap-6 px-8 border-t border-edge bg-panel text-xs",
+                div { class: "flex items-center gap-2",
+                    span { class: theme::SECTION_LABEL, "Active scope" }
+                    if is_active {
+                        span { class: "px-2 py-0.5 rounded bg-accent/15 text-accent-ink font-semibold border border-accent/30", "Environment ({env_name})" }
+                    } else {
+                        span { class: "px-2 py-0.5 rounded bg-raised text-slate-400 border border-edge", "Not active" }
                     }
                 }
-            } else {
-                div { class: "flex-1 flex items-center justify-center",
-                    p { class: "text-slate-500", "Select an environment from the sidebar." }
+                div { class: "flex items-center gap-2",
+                    span { class: theme::SECTION_LABEL, "Total variables" }
+                    span { class: "font-mono text-slate-300", "{total_vars} defined" }
                 }
             }
         }

@@ -1,5 +1,7 @@
 
-pub mod header;
+pub mod top_bar;
+pub mod kv_table;
+pub mod settings_menu;
 pub mod sidebar;
 pub mod tab_list;
 pub mod workbench;
