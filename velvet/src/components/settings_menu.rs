@@ -1,4 +1,7 @@
 use dioxus::prelude::*;
+use std::path::PathBuf;
+use crate::components::data_folder_conflict::DataFolderConflict;
+use crate::components::data_folder_settings::DataFolderSettings;
 use crate::engine::models::{AppData, ColorScheme};
 use crate::icons::*;
 use crate::theme;
@@ -8,12 +11,13 @@ use crate::theme;
 const APP_VERSION: &str = env!("VELVET_VERSION");
 
 /// Gear button in the top bar opening app-wide preferences. For now this is
-/// the accent color scheme (the two palettes from the Stitch design), with the
-/// app version in the footer.
+/// the accent color scheme (the two palettes from the Stitch design) and the
+/// data folder, with the app version in the footer.
 #[component]
 pub fn SettingsMenu() -> Element {
     let mut app_data = use_context::<Signal<AppData>>();
     let mut is_open = use_signal(|| false);
+    let mut conflict: Signal<Option<PathBuf>> = use_signal(|| None);
     let current = app_data.read().color_scheme;
 
     let schemes = [
@@ -34,7 +38,7 @@ pub fn SettingsMenu() -> Element {
                     class: "fixed inset-0 z-40",
                     onclick: move |_| is_open.set(false),
                 }
-                div { class: "absolute right-0 top-full mt-2 w-64 z-50 {theme::MENU}",
+                div { class: "absolute right-0 top-full mt-2 w-80 z-50 {theme::MENU}",
                     div { class: "px-3 pt-2 pb-1.5 {theme::SECTION_LABEL}", "Color scheme" }
                     for (scheme, name, hint, swatch) in schemes {
                         button {
@@ -53,11 +57,15 @@ pub fn SettingsMenu() -> Element {
                             }
                         }
                     }
-                    div { class: "border-t border-edge mt-1 pt-2 pb-1.5 px-3 flex items-center justify-between text-xs",
+                    DataFolderSettings { conflict, on_close_menu: move |_| is_open.set(false) }
+                    div { class: "border-t border-edge pt-2 pb-1.5 px-3 flex items-center justify-between text-xs",
                         span { class: "text-slate-500", "Velvet" }
                         span { class: "font-mono text-slate-400", title: "App version", "v{APP_VERSION}" }
                     }
                 }
+            }
+            if let Some(dir) = conflict.read().clone() {
+                DataFolderConflict { dir, on_close: move |_| conflict.set(None) }
             }
         }
     }

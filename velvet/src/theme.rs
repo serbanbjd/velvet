@@ -115,15 +115,43 @@ pub fn format_duration(ms: u64) -> String {
     }
 }
 
-/// HTML-escapes `text` and wraps every `{{variable}}` in an accent chip, for
-/// the overlay behind the URL input.
-pub fn highlight_variables(text: &str) -> String {
-    static RE_VAR: once_cell::sync::Lazy<regex::Regex> =
-        once_cell::sync::Lazy::new(|| regex::Regex::new(r"\{\{[^{}]*\}\}").unwrap());
-    let escaped = html_escape::encode_text(text).into_owned();
-    RE_VAR
-        .replace_all(&escaped, r#"<span class="text-accent-ink bg-accent/15 rounded-sm">$0</span>"#)
-        .into_owned()
+/// Whether a `{{variable}}` will resolve when the request is sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VarState {
+    Defined,
+    /// Defined, but its value is empty.
+    Empty,
+    /// Not defined anywhere the request can see (or disabled).
+    Missing,
+}
+
+/// Matches `{{name}}` blocks; group 1 is the name.
+pub static VARIABLE_RE: once_cell::sync::Lazy<regex::Regex> =
+    once_cell::sync::Lazy::new(|| regex::Regex::new(r"\{\{([^{}]*)\}\}").unwrap());
+
+/// HTML-escapes `text` and wraps every `{{variable}}` in a chip colored by
+/// its [`VarState`], for the overlay behind the URL input. The
+/// `hovered`-th variable (0-based) is underlined.
+pub fn highlight_variables(text: &str, state_of: impl Fn(&str) -> VarState, hovered: Option<usize>) -> String {
+    let mut html = String::with_capacity(text.len() + 64);
+    let mut last = 0;
+    for (n, caps) in VARIABLE_RE.captures_iter(text).enumerate() {
+        let whole = caps.get(0).expect("match");
+        html.push_str(&html_escape::encode_text(&text[last..whole.start()]));
+        let color = match state_of(caps[1].trim()) {
+            VarState::Defined => "text-accent-ink bg-accent/15",
+            VarState::Empty => "text-amber-300 bg-amber-500/15",
+            VarState::Missing => "text-rose-300 bg-rose-500/20",
+        };
+        let underline = if hovered == Some(n) { " underline decoration-2 underline-offset-4" } else { "" };
+        html.push_str(&format!(
+            r#"<span class="{color} rounded-sm{underline}">{}</span>"#,
+            html_escape::encode_text(whole.as_str())
+        ));
+        last = whole.end();
+    }
+    html.push_str(&html_escape::encode_text(&text[last..]));
+    html
 }
 
 #[cfg(test)]
@@ -145,13 +173,20 @@ mod tests {
 
     #[test]
     fn highlight_variables_wraps_and_escapes() {
-        let html = highlight_variables("{{base_url}}/a?x=<b>");
+        let html = highlight_variables("{{base_url}}/a?x=<b>", |_| VarState::Defined, None);
         assert!(html.starts_with("<span class=\"text-accent-ink bg-accent/15 rounded-sm\">{{base_url}}</span>"));
         assert!(html.ends_with("/a?x=&lt;b&gt;"));
     }
 
     #[test]
+    fn highlight_variables_colors_by_state_and_underlines_hovered() {
+        let html = highlight_variables("{{a}}/{{ b }}", |name| if name == "a" { VarState::Defined } else { VarState::Missing }, Some(1));
+        assert!(html.contains("text-rose-300 bg-rose-500/20 rounded-sm underline"));
+        assert!(!html.starts_with("<span class=\"text-accent-ink bg-accent/15 rounded-sm underline"));
+    }
+
+    #[test]
     fn highlight_variables_leaves_plain_text() {
-        assert_eq!(highlight_variables("https://example.com"), "https://example.com");
+        assert_eq!(highlight_variables("https://example.com", |_| VarState::Defined, None), "https://example.com");
     }
 }

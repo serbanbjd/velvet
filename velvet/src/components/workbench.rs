@@ -2,6 +2,9 @@ use dioxus::prelude::*;
 use dioxus::document::eval;
 use crate::engine::models::{Workspace, AppData, Tab, HttpMethod, CollectionItem, AuthType, ClientAuthMethod, BodyType, MultipartField, split_url, build_url_with_params, sync_path_params};
 use crate::engine::networking::send_request;
+use crate::engine::variables::{lookup, request_scope};
+use crate::components::variable_popover::{go_to_variable, VarHover, VariablePopover};
+use crate::theme::VarState;
 use crate::engine::collections::{find_folder_by_name_path, folder_items, replace_request};
 use crate::components::save_request_modal::SaveRequestModal;
 use crate::components::response_viewer::highlight_json;
@@ -46,6 +49,51 @@ fn sync_url_overlay(tab_id: usize) {
     ));
 }
 
+/// Reports which `{{variable}}` in a URL input (`id="url-input-…"`) the
+/// mouse is over, and Ctrl/Cmd+clicks on one, via `dioxus.send`. Replaces
+/// the handlers of a previous Workbench mount so they never pile up.
+const VARIABLE_HOVER_JS: &str = r#"
+const ctx = document.createElement('canvas').getContext('2d');
+let last = null;
+function hit(e) {
+    const input = e.target;
+    if (!input || !input.id || !input.id.startsWith('url-input-')) return null;
+    const cs = getComputedStyle(input);
+    ctx.font = `${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
+    const rect = input.getBoundingClientRect();
+    const pad = parseFloat(cs.paddingLeft);
+    const x = e.clientX - rect.left - pad + input.scrollLeft;
+    const re = /\{\{([^{}]*)\}\}/g;
+    let m, n = 0;
+    while ((m = re.exec(input.value))) {
+        const start = ctx.measureText(input.value.slice(0, m.index)).width;
+        const end = ctx.measureText(input.value.slice(0, m.index + m[0].length)).width;
+        if (x >= start && x <= end) {
+            return { name: m[1].trim(), occurrence: n, left: rect.left + pad + start - input.scrollLeft, top: rect.bottom };
+        }
+        n++;
+    }
+    return null;
+}
+if (window.__velvetVarHover) {
+    document.removeEventListener('mousemove', window.__velvetVarHover.move);
+    document.removeEventListener('mousedown', window.__velvetVarHover.down, true);
+}
+const move = (e) => {
+    const h = hit(e);
+    const key = h ? h.name + ':' + h.occurrence + ':' + Math.round(h.left) : null;
+    if (key !== last) { last = key; dioxus.send({ kind: 'hover', hit: h }); }
+};
+const down = (e) => {
+    if (!(e.metaKey || e.ctrlKey)) return;
+    const h = hit(e);
+    if (h) { e.preventDefault(); last = null; dioxus.send({ kind: 'jump', hit: h }); }
+};
+window.__velvetVarHover = { move, down };
+document.addEventListener('mousemove', move);
+document.addEventListener('mousedown', down, true);
+"#;
+
 const SUB_TABS: [&str; 5] = ["Params", "Path", "Auth", "Headers", "Body"];
 
 const SELECT: &str = "w-full appearance-none bg-canvas border border-edge text-slate-200 rounded-md pl-3 pr-9 py-2 text-sm outline-none transition-colors focus:border-accent focus:ring-2 focus:ring-accent/20 cursor-pointer";
@@ -73,16 +121,16 @@ pub fn Workbench() -> Element {
             match ws.tabs.iter_mut().find(|t| t.id == active_id) {
                 Some(t) if !t.request.is_loading => {
                     t.request.is_loading = true;
-                    Some(t.request.clone())
+                    Some((t.request.clone(), t.collection_ref.clone()))
                 }
                 _ => None,
             }
         };
-        if let Some(req) = req {
+        if let Some((req, collection_ref)) = req {
             let tab_id = workspace.read().active_tab_id;
             let client = client.clone();
             spawn(async move {
-                let active_env = app_data.read().environments.iter().find(|e| e.is_active).cloned();
+                let active_env = request_scope(&app_data.read(), collection_ref.as_ref());
                 let req_clone = req.clone();
                 let response = send_request(client, req, active_env).await;
 
@@ -150,6 +198,46 @@ pub fn Workbench() -> Element {
         }
     });
 
+    // `{{variable}}` hover in the URL bar. The input sits on top of the
+    // highlighted overlay, so a document-level listener works out which
+    // variable the mouse is over from the text metrics and reports it here.
+    let mut var_hover = use_signal(|| None::<VarHover>);
+    let popover_hovered = use_signal(|| false);
+    let mut hide_generation = use_signal(|| 0u64);
+    use_hook(move || {
+        spawn(async move {
+            let mut listener = dioxus::document::eval(VARIABLE_HOVER_JS);
+            while let Ok(message) = listener.recv::<serde_json::Value>().await {
+                let hit: Option<VarHover> = serde_json::from_value(message["hit"].clone()).ok();
+                match (message["kind"].as_str(), hit) {
+                    (Some("jump"), Some(hit)) => {
+                        var_hover.set(None);
+                        let collection_ref = {
+                            let ws = workspace.read();
+                            ws.tabs.iter().find(|t| t.id == ws.active_tab_id).and_then(|t| t.collection_ref.clone())
+                        };
+                        go_to_variable(app_data, workspace, collection_ref, &hit.name);
+                    }
+                    (_, Some(hit)) => {
+                        *hide_generation.write() += 1;
+                        var_hover.set(Some(hit));
+                    }
+                    (_, None) => {
+                        // Give the mouse a moment to reach the popover.
+                        let generation = *hide_generation.peek() + 1;
+                        hide_generation.set(generation);
+                        spawn(async move {
+                            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                            if *hide_generation.peek() == generation && !*popover_hovered.peek() {
+                                var_hover.set(None);
+                            }
+                        });
+                    }
+                }
+            }
+        });
+    });
+
     let Some(tab) = selected_tab else {
         return rsx! {
             div { class: "flex-1 flex items-center justify-center text-slate-500", "No tab selected" }
@@ -161,7 +249,20 @@ pub fn Workbench() -> Element {
     let method_value = theme::method_label(&method);
     let method_text = theme::method_text_class(&method);
     let method_bg = theme::method_bg_class(&method);
-    let url_html = theme::highlight_variables(&tab.request.url);
+    let hovered = var_hover.read().clone();
+    let url_html = {
+        let data = app_data.read();
+        theme::highlight_variables(
+            &tab.request.url,
+            |name| match lookup(&data, tab.collection_ref.as_ref(), name) {
+                Some(info) if info.value.is_empty() => VarState::Empty,
+                Some(_) => VarState::Defined,
+                None => VarState::Missing,
+            },
+            hovered.as_ref().map(|h| h.occurrence),
+        )
+    };
+    let popover_collection_ref = tab.collection_ref.clone();
     let is_loading = tab.request.is_loading;
 
     let param_count = tab.request.params.len();
@@ -264,6 +365,16 @@ pub fn Workbench() -> Element {
 
             if *is_save_open.read() {
                 SaveRequestModal { on_close: move |_| is_save_open.set(false) }
+            }
+
+            if let Some(hover) = hovered {
+                VariablePopover {
+                    key: "{hover.name}-{hover.occurrence}",
+                    hover,
+                    collection_ref: popover_collection_ref,
+                    popover_hovered,
+                    on_close: move |_| var_hover.set(None),
+                }
             }
 
             // Request section tabs

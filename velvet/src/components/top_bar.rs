@@ -1,5 +1,5 @@
 use dioxus::prelude::*;
-use crate::engine::models::{AppData, AppView, Workspace, update_request_name_at_path};
+use crate::engine::models::{AppData, AppView, CollectionItem, Workspace, update_request_name_at_path};
 use crate::components::environment_selector::EnvironmentSelector;
 use crate::components::settings_menu::SettingsMenu;
 use crate::icons::*;
@@ -18,11 +18,19 @@ pub fn TopBar() -> Element {
     let selected_env_name = ws
         .selected_env_index
         .and_then(|i| app_data.read().environments.get(i).map(|e| e.name.clone()));
+    let selected_collection_name = ws.selected_collection_index.and_then(|i| match app_data.read().collections.get(i) {
+        Some(CollectionItem::Folder { name, .. }) => Some(name.clone()),
+        _ => None,
+    });
     drop(ws);
 
     // Breadcrumb segments before the final (current) item.
     let (trail, current): (Vec<String>, Option<String>) = match active_view {
         AppView::Environments => (vec!["Environments".to_string()], selected_env_name),
+        AppView::CollectionVariables => {
+            let collection_name = selected_collection_name.unwrap_or_default();
+            (vec!["Collections".to_string(), collection_name], Some("Variables".to_string()))
+        }
         AppView::Collections => match &active_tab {
             Some(tab) => {
                 let mut trail = vec!["Collections".to_string()];
