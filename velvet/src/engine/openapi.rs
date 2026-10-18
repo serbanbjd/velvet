@@ -35,6 +35,7 @@ impl FolderBuilder {
             items,
             source_url,
             variables: vec![],
+            auth: Default::default(),
         }
     }
 }

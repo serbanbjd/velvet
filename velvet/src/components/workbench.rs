@@ -1,8 +1,10 @@
 use dioxus::prelude::*;
 use dioxus::document::eval;
-use crate::engine::models::{Workspace, AppData, Tab, HttpMethod, CollectionItem, AuthType, ClientAuthMethod, BodyType, MultipartField, split_url, build_url_with_params, sync_path_params};
+use crate::engine::models::{Workspace, AppData, Tab, HttpMethod, CollectionItem, AuthConfig, AuthType, BodyType, MultipartField, split_url, build_url_with_params, sync_path_params};
 use crate::engine::networking::send_request;
-use crate::engine::variables::{lookup, request_scope};
+use crate::engine::variables::{collection_index_for, lookup, request_auth, request_scope};
+use crate::components::auth_editor::{AuthEdit, AuthEditor};
+use crate::components::inherited_auth_note::InheritedAuthNote;
 use crate::components::variable_popover::{go_to_variable, VarHover, VariablePopover};
 use crate::theme::VarState;
 use crate::engine::collections::{find_folder_by_name_path, folder_items, replace_request};
@@ -96,7 +98,6 @@ document.addEventListener('mousedown', down, true);
 
 const SUB_TABS: [&str; 5] = ["Params", "Path", "Auth", "Headers", "Body"];
 
-const SELECT: &str = "w-full appearance-none bg-canvas border border-edge text-slate-200 rounded-md pl-3 pr-9 py-2 text-sm outline-none transition-colors focus:border-accent focus:ring-2 focus:ring-accent/20 cursor-pointer";
 
 const SEGMENT_ON: &str = "px-3 py-1.5 rounded-md text-xs font-semibold bg-accent text-white shadow";
 const SEGMENT_OFF: &str = "px-3 py-1.5 rounded-md text-xs font-medium text-slate-400 hover:text-slate-100 transition-colors";
@@ -131,6 +132,9 @@ pub fn Workbench() -> Element {
             let client = client.clone();
             spawn(async move {
                 let active_env = request_scope(&app_data.read(), collection_ref.as_ref());
+                let mut req = req;
+                // History entries have no collection, so they keep the resolved auth.
+                req.auth = request_auth(&app_data.read(), collection_ref.as_ref(), &req.auth);
                 let req_clone = req.clone();
                 let response = send_request(client, req, active_env).await;
 
@@ -268,7 +272,7 @@ pub fn Workbench() -> Element {
     let param_count = tab.request.params.len();
     let path_count = tab.request.path_params.len();
     let header_count = tab.request.headers.len();
-    let has_auth = tab.request.auth.auth_type != AuthType::None;
+    let has_auth = request_auth(&app_data.read(), tab.collection_ref.as_ref(), &tab.request.auth).auth_type != AuthType::None;
     let has_body = tab.request.body.body_type != BodyType::None;
 
     let is_saved = tab.collection_ref.is_some();
@@ -471,158 +475,24 @@ pub fn Workbench() -> Element {
                         }
                     },
                     "Auth" => {
-                        let auth = tab.request.auth.clone();
+                        let collection_index = collection_index_for(&app_data.read(), tab.collection_ref.as_ref());
+                        let inherited = request_auth(&app_data.read(), tab.collection_ref.as_ref(), &AuthConfig::inherit());
+                        let collection_name = collection_index.and_then(|i| match app_data.read().collections.get(i) {
+                            Some(CollectionItem::Folder { name, .. }) => Some(name.clone()),
+                            _ => None,
+                        });
                         rsx! {
-                            div { class: "grid grid-cols-[180px_minmax(0,1fr)] gap-x-6 gap-y-4 items-center max-w-3xl",
-                                span { class: "text-slate-300 font-medium", "Type" }
-                                div { class: "relative max-w-xs",
-                                    select {
-                                        class: SELECT,
-                                        value: match auth.auth_type {
-                                            AuthType::None => "None",
-                                            AuthType::Bearer => "Bearer",
-                                            AuthType::Basic => "Basic",
-                                            AuthType::ClientCredentials => "ClientCredentials",
-                                        },
-                                        onchange: move |evt| {
-                                            update_active(workspace, |t| {
-                                                t.request.auth.auth_type = match evt.value().as_str() {
-                                                    "Bearer" => AuthType::Bearer,
-                                                    "Basic" => AuthType::Basic,
-                                                    "ClientCredentials" => AuthType::ClientCredentials,
-                                                    _ => AuthType::None,
-                                                };
-                                            });
-                                        },
-                                        option { value: "None", "No Auth" }
-                                        option { value: "Bearer", "Bearer Token" }
-                                        option { value: "Basic", "Basic Auth" }
-                                        option { value: "ClientCredentials", "OAuth 2.0 Client Credentials" }
-                                    }
-                                    ChevronDown { size: 14, class: "absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none text-slate-400" }
-                                }
-                                match auth.auth_type {
-                                    AuthType::None => rsx! {
-                                        span {}
-                                        p { class: "text-slate-500", "This request does not use any authorization." }
-                                    },
-                                    AuthType::Bearer => rsx! {
-                                        span { class: "text-slate-300 font-medium", "Token" }
-                                        input {
-                                            autocorrect: "off",
-                                            autocapitalize: "off",
-                                            spellcheck: false,
-                                            class: theme::INPUT_MONO,
-                                            placeholder: "{{{{token}}}}",
-                                            value: "{auth.bearer_token}",
-                                            oninput: move |evt| update_active(workspace, |t| t.request.auth.bearer_token = evt.value()),
-                                        }
-                                    },
-                                    AuthType::Basic => rsx! {
-                                        span { class: "text-slate-300 font-medium", "Username" }
-                                        input {
-                                            autocorrect: "off",
-                                            autocapitalize: "off",
-                                            spellcheck: false,
-                                            class: theme::INPUT_MONO,
-                                            value: "{auth.basic_username}",
-                                            oninput: move |evt| update_active(workspace, |t| t.request.auth.basic_username = evt.value()),
-                                        }
-                                        span { class: "text-slate-300 font-medium", "Password" }
-                                        input {
-                                            autocorrect: "off",
-                                            autocapitalize: "off",
-                                            spellcheck: false,
-                                            r#type: "password",
-                                            class: theme::INPUT_MONO,
-                                            value: "{auth.basic_password}",
-                                            oninput: move |evt| update_active(workspace, |t| t.request.auth.basic_password = evt.value()),
-                                        }
-                                    },
-                                    AuthType::ClientCredentials => rsx! {
-                                        span { class: "text-slate-300 font-medium", "Token URL" }
-                                        input {
-                                            autocorrect: "off",
-                                            autocapitalize: "off",
-                                            spellcheck: false,
-                                            placeholder: "https://auth.example.com/oauth/token",
-                                            class: theme::INPUT_MONO,
-                                            value: "{auth.cc_token_url}",
-                                            oninput: move |evt| update_active(workspace, |t| t.request.auth.cc_token_url = evt.value()),
-                                        }
-                                        span { class: "text-slate-300 font-medium", "Client ID" }
-                                        input {
-                                            autocorrect: "off",
-                                            autocapitalize: "off",
-                                            spellcheck: false,
-                                            class: theme::INPUT_MONO,
-                                            value: "{auth.cc_client_id}",
-                                            oninput: move |evt| update_active(workspace, |t| t.request.auth.cc_client_id = evt.value()),
-                                        }
-                                        span { class: "text-slate-300 font-medium", "Client Secret" }
-                                        input {
-                                            autocorrect: "off",
-                                            autocapitalize: "off",
-                                            spellcheck: false,
-                                            r#type: "password",
-                                            class: theme::INPUT_MONO,
-                                            value: "{auth.cc_client_secret}",
-                                            oninput: move |evt| update_active(workspace, |t| t.request.auth.cc_client_secret = evt.value()),
-                                        }
-                                        span { class: "text-slate-300 font-medium", "Scope" }
-                                        input {
-                                            autocorrect: "off",
-                                            autocapitalize: "off",
-                                            spellcheck: false,
-                                            placeholder: "Optional, space-separated",
-                                            class: theme::INPUT_MONO,
-                                            value: "{auth.cc_scope}",
-                                            oninput: move |evt| update_active(workspace, |t| t.request.auth.cc_scope = evt.value()),
-                                        }
-                                        span { class: "text-slate-300 font-medium", "Audience" }
-                                        input {
-                                            autocorrect: "off",
-                                            autocapitalize: "off",
-                                            spellcheck: false,
-                                            placeholder: "Optional",
-                                            class: theme::INPUT_MONO,
-                                            value: "{auth.cc_audience}",
-                                            oninput: move |evt| update_active(workspace, |t| t.request.auth.cc_audience = evt.value()),
-                                        }
-                                        span { class: "text-slate-300 font-medium", "Client authentication" }
-                                        div { class: "relative max-w-sm",
-                                            select {
-                                                class: SELECT,
-                                                value: match auth.cc_client_auth {
-                                                    ClientAuthMethod::BasicHeader => "BasicHeader",
-                                                    ClientAuthMethod::Body => "Body",
-                                                },
-                                                onchange: move |evt| {
-                                                    update_active(workspace, |t| {
-                                                        t.request.auth.cc_client_auth = match evt.value().as_str() {
-                                                            "Body" => ClientAuthMethod::Body,
-                                                            _ => ClientAuthMethod::BasicHeader,
-                                                        };
-                                                    });
-                                                },
-                                                option { value: "BasicHeader", "Send as Basic Auth header" }
-                                                option { value: "Body", "Send client credentials in body" }
-                                            }
-                                            ChevronDown { size: 14, class: "absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none text-slate-400" }
-                                        }
-                                        span {}
-                                        p { class: "flex items-start gap-2 text-xs text-slate-500",
-                                            Info { size: 14, class: "shrink-0 mt-px" }
-                                            "An access token is fetched from the token URL and sent as a Bearer token. Tokens are cached until they expire."
-                                        }
-                                    },
-                                }
+                            AuthEditor {
+                                auth: tab.request.auth.clone(),
+                                allow_inherit: true,
+                                on_edit: move |f: AuthEdit| update_active(workspace, |t| f(&mut t.request.auth)),
+                                InheritedAuthNote { collection_index, collection_name, inherited }
                             }
                         }
                     },
                     "Headers" => {
                         let headers = tab.request.headers.clone();
-                        let auth_active = tab.request.auth.auth_type != AuthType::None;
+                        let auth_active = has_auth;
                         // Authorization headers are overridden by the Auth tab while it is set.
                         let locked: Vec<usize> = if auth_active {
                             headers.iter().enumerate()

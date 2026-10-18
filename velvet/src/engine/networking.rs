@@ -295,7 +295,7 @@ pub async fn send_request(client: reqwest::Client, req: RequestState, active_env
         }
 
         // Skip common authentication headers if a dedicated Auth type is active to avoid conflicts
-        if req.auth.auth_type != AuthType::None {
+        if !matches!(req.auth.auth_type, AuthType::None | AuthType::Inherit) {
             let k_lower = k.to_lowercase();
             if k_lower == "authorization" || k_lower == "authentication" {
                 continue;
@@ -378,7 +378,9 @@ pub async fn send_request(client: reqwest::Client, req: RequestState, active_env
                 Err(response) => return response,
             }
         }
-        AuthType::None => {}
+        // Callers resolve Inherit to the collection's auth (see
+        // `variables::request_auth`); one left over sends nothing.
+        AuthType::None | AuthType::Inherit => {}
     }
 
     match &req.body.body_type {

@@ -1,6 +1,6 @@
 use serde_json::Value;
 use crate::engine::format::parse_json_or_yaml;
-use crate::engine::models::{CollectionItem, EnvVariable, RequestState, HttpMethod, BodyType, MultipartField, RequestBody};
+use crate::engine::models::{AuthConfig, AuthType, ClientAuthMethod, CollectionItem, EnvVariable, RequestState, HttpMethod, BodyType, MultipartField, RequestBody};
 
 pub fn is_postman_collection(v: &Value) -> bool {
     if let Some(schema) = v["info"]["schema"].as_str() {
@@ -45,7 +45,48 @@ pub fn parse_postman(content: &str) -> Result<CollectionItem, String> {
         items,
         source_url: None,
         variables,
+        auth: parse_auth(&v["auth"]).unwrap_or_default(),
     })
+}
+
+/// Postman `auth` object: `{type, <type>: [{key, value}]}`. `None` when
+/// absent, which for a request means it inherits from its parent. Types
+/// Velvet doesn't support import as no auth.
+fn parse_auth(auth_val: &Value) -> Option<AuthConfig> {
+    let auth_type = auth_val["type"].as_str()?;
+    let field = |name: &str| -> String {
+        auth_val[auth_type]
+            .as_array()
+            .and_then(|fields| fields.iter().find(|f| f["key"].as_str() == Some(name)))
+            .and_then(|f| f["value"].as_str())
+            .unwrap_or("")
+            .to_string()
+    };
+    let mut auth = AuthConfig::default();
+    match auth_type {
+        "bearer" => {
+            auth.auth_type = AuthType::Bearer;
+            auth.bearer_token = field("token");
+        }
+        "basic" => {
+            auth.auth_type = AuthType::Basic;
+            auth.basic_username = field("username");
+            auth.basic_password = field("password");
+        }
+        "oauth2" if field("grant_type") == "client_credentials" => {
+            auth.auth_type = AuthType::ClientCredentials;
+            auth.cc_token_url = field("accessTokenUrl");
+            auth.cc_client_id = field("clientId");
+            auth.cc_client_secret = field("clientSecret");
+            auth.cc_scope = field("scope");
+            auth.cc_audience = field("audience");
+            if field("client_authentication") == "body" {
+                auth.cc_client_auth = ClientAuthMethod::Body;
+            }
+        }
+        _ => {}
+    }
+    Some(auth)
 }
 
 fn parse_items(items: &[Value]) -> Vec<CollectionItem> {
@@ -58,6 +99,7 @@ fn parse_items(items: &[Value]) -> Vec<CollectionItem> {
                 items: parse_items(sub_items),
                 source_url: None,
                 variables: vec![],
+                auth: Default::default(),
             });
         } else if let Some(request_val) = item.get("request") {
             let request_name = item["name"].as_str().unwrap_or("Request").to_string();
@@ -118,6 +160,10 @@ fn parse_request(request_val: &Value, name: &str) -> Option<RequestState> {
         if !body_val.is_null() {
             req.body = parse_body(body_val);
         }
+    }
+
+    if let Some(auth) = parse_auth(&request_val["auth"]) {
+        req.auth = auth;
     }
 
     Some(req)
@@ -313,5 +359,33 @@ mod tests {
             }
             other => panic!("expected folder, got {:?}", other),
         }
+    }
+
+    #[test]
+    fn test_collection_client_credentials_auth_is_inherited() {
+        let json = r#"{
+            "info": {"name": "API", "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"},
+            "auth": {"type": "oauth2", "oauth2": [
+                {"key": "grant_type", "value": "client_credentials"},
+                {"key": "accessTokenUrl", "value": "{{idp}}/token"},
+                {"key": "clientId", "value": "id"},
+                {"key": "clientSecret", "value": "secret"},
+                {"key": "client_authentication", "value": "body"}
+            ]},
+            "item": [
+                {"name": "Inherits", "request": {"method": "GET", "url": "https://x"}},
+                {"name": "Open", "request": {"method": "GET", "url": "https://x", "auth": {"type": "noauth"}}}
+            ]
+        }"#;
+        let CollectionItem::Folder { auth, items, .. } = parse_postman(json).unwrap() else { panic!("expected folder") };
+        assert_eq!(auth.auth_type, AuthType::ClientCredentials);
+        assert_eq!(auth.cc_token_url, "{{idp}}/token");
+        assert_eq!(auth.cc_client_auth, ClientAuthMethod::Body);
+        let auth_of = |i: usize| match &items[i] {
+            CollectionItem::Request(_, r) => r.auth.auth_type.clone(),
+            _ => panic!("expected request"),
+        };
+        assert_eq!(auth_of(0), AuthType::Inherit);
+        assert_eq!(auth_of(1), AuthType::None);
     }
 }

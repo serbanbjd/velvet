@@ -31,6 +31,10 @@ pub fn TopBar() -> Element {
             let collection_name = selected_collection_name.unwrap_or_default();
             (vec!["Collections".to_string(), collection_name], Some("Variables".to_string()))
         }
+        AppView::CollectionAuth => {
+            let collection_name = selected_collection_name.unwrap_or_default();
+            (vec!["Collections".to_string(), collection_name], Some("Authorization".to_string()))
+        }
         AppView::Collections => match &active_tab {
             Some(tab) => {
                 let mut trail = vec!["Collections".to_string()];

@@ -5,7 +5,7 @@
 //! (Postman's precedence), so environments can still switch e.g. prod and
 //! staging. Drafts only see the active environment.
 
-use crate::engine::models::{AppData, CollectionItem, EnvVariable, Environment};
+use crate::engine::models::{AppData, AuthConfig, AuthType, CollectionItem, EnvVariable, Environment};
 
 /// Where a variable is defined: an environment or a collection, by index
 /// into `AppData::environments` / `AppData::collections`.
@@ -60,6 +60,28 @@ pub fn collection_variables(app: &AppData, collection_index: usize) -> &[EnvVari
         Some(CollectionItem::Folder { variables, .. }) => variables,
         _ => &[],
     }
+}
+
+/// Default authorization of the collection at `collection_index`.
+pub fn collection_auth(app: &AppData, collection_index: usize) -> Option<&AuthConfig> {
+    match app.collections.get(collection_index) {
+        Some(CollectionItem::Folder { auth, .. }) => Some(auth),
+        _ => None,
+    }
+}
+
+/// The authorization a request is sent with: its own, or its collection's
+/// when set to [`AuthType::Inherit`]. A request outside a collection, or in
+/// one without auth, inherits no auth.
+pub fn request_auth(app: &AppData, collection_ref: Option<&(String, String)>, auth: &AuthConfig) -> AuthConfig {
+    if auth.auth_type != AuthType::Inherit {
+        return auth.clone();
+    }
+    collection_index_for(app, collection_ref)
+        .and_then(|i| collection_auth(app, i))
+        .filter(|a| a.auth_type != AuthType::Inherit)
+        .cloned()
+        .unwrap_or_default()
 }
 
 /// The single variable set used to resolve a request: collection variables
@@ -123,12 +145,14 @@ mod tests {
                 items: vec![],
                 source_url: None,
                 variables: vec![EnvVariable::new("baseUrl", "https://users.example.com"), EnvVariable::new("token", "c")],
+                auth: AuthConfig { auth_type: AuthType::Bearer, bearer_token: "{{token}}".to_string(), ..AuthConfig::default() },
             },
             CollectionItem::Folder {
                 name: "Orders".to_string(),
                 items: vec![],
                 source_url: None,
                 variables: vec![EnvVariable::new("baseUrl", "https://orders.example.com")],
+                auth: AuthConfig::default(),
             },
         ];
         let mut env = Environment::new("Prod");
@@ -168,5 +192,29 @@ mod tests {
         let app = app();
         assert!(lookup(&app, None, "baseUrl").is_none());
         assert_eq!(request_scope(&app, None).unwrap().value_of("token"), Some("from-env"));
+    }
+
+    #[test]
+    fn inherit_uses_the_collection_auth() {
+        let app = app();
+        let auth = request_auth(&app, Some(&cref("Users/Admin")), &AuthConfig::inherit());
+        assert_eq!(auth.auth_type, AuthType::Bearer);
+        assert_eq!(auth.bearer_token, "{{token}}");
+    }
+
+    #[test]
+    fn inherit_without_collection_auth_sends_none() {
+        let app = app();
+        assert_eq!(request_auth(&app, Some(&cref("Orders")), &AuthConfig::inherit()).auth_type, AuthType::None);
+        assert_eq!(request_auth(&app, None, &AuthConfig::inherit()).auth_type, AuthType::None);
+    }
+
+    #[test]
+    fn own_auth_overrides_the_collection() {
+        let app = app();
+        let own = AuthConfig { auth_type: AuthType::Basic, basic_username: "u".to_string(), ..AuthConfig::default() };
+        assert_eq!(request_auth(&app, Some(&cref("Users")), &own), own);
+        let none = AuthConfig::default();
+        assert_eq!(request_auth(&app, Some(&cref("Users")), &none).auth_type, AuthType::None);
     }
 }
