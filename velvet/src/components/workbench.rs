@@ -1,7 +1,9 @@
 use dioxus::prelude::*;
 use dioxus::document::eval;
-use crate::engine::models::{Workspace, AppData, Tab, HttpMethod, CollectionItem, AuthType, ClientAuthMethod, BodyType, MultipartField, update_request_at_path, split_url, build_url_with_params, sync_path_params};
+use crate::engine::models::{Workspace, AppData, Tab, HttpMethod, CollectionItem, AuthType, ClientAuthMethod, BodyType, MultipartField, split_url, build_url_with_params, sync_path_params};
 use crate::engine::networking::send_request;
+use crate::engine::collections::{find_folder_by_name_path, folder_items, replace_request};
+use crate::components::save_request_modal::SaveRequestModal;
 use crate::components::response_viewer::highlight_json;
 use crate::components::kv_table::{KvTable, KvField};
 use crate::icons::*;
@@ -56,9 +58,8 @@ pub fn Workbench() -> Element {
     let mut workspace = use_context::<Signal<Workspace>>();
     let mut app_data = use_context::<Signal<AppData>>();
     let client = use_context::<reqwest::Client>();
-    let mut save_name = use_signal(|| String::new());
-    let mut save_collection = use_signal(|| String::new());
     let mut is_save_open = use_signal(|| false);
+    let mut just_saved = use_signal(|| false);
     let mut active_sub_tab = use_signal(|| "Params");
     let mut raw_format = use_signal(|| (usize::MAX, None::<bool>));
     let ws_read = workspace.read();
@@ -104,6 +105,51 @@ pub fn Workbench() -> Element {
         }
     });
 
+    // Saves the active tab back to its collection entry, or opens the "Save
+    // to collection" dialog for a draft. Also triggered by Ctrl/Cmd+S.
+    let save = use_callback(move |_: ()| {
+        let saved = {
+            let ws = workspace.read();
+            ws.tabs.iter().find(|t| t.id == ws.active_tab_id).map(|t| (t.collection_ref.clone(), t.request.clone()))
+        };
+        match saved {
+            Some((Some((folder, name)), request)) => {
+                let mut data = app_data.write();
+                let saved_path = find_folder_by_name_path(&data.collections, &folder).and_then(|folder_path| {
+                    let index = folder_items(&data.collections, &folder_path)?
+                        .iter()
+                        .position(|item| matches!(item, CollectionItem::Request(n, _) if *n == name))?;
+                    let mut path = folder_path;
+                    path.push(index);
+                    Some(path)
+                });
+                match saved_path {
+                    Some(path) => {
+                        if replace_request(&mut data.collections, &path, request) {
+                            just_saved.set(true);
+                            spawn(async move {
+                                tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+                                just_saved.set(false);
+                            });
+                        }
+                    }
+                    // The saved entry is gone (deleted elsewhere): save it anew.
+                    None => is_save_open.set(true),
+                }
+            }
+            Some((None, _)) => is_save_open.set(true),
+            None => {}
+        }
+    });
+    let mut handled_save_requests = use_signal(|| workspace.peek().save_requests);
+    use_effect(move || {
+        let requested = workspace.read().save_requests;
+        if requested != *handled_save_requests.peek() {
+            handled_save_requests.set(requested);
+            save.call(());
+        }
+    });
+
     let Some(tab) = selected_tab else {
         return rsx! {
             div { class: "flex-1 flex items-center justify-center text-slate-500", "No tab selected" }
@@ -124,9 +170,7 @@ pub fn Workbench() -> Element {
     let has_auth = tab.request.auth.auth_type != AuthType::None;
     let has_body = tab.request.body.body_type != BodyType::None;
 
-    let folder_names: Vec<String> = app_data.read().collections.iter()
-        .filter_map(|item| if let CollectionItem::Folder { name: n, .. } = item { Some(n.clone()) } else { None })
-        .collect();
+    let is_saved = tab.collection_ref.is_some();
 
     rsx! {
         div { class: "flex-1 flex flex-col min-h-0",
@@ -204,110 +248,22 @@ pub fn Workbench() -> Element {
                     }
                 }
 
-                if let Some((ref save_folder, ref save_req_name)) = tab.collection_ref {
-                    {
-                        let folder = save_folder.clone();
-                        let req_name = save_req_name.clone();
-                        rsx! {
-                            button {
-                                class: "{theme::BUTTON_SECONDARY} h-10",
-                                title: "Save changes to the collection",
-                                onclick: move |_| {
-                                    update_active(workspace, |t| {
-                                        let req_to_save = t.request.clone();
-                                        let mut data = app_data.write();
-                                        update_request_at_path(&mut data.collections, &folder, "", &req_name, req_to_save);
-                                    });
-                                },
-                                "Save"
-                                SaveIcon { size: 16 }
-                            }
-                        }
-                    }
-                } else {
-                    div { class: "relative",
-                        button {
-                            class: format!("{} h-10 {}", theme::BUTTON_SECONDARY, if *is_save_open.read() { "border-accent" } else { "" }),
-                            title: "Save to a collection",
-                            onclick: move |_| is_save_open.toggle(),
-                            "Save"
-                            SaveIcon { size: 16 }
-                        }
-                        if *is_save_open.read() {
-                            div {
-                                class: "fixed inset-0 z-40",
-                                onclick: move |_| is_save_open.set(false),
-                            }
-                            div { class: "absolute right-0 top-full mt-2 w-80 z-50 p-4 flex flex-col gap-3 {theme::MENU}",
-                                div { class: "text-sm font-semibold text-slate-100", "Save to collection" }
-                                if folder_names.is_empty() {
-                                    p { class: "text-sm text-slate-400", "Create or import a collection from the sidebar first." }
-                                } else {
-                                    label { class: "flex flex-col gap-1.5",
-                                        span { class: theme::SECTION_LABEL, "Request name" }
-                                        input {
-                                            autocorrect: "off",
-                                            autocapitalize: "off",
-                                            spellcheck: false,
-                                            autofocus: true,
-                                            class: theme::INPUT,
-                                            placeholder: "e.g. Get user profile",
-                                            value: "{save_name}",
-                                            oninput: move |evt| save_name.set(evt.value()),
-                                        }
-                                    }
-                                    label { class: "flex flex-col gap-1.5",
-                                        span { class: theme::SECTION_LABEL, "Collection" }
-                                        div { class: "relative",
-                                            select {
-                                                class: SELECT,
-                                                onchange: move |evt| save_collection.set(evt.value()),
-                                                for fname in folder_names.iter() {
-                                                    option { key: "{fname}", value: "{fname}", "{fname}" }
-                                                }
-                                            }
-                                            ChevronDown { size: 14, class: "absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none text-slate-400" }
-                                        }
-                                    }
-                                    button {
-                                        class: theme::BUTTON_PRIMARY,
-                                        onclick: move |_| {
-                                            let name = save_name.read().trim().to_string();
-                                            if name.is_empty() { return; }
-                                            let sel = save_collection.read().clone();
-
-                                            update_active(workspace, |t| {
-                                                let mut req = t.request.clone();
-                                                req.name = name.clone();
-
-                                                let folder_names_now: Vec<String> = app_data.read().collections.iter()
-                                                    .filter_map(|i| if let CollectionItem::Folder { name: n, .. } = i { Some(n.clone()) } else { None })
-                                                    .collect();
-                                                let target = if sel.is_empty() {
-                                                    folder_names_now.into_iter().next().unwrap_or_default()
-                                                } else { sel };
-
-                                                if target.is_empty() { return; }
-
-                                                let mut data = app_data.write();
-                                                let new_item = CollectionItem::Request(name.clone(), req.clone());
-                                                if !update_request_at_path(&mut data.collections, &target, "", &name, req.clone()) {
-                                                    crate::engine::models::add_item_to_path(&mut data.collections, &target, "", new_item);
-                                                }
-                                                t.collection_ref = Some((target.clone(), name.clone()));
-                                                t.request.name = name.clone();
-                                            });
-                                            save_name.set(String::new());
-                                            is_save_open.set(false);
-                                        },
-                                        SaveIcon { size: 16 }
-                                        "Save request"
-                                    }
-                                }
-                            }
-                        }
+                button {
+                    class: "{theme::BUTTON_SECONDARY} h-10",
+                    title: if is_saved { "Save changes to the collection (Ctrl/Cmd+S)" } else { "Save to a collection (Ctrl/Cmd+S)" },
+                    onclick: move |_| save.call(()),
+                    if *just_saved.read() {
+                        "Saved"
+                        Check { size: 16, class: "text-emerald-400" }
+                    } else {
+                        "Save"
+                        SaveIcon { size: 16 }
                     }
                 }
+            }
+
+            if *is_save_open.read() {
+                SaveRequestModal { on_close: move |_| is_save_open.set(false) }
             }
 
             // Request section tabs

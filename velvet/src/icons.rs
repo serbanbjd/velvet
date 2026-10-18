@@ -288,3 +288,47 @@ pub fn VelvetLogo(props: IconProps) -> Element {
         }
     }
 }
+
+#[component]
+pub fn Eye(props: IconProps) -> Element {
+    svg_wrap(props.size, props.class, rsx! {
+        path { d: "M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0" }
+        circle { cx: "12", cy: "12", r: "3" }
+    })
+}
+
+#[component]
+pub fn EyeOff(props: IconProps) -> Element {
+    svg_wrap(props.size, props.class, rsx! {
+        path { d: "M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49" }
+        path { d: "M14.084 14.158a3 3 0 0 1-4.242-4.242" }
+        path { d: "M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143" }
+        path { d: "m2 2 20 20" }
+    })
+}
+
+#[component]
+pub fn Lock(props: IconProps) -> Element {
+    svg_wrap(props.size, props.class, rsx! {
+        rect { width: "18", height: "11", x: "3", y: "11", rx: "2", ry: "2" }
+        path { d: "M7 11V7a5 5 0 0 1 10 0v4" }
+    })
+}
+
+#[component]
+pub fn Download(props: IconProps) -> Element {
+    svg_wrap(props.size, props.class, rsx! {
+        path { d: "M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" }
+        polyline { points: "7 10 12 15 17 10" }
+        line { x1: "12", x2: "12", y1: "15", y2: "3" }
+    })
+}
+
+#[component]
+pub fn FolderInput(props: IconProps) -> Element {
+    svg_wrap(props.size, props.class, rsx! {
+        path { d: "M2 9V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H20a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-1" }
+        path { d: "M2 13h10" }
+        path { d: "m9 16 3-3-3-3" }
+    })
+}

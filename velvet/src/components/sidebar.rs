@@ -1,5 +1,7 @@
 use dioxus::prelude::*;
-use crate::engine::models::{AppData, Workspace, AppView, HttpMethod, CollectionItem, Environment, switch_workspace, create_workspace, rename_folder_at_index_path, delete_folder_at_index_path, get_folder_name_at_index_path};
+use crate::engine::models::{AppData, Workspace, AppView, HttpMethod, CollectionItem, Environment, switch_workspace, create_workspace};
+use crate::engine::collections::{item_at, item_name, rename_item_and_tabs, remove_item_and_tabs, duplicate_item};
+use crate::components::move_item_modal::MoveItemModal;
 use crate::engine::openapi::parse_openapi;
 use crate::icons::*;
 use crate::components::import_modal::ImportModal;
@@ -27,8 +29,9 @@ pub fn Sidebar(on_resize: EventHandler<MouseEvent>) -> Element {
     let mut is_history_expanded = use_signal(|| false);
     let mut is_environments_expanded = use_signal(|| false);
     let menu_open_collection = use_signal(|| Option::<String>::None);
-    let mut folder_to_delete = use_signal(|| Option::<Vec<usize>>::None);
-    let mut renaming_folder = use_signal(|| Option::<Vec<usize>>::None);
+    let mut item_to_delete = use_signal(|| Option::<Vec<usize>>::None);
+    let mut renaming_item = use_signal(|| Option::<Vec<usize>>::None);
+    let mut move_target = use_signal(|| Option::<Vec<usize>>::None);
     let rename_value = use_signal(|| String::new());
     let is_updating_collection = use_signal(|| Option::<usize>::None);
     let mut update_error = use_signal(|| Option::<String>::None);
@@ -53,21 +56,22 @@ pub fn Sidebar(on_resize: EventHandler<MouseEvent>) -> Element {
         rsx! {}
     };
 
-    let modal = if let Some(path) = folder_to_delete.read().clone() {
-        let col_name = get_folder_name_at_index_path(&app_data.read().collections, &path)
-            .unwrap_or_else(|| "Unknown".to_string());
+    let modal = if let Some(path) = item_to_delete.read().clone() {
+        let target = item_at(&app_data.read().collections, &path).cloned();
+        let col_name = target.as_ref().map(|i| item_name(i).to_string()).unwrap_or_else(|| "Unknown".to_string());
+        let delete_title = if matches!(target, Some(CollectionItem::Request(..))) { "Delete Request" } else { "Delete Folder" };
         let path_for_delete = path.clone();
         rsx! {
             div {
                 class: theme::MODAL_BACKDROP,
-                onclick: move |_| folder_to_delete.set(None),
+                onclick: move |_| item_to_delete.set(None),
                 div {
                     class: "{theme::MODAL_PANEL} max-w-sm",
                     onclick: move |e| e.stop_propagation(),
                     div { class: "p-6 flex flex-col gap-4",
                         div { class: "flex items-center gap-3",
                             div { class: "size-10 rounded-full bg-rose-500/15 text-rose-400 flex items-center justify-center", Trash2 { size: 20 } }
-                            h3 { class: "font-bold text-lg text-slate-100", "Delete Folder" }
+                            h3 { class: "font-bold text-lg text-slate-100", "{delete_title}" }
                         }
                         p { class: "text-sm text-slate-400",
                             "Are you sure you want to delete '"
@@ -78,20 +82,31 @@ pub fn Sidebar(on_resize: EventHandler<MouseEvent>) -> Element {
                     div { class: "px-6 py-4 bg-panel border-t border-edge flex justify-end gap-3",
                         button {
                             class: theme::BUTTON_GHOST,
-                            onclick: move |_| folder_to_delete.set(None),
+                            onclick: move |_| item_to_delete.set(None),
                             "Cancel"
                         }
                         button {
                             class: "inline-flex items-center gap-2 bg-rose-600 hover:bg-rose-500 text-white px-4 py-2 rounded-md text-sm font-semibold transition-colors",
                             onclick: move |_| {
-                                delete_folder_at_index_path(&mut app_data.write().collections, &path_for_delete);
-                                folder_to_delete.set(None);
-                                renaming_folder.set(None);
+                                remove_item_and_tabs(&mut app_data.write().collections, &mut workspace.write().tabs, &path_for_delete);
+                                item_to_delete.set(None);
+                                renaming_item.set(None);
                             },
                             "Delete"
                         }
                     }
                 }
+            }
+        }
+    } else {
+        rsx! {}
+    };
+
+    let move_modal = if let Some(path) = move_target.read().clone() {
+        rsx! {
+            MoveItemModal {
+                index_path: path,
+                on_close: move |_| move_target.set(None),
             }
         }
     } else {
@@ -130,11 +145,7 @@ pub fn Sidebar(on_resize: EventHandler<MouseEvent>) -> Element {
                 on_close: move |_| is_creating_env.set(false),
                 on_create: move |name: String| {
                     let mut data = app_data.write();
-                    data.environments.push(Environment {
-                        name,
-                        variables: std::collections::HashMap::new(),
-                        is_active: false,
-                    });
+                    data.environments.push(Environment::new(name));
                     let new_index = data.environments.len() - 1;
                     drop(data);
                     workspace.write().selected_env_index = Some(new_index);
@@ -206,6 +217,7 @@ pub fn Sidebar(on_resize: EventHandler<MouseEvent>) -> Element {
         {environment_modal}
         {nested_folder_modal}
         {nested_request_modal}
+        {move_modal}
         div {
             class: "flex shrink-0 h-full relative",
             style: "width: {workspace.read().sidebar_width}px",
@@ -398,13 +410,14 @@ pub fn Sidebar(on_resize: EventHandler<MouseEvent>) -> Element {
                                     root_idx: Some(idx),
                                     menu_open_collection: menu_open_collection,
                                     is_updating_collection: is_updating_collection,
-                                    folder_to_delete: folder_to_delete,
+                                    item_to_delete: item_to_delete,
                                     update_error: update_error,
                                     is_creating_nested_folder: is_creating_nested_folder,
                                     is_creating_nested_request: is_creating_nested_request,
                                     index_path: vec![idx],
-                                    renaming_folder: renaming_folder,
+                                    renaming_item: renaming_item,
                                     rename_value: rename_value,
+                                    move_target: move_target,
                                 }
                             }
                         }
@@ -546,13 +559,14 @@ fn CollectionEntry(
     root_idx: Option<usize>,
     menu_open_collection: Signal<Option<String>>,
     is_updating_collection: Signal<Option<usize>>,
-    folder_to_delete: Signal<Option<Vec<usize>>>,
+    item_to_delete: Signal<Option<Vec<usize>>>,
     update_error: Signal<Option<String>>,
     is_creating_nested_folder: Signal<Option<(String, String)>>,
     is_creating_nested_request: Signal<Option<(String, String)>>,
     index_path: Vec<usize>,
-    renaming_folder: Signal<Option<Vec<usize>>>,
+    renaming_item: Signal<Option<Vec<usize>>>,
     rename_value: Signal<String>,
+    move_target: Signal<Option<Vec<usize>>>,
 ) -> Element {
     match item {
         CollectionItem::Folder { name: folder_name, items: folder_items, source_url } => {
@@ -583,10 +597,12 @@ fn CollectionEntry(
             let index_path_for_confirm = index_path.clone();
             let index_path_for_delete = index_path.clone();
             let index_path_for_blur = index_path.clone();
+            let index_path_for_duplicate = index_path.clone();
+            let index_path_for_move = index_path.clone();
 
             let folder_name_display = folder_name.clone();
             let index_path_for_toggle_guard = index_path.clone();
-            let is_renaming_this = renaming_folder.read().as_ref() == Some(&index_path_for_display);
+            let is_renaming_this = renaming_item.read().as_ref() == Some(&index_path_for_display);
             let name_element: Element = if is_renaming_this {
                 rsx! {
                     input {
@@ -602,20 +618,21 @@ fn CollectionEntry(
                             if e.key() == Key::Enter {
                                 let trimmed = rename_value.read().trim().to_string();
                                 if !trimmed.is_empty() {
-                                    rename_folder_at_index_path(
+                                    rename_item_and_tabs(
                                         &mut app_data.write().collections,
+                                        &mut workspace.write().tabs,
                                         &index_path_for_confirm,
-                                        trimmed,
+                                        &trimmed,
                                     );
                                 }
-                                renaming_folder.set(None);
+                                renaming_item.set(None);
                             } else if e.key() == Key::Escape {
-                                renaming_folder.set(None);
+                                renaming_item.set(None);
                             }
                         },
                         onblur: move |_| {
-                            if renaming_folder.read().as_ref() == Some(&index_path_for_blur) {
-                                renaming_folder.set(None);
+                            if renaming_item.read().as_ref() == Some(&index_path_for_blur) {
+                                renaming_item.set(None);
                             }
                         },
                     }
@@ -632,7 +649,7 @@ fn CollectionEntry(
                         class: "flex items-center gap-1.5 pr-1.5 h-8 cursor-pointer rounded-md text-sm text-slate-300 hover:bg-raised hover:text-slate-100 transition-colors group",
                         style: "padding-left: {depth * 14 + 6}px",
                         onclick: move |_| {
-                            if renaming_folder.read().as_ref() != Some(&index_path_for_toggle_guard) {
+                            if renaming_item.read().as_ref() != Some(&index_path_for_toggle_guard) {
                                 let mut exp = expanded_collections.write();
                                 if exp.contains(&sk_for_toggle) {
                                     exp.remove(&sk_for_toggle);
@@ -680,7 +697,7 @@ fn CollectionEntry(
                                         onclick: move |e| {
                                             e.stop_propagation();
                                             rename_value.set(folder_name_for_rename.clone());
-                                            renaming_folder.set(Some(index_path_for_rename.clone()));
+                                            renaming_item.set(Some(index_path_for_rename.clone()));
                                             menu_open_collection.set(None);
                                         },
                                         Pencil { size: 14 }
@@ -705,6 +722,26 @@ fn CollectionEntry(
                                         },
                                         Plus { size: 14 }
                                         "New Request"
+                                    }
+                                    button {
+                                        class: theme::MENU_ITEM,
+                                        onclick: move |e| {
+                                            e.stop_propagation();
+                                            duplicate_item(&mut app_data.write().collections, &index_path_for_duplicate);
+                                            menu_open_collection.set(None);
+                                        },
+                                        CopyIcon { size: 14 }
+                                        "Duplicate"
+                                    }
+                                    button {
+                                        class: theme::MENU_ITEM,
+                                        onclick: move |e| {
+                                            e.stop_propagation();
+                                            move_target.set(Some(index_path_for_move.clone()));
+                                            menu_open_collection.set(None);
+                                        },
+                                        FolderInput { size: 14 }
+                                        "Move to…"
                                     }
 
                                     if let Some(idx) = root_idx {
@@ -756,7 +793,7 @@ fn CollectionEntry(
                                         class: format!("{} !text-rose-400", theme::MENU_ITEM),
                                         onclick: move |e| {
                                             e.stop_propagation();
-                                            folder_to_delete.set(Some(index_path_for_delete.clone()));
+                                            item_to_delete.set(Some(index_path_for_delete.clone()));
                                             menu_open_collection.set(None);
                                         },
                                         Trash2 { size: 14 }
@@ -784,13 +821,14 @@ fn CollectionEntry(
                                             root_idx: None,
                                             menu_open_collection: menu_open_collection,
                                             is_updating_collection: is_updating_collection,
-                                            folder_to_delete: folder_to_delete,
+                                            item_to_delete: item_to_delete,
                                             update_error: update_error,
                                             is_creating_nested_folder: is_creating_nested_folder,
                                             is_creating_nested_request: is_creating_nested_request,
                                             index_path: child_path,
-                                            renaming_folder: renaming_folder,
+                                            renaming_item: renaming_item,
                                             rename_value: rename_value,
+                                            move_target: move_target,
                                         }
                                     }
                                 }
@@ -817,16 +855,123 @@ fn CollectionEntry(
             } else {
                 "text-slate-400 hover:bg-raised hover:text-slate-100"
             };
+            let menu_key = format!("req:{:?}", index_path);
+            let menu_key_for_toggle = menu_key.clone();
+            let menu_is_open = menu_open_collection.read().as_ref() == Some(&menu_key);
+            let is_renaming_this = renaming_item.read().as_ref() == Some(&index_path);
+            let path_for_rename = index_path.clone();
+            let path_for_confirm = index_path.clone();
+            let path_for_blur = index_path.clone();
+            let path_for_duplicate = index_path.clone();
+            let path_for_move = index_path.clone();
+            let path_for_delete = index_path.clone();
+            let name_for_rename = req_name.clone();
+            let name_for_error = req_name.clone();
+
             rsx! {
                 div {
                     key: "{req_name}",
-                    class: "flex items-center gap-2 pr-2 h-7 text-[13px] rounded-md cursor-pointer transition-colors {row_class}",
+                    class: "relative flex items-center gap-2 pr-1.5 h-7 text-[13px] rounded-md cursor-pointer transition-colors group {row_class}",
                     style: "padding-left: {depth * 14 + 26}px",
                     onclick: move |_| {
-                        workspace.write().add_tab(req.clone(), Some(cref.clone()));
+                        if renaming_item.read().as_ref() != Some(&path_for_blur) {
+                            workspace.write().add_tab(req.clone(), Some(cref.clone()));
+                        }
                     },
                     span { class: "w-10 shrink-0 text-[10px] font-bold tracking-wide {method_class}", "{method_str}" }
-                    span { class: "truncate", "{req_name}" }
+                    if is_renaming_this {
+                        input {
+                            autocorrect: "off",
+                            autocapitalize: "off",
+                            spellcheck: false,
+                            class: "flex-1 min-w-0 bg-canvas text-slate-100 text-[13px] rounded px-1.5 py-0.5 outline-none border border-accent ring-2 ring-accent/20",
+                            autofocus: true,
+                            value: "{rename_value}",
+                            onclick: move |e| e.stop_propagation(),
+                            oninput: move |e| rename_value.set(e.value()),
+                            onkeydown: move |e| {
+                                if e.key() == Key::Enter {
+                                    let trimmed = rename_value.read().trim().to_string();
+                                    if !trimmed.is_empty() && trimmed != name_for_error {
+                                        let renamed = rename_item_and_tabs(
+                                            &mut app_data.write().collections,
+                                            &mut workspace.write().tabs,
+                                            &path_for_confirm,
+                                            &trimmed,
+                                        );
+                                        if !renamed {
+                                            update_error.set(Some(format!("A request named \"{}\" already exists in this folder", trimmed)));
+                                        }
+                                    }
+                                    renaming_item.set(None);
+                                } else if e.key() == Key::Escape {
+                                    renaming_item.set(None);
+                                }
+                            },
+                            onblur: move |_| renaming_item.set(None),
+                        }
+                    } else {
+                        span { class: "flex-1 truncate", "{req_name}" }
+                    }
+                    button {
+                        class: if menu_is_open { "p-1 rounded text-slate-100 bg-hover" } else { "opacity-0 group-hover:opacity-100 p-1 hover:bg-hover rounded transition-all text-slate-400 hover:text-slate-100" },
+                        title: "Request actions",
+                        onclick: move |e| {
+                            e.stop_propagation();
+                            let mut current = menu_open_collection.write();
+                            if current.as_ref() == Some(&menu_key_for_toggle) {
+                                *current = None;
+                            } else {
+                                *current = Some(menu_key_for_toggle.clone());
+                            }
+                        },
+                        MoreVertical { size: 14 }
+                    }
+                    if menu_is_open {
+                        div {
+                            class: "absolute right-0 top-full mt-1 w-44 z-20 {theme::MENU}",
+                            onclick: move |e| e.stop_propagation(),
+                            onmouseleave: move |_| menu_open_collection.set(None),
+                            button {
+                                class: theme::MENU_ITEM,
+                                onclick: move |_| {
+                                    rename_value.set(name_for_rename.clone());
+                                    renaming_item.set(Some(path_for_rename.clone()));
+                                    menu_open_collection.set(None);
+                                },
+                                Pencil { size: 14 }
+                                "Rename"
+                            }
+                            button {
+                                class: theme::MENU_ITEM,
+                                onclick: move |_| {
+                                    duplicate_item(&mut app_data.write().collections, &path_for_duplicate);
+                                    menu_open_collection.set(None);
+                                },
+                                CopyIcon { size: 14 }
+                                "Duplicate"
+                            }
+                            button {
+                                class: theme::MENU_ITEM,
+                                onclick: move |_| {
+                                    move_target.set(Some(path_for_move.clone()));
+                                    menu_open_collection.set(None);
+                                },
+                                FolderInput { size: 14 }
+                                "Move to…"
+                            }
+                            div { class: "border-t border-edge my-1" }
+                            button {
+                                class: format!("{} !text-rose-400", theme::MENU_ITEM),
+                                onclick: move |_| {
+                                    item_to_delete.set(Some(path_for_delete.clone()));
+                                    menu_open_collection.set(None);
+                                },
+                                Trash2 { size: 14 }
+                                "Delete"
+                            }
+                        }
+                    }
                 }
             }
         }
