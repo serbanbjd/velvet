@@ -111,6 +111,23 @@ enum Command {
 #[derive(Subcommand)]
 enum CollectionCommand {
     Create { name: String },
+    /// Print a collection's variables (secrets masked unless --reveal)
+    Show {
+        name: String,
+        #[arg(long)]
+        reveal: bool,
+    },
+    /// Set a collection variable; the active environment still wins on a clash
+    Set {
+        name: String,
+        key: String,
+        value: String,
+        #[arg(long)]
+        secret: bool,
+        #[arg(long)]
+        description: Option<String>,
+    },
+    Unset { name: String, key: String },
 }
 
 #[derive(Subcommand)]
@@ -233,6 +250,28 @@ fn run(cli: Cli) -> Result<i32> {
         Command::Collection(CollectionCommand::Create { name }) => {
             create_folder(&mut store, ws_name.as_deref(), &name, out)?;
         }
+        Command::Collection(CollectionCommand::Show { name, reveal }) => {
+            let ws = store.workspace(ws_name.as_deref())?;
+            let vars = tree::collection_variables_mut(ws.collections, &name)?;
+            print_variables(out, json!({ "collection": name }), vars, reveal);
+        }
+        Command::Collection(CollectionCommand::Set { name, key, value, secret, description }) => {
+            let ws = store.workspace(ws_name.as_deref())?;
+            set_variable(tree::collection_variables_mut(ws.collections, &name)?, &key, value, secret, description);
+            store.save()?;
+            emit(out, json!({ "collection": name, "set": key }), || say!("Set {} in {}", key, name));
+        }
+        Command::Collection(CollectionCommand::Unset { name, key }) => {
+            let ws = store.workspace(ws_name.as_deref())?;
+            let vars = tree::collection_variables_mut(ws.collections, &name)?;
+            let before = vars.len();
+            vars.retain(|v| v.key != key);
+            if vars.len() == before {
+                bail!("'{}' has no variable '{}'", name, key);
+            }
+            store.save()?;
+            emit(out, json!({ "collection": name, "unset": key }), || say!("Removed {} from {}", key, name));
+        }
         Command::Folder(FolderCommand::Create { path }) => {
             create_folder(&mut store, ws_name.as_deref(), &path, out)?;
         }
@@ -267,7 +306,8 @@ fn run(cli: Cli) -> Result<i32> {
                     None => bail!("'{}' has no {{{}}} path parameter", path, k),
                 }
             }
-            let env = pick_environment(ws.environments, &send)?;
+            let collection_vars = tree::collection_variables_for(ws.collections, &path);
+            let env = pick_environment(ws.environments, collection_vars, &send)?;
             let response = execute(request.clone(), env)?;
             record(&mut store, ws_name.as_deref(), &request, &response, send.save_response.then_some(path.as_str()))?;
             return Ok(print_response(out, &response, send.fail));
@@ -284,7 +324,10 @@ fn run(cli: Cli) -> Result<i32> {
                     bail!("a request already exists at '{}'; pass --force to overwrite it", p);
                 }
             }
-            let env = pick_environment(ws.environments, &send)?;
+            // A request being saved resolves like it will in the app, with
+            // its collection's variables; a draft sees only the environment.
+            let collection_vars = save_as.as_deref().map(|p| tree::collection_variables_for(ws.collections, p)).unwrap_or(&[]);
+            let env = pick_environment(ws.environments, collection_vars, &send)?;
             let response = execute(request.clone(), env)?;
             if let Some(p) = &save_as {
                 let ws = store.workspace(ws_name.as_deref())?;
@@ -360,26 +403,85 @@ fn save_request(items: &mut Vec<CollectionItem>, path: &str, request: RequestSta
     Ok(false)
 }
 
-fn pick_environment(environments: &[Environment], send: &SendOptions) -> Result<Option<Environment>> {
-    let mut env = match &send.env {
+/// The variable set a send resolves with, layered like the app's
+/// `variables::request_scope`: collection variables, then the environment
+/// (`--env` or the active one), then `--var` overrides. `value_of` takes the
+/// last match, so later layers win.
+fn pick_environment(
+    environments: &[Environment],
+    collection_vars: &[EnvVariable],
+    send: &SendOptions,
+) -> Result<Option<Environment>> {
+    let chosen = match &send.env {
         Some(name) => Some(
             environments
                 .iter()
                 .find(|e| e.name == *name)
-                .cloned()
                 .ok_or_else(|| anyhow!("no environment named '{}'", name))?,
         ),
-        None => environments.iter().find(|e| e.is_active).cloned(),
+        None => environments.iter().find(|e| e.is_active),
     };
-    if !send.vars.is_empty() {
-        let env = env.get_or_insert_with(|| Environment::new("velvet-cli"));
+    if chosen.is_none() && collection_vars.is_empty() && send.vars.is_empty() {
+        return Ok(None);
+    }
+    let mut env = Environment::new(chosen.map(|e| e.name.clone()).unwrap_or_else(|| "velvet-cli".to_string()));
+    env.is_active = true;
+    env.variables.extend(collection_vars.iter().cloned());
+    if let Some(chosen) = chosen {
+        env.variables.extend(chosen.variables.iter().cloned());
+    }
+    {
         for var in &send.vars {
             let (k, v) = var.split_once('=').ok_or_else(|| anyhow!("--var '{}' must look like key=value", var))?;
-            // `value_of` takes the last match, so these win over the environment.
             env.variables.push(EnvVariable::new(k.trim(), v));
         }
     }
-    Ok(env)
+    Ok(Some(env))
+}
+
+/// Sets a variable's initial value, adding the variable if it is new.
+fn set_variable(vars: &mut Vec<EnvVariable>, key: &str, value: String, secret: bool, description: Option<String>) {
+    let index = match vars.iter().position(|v| v.key == key) {
+        Some(i) => i,
+        None => {
+            vars.push(EnvVariable::new(key, ""));
+            vars.len() - 1
+        }
+    };
+    let var = &mut vars[index];
+    var.initial_value = value;
+    // A stale local override would otherwise shadow the new value.
+    var.current_value.clear();
+    var.secret |= secret;
+    if let Some(d) = description {
+        var.description = d;
+    }
+}
+
+/// Prints variables, merging them into `header` as `"variables"` for JSON.
+fn print_variables(out: bool, mut header: Value, vars: &[EnvVariable], reveal: bool) {
+    let masked = |v: &EnvVariable| if v.secret && !reveal { "••••••".to_string() } else { v.effective_value().to_string() };
+    header["variables"] = vars
+        .iter()
+        .map(|v| {
+            json!({
+                "key": v.key,
+                "value": masked(v),
+                "enabled": v.enabled,
+                "secret": v.secret,
+                "description": v.description,
+            })
+        })
+        .collect();
+    emit(out, header, || {
+        if vars.is_empty() {
+            say!("(no variables)");
+        }
+        for v in vars {
+            let off = if v.enabled { "" } else { "  (disabled)" };
+            say!("{} = {}{}", v.key, masked(v), off);
+        }
+    });
 }
 
 fn execute(request: RequestState, env: Option<Environment>) -> Result<ResponseData> {
@@ -473,28 +575,8 @@ fn env_command(store: &mut Store, ws_name: Option<&str>, cmd: EnvCommand, out: b
             return Ok(());
         }
         EnvCommand::Show { name, reveal } => {
-            let i = find(envs, &name)?;
-            let env = &envs[i];
-            let masked = |v: &EnvVariable, value: &str| if v.secret && !reveal { "••••••".to_string() } else { value.to_string() };
-            let vars: Vec<Value> = env
-                .variables
-                .iter()
-                .map(|v| {
-                    json!({
-                        "key": v.key,
-                        "value": masked(v, v.effective_value()),
-                        "enabled": v.enabled,
-                        "secret": v.secret,
-                        "description": v.description,
-                    })
-                })
-                .collect();
-            emit(out, json!({ "name": env.name, "active": env.is_active, "variables": vars }), || {
-                for v in &env.variables {
-                    let off = if v.enabled { "" } else { "  (disabled)" };
-                    say!("{} = {}{}", v.key, masked(v, v.effective_value()), off);
-                }
-            });
+            let env = &envs[find(envs, &name)?];
+            print_variables(out, json!({ "name": env.name, "active": env.is_active }), &env.variables, reveal);
             return Ok(());
         }
         EnvCommand::Create { name } => {
@@ -506,21 +588,7 @@ fn env_command(store: &mut Store, ws_name: Option<&str>, cmd: EnvCommand, out: b
         }
         EnvCommand::Set { name, key, value, secret, description } => {
             let i = find(envs, &name)?;
-            let vars = &mut envs[i].variables;
-            let var = match vars.iter().position(|v| v.key == key) {
-                Some(j) => &mut vars[j],
-                None => {
-                    vars.push(EnvVariable::new(key.clone(), ""));
-                    vars.last_mut().context("variable was just added")?
-                }
-            };
-            var.initial_value = value;
-            // A stale local override would otherwise shadow the new value.
-            var.current_value.clear();
-            var.secret |= secret;
-            if let Some(d) = description {
-                var.description = d;
-            }
+            set_variable(&mut envs[i].variables, &key, value, secret, description);
             emit(out, json!({ "environment": name, "set": key }), || say!("Set {} in {}", key, name));
         }
         EnvCommand::Unset { name, key } => {
@@ -578,4 +646,39 @@ fn count_requests(items: &[CollectionItem]) -> usize {
             CollectionItem::Request(..) => 1,
         })
         .sum()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn send_options(env: Option<&str>, vars: &[&str]) -> SendOptions {
+        SendOptions {
+            env: env.map(String::from),
+            vars: vars.iter().map(|v| v.to_string()).collect(),
+            save_response: false,
+            fail: false,
+        }
+    }
+
+    #[test]
+    fn scope_layers_collection_then_environment_then_overrides() {
+        let mut active = Environment::new("Dev");
+        active.is_active = true;
+        active.variables = vec![EnvVariable::new("token", "env")];
+        let collection = vec![EnvVariable::new("base_url", "https://coll"), EnvVariable::new("token", "coll")];
+
+        let scope = pick_environment(&[active.clone()], &collection, &send_options(None, &[])).unwrap().unwrap();
+        assert_eq!(scope.value_of("base_url"), Some("https://coll"));
+        assert_eq!(scope.value_of("token"), Some("env"));
+
+        let scope = pick_environment(&[active], &collection, &send_options(None, &["token=cli"])).unwrap().unwrap();
+        assert_eq!(scope.value_of("token"), Some("cli"));
+    }
+
+    #[test]
+    fn scope_is_none_without_any_variables_and_errors_on_unknown_env() {
+        assert!(pick_environment(&[], &[], &send_options(None, &[])).unwrap().is_none());
+        assert!(pick_environment(&[], &[], &send_options(Some("Nope"), &[])).is_err());
+    }
 }
