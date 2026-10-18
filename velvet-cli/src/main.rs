@@ -1,0 +1,581 @@
+//! `velvet-cli`: record and replay API requests in Velvet's collections from
+//! the command line. Built for LLM agents: every command takes `--json`, and
+//! failures exit non-zero with the reason on stderr.
+
+/// `println!` that ignores a closed stdout, so `velvet-cli list | head`
+/// exits quietly instead of panicking on the broken pipe.
+macro_rules! say {
+    ($($arg:tt)*) => {{
+        use std::io::Write;
+        let _ = writeln!(std::io::stdout(), $($arg)*);
+    }};
+}
+
+// The app's engine is compiled straight from its source so the data format,
+// the {{variable}} resolver and the request sender never drift from Velvet.
+#[allow(dead_code)]
+#[path = "../../velvet/src/engine/mod.rs"]
+mod engine;
+
+mod request_spec;
+mod store;
+mod tree;
+
+use anyhow::{anyhow, bail, Context, Result};
+use clap::{Parser, Subcommand};
+use engine::collections;
+use engine::models::{CollectionItem, EnvVariable, Environment, RequestState, ResponseData};
+use request_spec::RequestArgs;
+use serde_json::{json, Value};
+use std::path::PathBuf;
+use store::Store;
+
+/// History is capped at the same length the app keeps.
+const HISTORY_LIMIT: usize = 50;
+
+#[derive(Parser)]
+#[command(name = "velvet-cli", version, about = "Record and re-run API requests in Velvet collections")]
+struct Cli {
+    /// Print machine-readable JSON instead of text
+    #[arg(long, global = true)]
+    json: bool,
+    /// Data file to use instead of the Velvet app's own
+    #[arg(long, global = true, env = "VELVET_DATA_FILE")]
+    data_file: Option<PathBuf>,
+    /// Workspace to use instead of the active one
+    #[arg(long, global = true)]
+    workspace: Option<String>,
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Print the path of the data file
+    DataPath,
+    /// Show the collection tree, or one folder of it
+    List { path: Option<String> },
+    /// Print a saved request as JSON
+    Show { path: String },
+    /// Create a collection (a top-level folder)
+    #[command(subcommand)]
+    Collection(CollectionCommand),
+    /// Create folders inside a collection
+    #[command(subcommand)]
+    Folder(FolderCommand),
+    /// Save requests without sending them
+    #[command(subcommand)]
+    Request(RequestCommand),
+    /// Remove a request, or a folder with --recursive
+    Remove {
+        path: String,
+        #[arg(long)]
+        recursive: bool,
+    },
+    /// Send a saved request
+    Run {
+        /// <Collection>/[Folder/...]/<Request>
+        path: String,
+        #[command(flatten)]
+        send: SendOptions,
+        /// Override a {name} path parameter for this run, as name=value
+        #[arg(long = "path-param")]
+        path_params: Vec<String>,
+    },
+    /// Send a request without saving it first; --save-as records it
+    Send {
+        #[command(flatten)]
+        request: RequestArgs,
+        #[command(flatten)]
+        send: SendOptions,
+        /// Save the request at <Collection>/[Folder/...]/<Request>
+        #[arg(long)]
+        save_as: Option<String>,
+        /// Overwrite an existing request at --save-as
+        #[arg(long)]
+        force: bool,
+    },
+    /// Manage environments and their variables
+    #[command(subcommand)]
+    Env(EnvCommand),
+    /// Import an OpenAPI, Postman or Insomnia file or URL as a collection
+    Import {
+        /// File path or http(s) URL
+        source: String,
+        /// Name for the new collection (defaults to the one in the file)
+        #[arg(long)]
+        name: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum CollectionCommand {
+    Create { name: String },
+}
+
+#[derive(Subcommand)]
+enum FolderCommand {
+    /// Create <Collection>/<Folder>/..., including missing parents
+    Create { path: String },
+}
+
+#[derive(Subcommand)]
+enum RequestCommand {
+    /// Save a request at <Collection>/[Folder/...]/<Request>
+    Add {
+        path: String,
+        #[command(flatten)]
+        request: RequestArgs,
+        /// Overwrite an existing request
+        #[arg(long)]
+        force: bool,
+    },
+}
+
+#[derive(clap::Args)]
+struct SendOptions {
+    /// Environment to resolve {{variables}} with (default: the active one)
+    #[arg(long)]
+    env: Option<String>,
+    /// Extra variable for this send only, as key=value; wins over the environment
+    #[arg(long = "var")]
+    vars: Vec<String>,
+    /// Store the response with the saved request as an example
+    #[arg(long)]
+    save_response: bool,
+    /// Exit with code 2 when the response status is 400 or above
+    #[arg(long)]
+    fail: bool,
+}
+
+#[derive(Subcommand)]
+enum EnvCommand {
+    List,
+    /// Print an environment's variables (secrets masked unless --reveal)
+    Show {
+        name: String,
+        #[arg(long)]
+        reveal: bool,
+    },
+    Create { name: String },
+    /// Set a variable's initial value, creating the variable if needed
+    Set {
+        name: String,
+        key: String,
+        value: String,
+        #[arg(long)]
+        secret: bool,
+        #[arg(long)]
+        description: Option<String>,
+    },
+    Unset { name: String, key: String },
+    /// Make an environment the active one in the app
+    Use { name: String },
+}
+
+fn main() {
+    let cli = Cli::parse();
+    let json_output = cli.json;
+    match run(cli) {
+        Ok(code) => std::process::exit(code),
+        Err(err) => {
+            if json_output {
+                say!("{}", json!({ "error": format!("{:#}", err) }));
+            } else {
+                eprintln!("error: {:#}", err);
+            }
+            std::process::exit(1);
+        }
+    }
+}
+
+/// Prints `value` as JSON, or `text` otherwise.
+fn emit(json_output: bool, value: Value, text: impl FnOnce()) {
+    if json_output {
+        say!("{}", serde_json::to_string_pretty(&value).unwrap_or_default());
+    } else {
+        text();
+    }
+}
+
+fn run(cli: Cli) -> Result<i32> {
+    let mut store = Store::open(cli.data_file.clone())?;
+    let out = cli.json;
+    let ws_name = cli.workspace.clone();
+
+    match cli.command {
+        Command::DataPath => {
+            let path = store.path.display().to_string();
+            emit(out, json!({ "path": path }), || say!("{}", path));
+        }
+        Command::List { path } => {
+            let ws = store.workspace(ws_name.as_deref())?;
+            let items: &[CollectionItem] = match &path {
+                None => ws.collections,
+                Some(p) => {
+                    let folder = collections::find_folder_by_name_path(ws.collections, p)
+                        .ok_or_else(|| anyhow!("no folder at '{}'", p))?;
+                    collections::folder_items(ws.collections, &folder).unwrap_or(&[])
+                }
+            };
+            emit(out, tree::to_json(items), || {
+                if items.is_empty() {
+                    say!("(empty)");
+                }
+                tree::print(items, 0)
+            });
+        }
+        Command::Show { path } => {
+            let ws = store.workspace(ws_name.as_deref())?;
+            let request = tree::get_request(ws.collections, &path)?;
+            say!("{}", serde_json::to_string_pretty(request)?);
+        }
+        Command::Collection(CollectionCommand::Create { name }) => {
+            create_folder(&mut store, ws_name.as_deref(), &name, out)?;
+        }
+        Command::Folder(FolderCommand::Create { path }) => {
+            create_folder(&mut store, ws_name.as_deref(), &path, out)?;
+        }
+        Command::Request(RequestCommand::Add { path, request, force }) => {
+            let (_, name) = tree::split_request_path(&path)?;
+            let request = request.build(&name)?;
+            let ws = store.workspace(ws_name.as_deref())?;
+            let replaced = save_request(ws.collections, &path, request, force)?;
+            store.save()?;
+            let verb = if replaced { "Updated" } else { "Saved" };
+            emit(out, json!({ "saved": path, "replaced": replaced }), || say!("{} {}", verb, path));
+        }
+        Command::Remove { path, recursive } => {
+            let ws = store.workspace(ws_name.as_deref())?;
+            let index_path = tree::find_item(ws.collections, &path)?;
+            if let Some(CollectionItem::Folder { items, .. }) = collections::item_at(ws.collections, &index_path) {
+                if !items.is_empty() && !recursive {
+                    bail!("'{}' is a folder with {} item(s); pass --recursive to remove it", path, items.len());
+                }
+            }
+            collections::remove_item(ws.collections, &index_path);
+            store.save()?;
+            emit(out, json!({ "removed": path }), || say!("Removed {}", path));
+        }
+        Command::Run { path, send, path_params } => {
+            let ws = store.workspace(ws_name.as_deref())?;
+            let mut request = tree::get_request(ws.collections, &path)?.clone();
+            for p in &path_params {
+                let (k, v) = p.split_once('=').ok_or_else(|| anyhow!("--path-param '{}' must look like name=value", p))?;
+                match request.path_params.iter_mut().find(|(name, _)| name == k) {
+                    Some(entry) => entry.1 = v.to_string(),
+                    None => bail!("'{}' has no {{{}}} path parameter", path, k),
+                }
+            }
+            let env = pick_environment(ws.environments, &send)?;
+            let response = execute(request.clone(), env)?;
+            record(&mut store, ws_name.as_deref(), &request, &response, send.save_response.then_some(path.as_str()))?;
+            return Ok(print_response(out, &response, send.fail));
+        }
+        Command::Send { request, send, save_as, force } => {
+            let name = match &save_as {
+                Some(p) => tree::split_request_path(p)?.1,
+                None => "Untitled Request".to_string(),
+            };
+            let request = request.build(&name)?;
+            let ws = store.workspace(ws_name.as_deref())?;
+            if let Some(p) = &save_as {
+                if !force && tree::find_request(ws.collections, p)?.is_some() {
+                    bail!("a request already exists at '{}'; pass --force to overwrite it", p);
+                }
+            }
+            let env = pick_environment(ws.environments, &send)?;
+            let response = execute(request.clone(), env)?;
+            if let Some(p) = &save_as {
+                let ws = store.workspace(ws_name.as_deref())?;
+                save_request(ws.collections, p, request.clone(), true)?;
+            }
+            let response_target = if send.save_response { save_as.as_deref() } else { None };
+            record(&mut store, ws_name.as_deref(), &request, &response, response_target)?;
+            if let Some(p) = &save_as {
+                if !out {
+                    eprintln!("Saved {}", p);
+                }
+            }
+            return Ok(print_response(out, &response, send.fail));
+        }
+        Command::Env(cmd) => env_command(&mut store, ws_name.as_deref(), cmd, out)?,
+        Command::Import { source, name } => {
+            let (content, source_url) = read_source(&source)?;
+            let (mut collection, environments) = parse_import(&content, source_url)?;
+            if let (Some(new_name), CollectionItem::Folder { name, .. }) = (&name, &mut collection) {
+                *name = new_name.clone();
+            }
+            let collection_name = collections::item_name(&collection).to_string();
+            let count = count_requests(std::slice::from_ref(&collection));
+            let ws = store.workspace(ws_name.as_deref())?;
+            if ws.collections.iter().any(|c| collections::item_name(c) == collection_name) {
+                bail!("a collection named '{}' already exists; pass --name to pick another", collection_name);
+            }
+            ws.collections.push(collection);
+            let env_names: Vec<String> = environments.iter().map(|e| e.name.clone()).collect();
+            ws.environments.extend(environments);
+            store.save()?;
+            emit(
+                out,
+                json!({ "collection": collection_name, "requests": count, "environments": env_names }),
+                || say!("Imported '{}' with {} request(s)", collection_name, count),
+            );
+        }
+    }
+    Ok(0)
+}
+
+fn create_folder(store: &mut Store, ws_name: Option<&str>, path: &str, out: bool) -> Result<()> {
+    let folders = tree::segments(path);
+    if folders.is_empty() {
+        bail!("empty folder path");
+    }
+    let ws = store.workspace(ws_name)?;
+    let (_, created) = tree::ensure_folder(ws.collections, &folders)?;
+    if created {
+        store.save()?;
+    }
+    let path = folders.join("/");
+    emit(out, json!({ "folder": path, "created": created }), || {
+        say!("{} {}", if created { "Created" } else { "Already exists:" }, path)
+    });
+    Ok(())
+}
+
+/// Saves `request` at `path`, creating missing folders. Returns whether an
+/// existing request was replaced.
+fn save_request(items: &mut Vec<CollectionItem>, path: &str, request: RequestState, force: bool) -> Result<bool> {
+    if let Some(existing) = tree::find_request(items, path)? {
+        if !force {
+            bail!("a request already exists at '{}'; pass --force to overwrite it", path);
+        }
+        collections::replace_request(items, &existing, request);
+        return Ok(true);
+    }
+    let (folders, name) = tree::split_request_path(path)?;
+    let (folder_path, _) = tree::ensure_folder(items, &folders)?;
+    collections::append_to_folder(items, &folder_path, CollectionItem::Request(name, request))
+        .ok_or_else(|| anyhow!("could not save '{}'", path))?;
+    Ok(false)
+}
+
+fn pick_environment(environments: &[Environment], send: &SendOptions) -> Result<Option<Environment>> {
+    let mut env = match &send.env {
+        Some(name) => Some(
+            environments
+                .iter()
+                .find(|e| e.name == *name)
+                .cloned()
+                .ok_or_else(|| anyhow!("no environment named '{}'", name))?,
+        ),
+        None => environments.iter().find(|e| e.is_active).cloned(),
+    };
+    if !send.vars.is_empty() {
+        let env = env.get_or_insert_with(|| Environment::new("velvet-cli"));
+        for var in &send.vars {
+            let (k, v) = var.split_once('=').ok_or_else(|| anyhow!("--var '{}' must look like key=value", var))?;
+            // `value_of` takes the last match, so these win over the environment.
+            env.variables.push(EnvVariable::new(k.trim(), v));
+        }
+    }
+    Ok(env)
+}
+
+fn execute(request: RequestState, env: Option<Environment>) -> Result<ResponseData> {
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+    let client = reqwest::Client::new();
+    Ok(runtime.block_on(engine::networking::send_request(client, request, env)))
+}
+
+/// Adds a successful send to the workspace history like the app does, and
+/// stores the response on the saved request at `save_response_to`.
+fn record(
+    store: &mut Store,
+    ws_name: Option<&str>,
+    request: &RequestState,
+    response: &ResponseData,
+    save_response_to: Option<&str>,
+) -> Result<()> {
+    let ws = store.workspace(ws_name)?;
+    let mut changed = false;
+    if (200..300).contains(&response.status) {
+        let mut entry = request.clone();
+        entry.response = Some(response.clone());
+        ws.history.insert(0, entry);
+        ws.history.truncate(HISTORY_LIMIT);
+        changed = true;
+    }
+    if let Some(path) = save_response_to {
+        tree::get_request_mut(ws.collections, path)?.response = Some(response.clone());
+        changed = true;
+    }
+    if changed {
+        store.save()?;
+    }
+    Ok(())
+}
+
+/// Prints the response and returns the exit code. In text mode the status
+/// line goes to stderr so stdout carries only the body.
+fn print_response(out: bool, response: &ResponseData, fail: bool) -> i32 {
+    let body_json: Option<Value> = serde_json::from_str(&response.body).ok();
+    if out {
+        let mut value = json!({
+            "status": response.status,
+            "status_text": response.status_text,
+            "time_ms": response.time_ms,
+            "size_bytes": response.size_bytes,
+            "body": response.body,
+        });
+        if let Some(parsed) = body_json {
+            value["body_json"] = parsed;
+        }
+        say!("{}", serde_json::to_string_pretty(&value).unwrap_or_default());
+    } else if response.status == 0 {
+        eprintln!("{}", response.body);
+    } else {
+        eprintln!("{} {}  {} ms  {} B", response.status, response.status_text, response.time_ms, response.size_bytes);
+        match body_json {
+            Some(parsed) => say!("{}", serde_json::to_string_pretty(&parsed).unwrap_or_default()),
+            None => say!("{}", response.body),
+        }
+    }
+    if response.status == 0 {
+        1
+    } else if fail && response.status >= 400 {
+        2
+    } else {
+        0
+    }
+}
+
+fn env_command(store: &mut Store, ws_name: Option<&str>, cmd: EnvCommand, out: bool) -> Result<()> {
+    let ws = store.workspace(ws_name)?;
+    let envs = ws.environments;
+    let find = |envs: &[Environment], name: &str| -> Result<usize> {
+        envs.iter().position(|e| e.name == name).ok_or_else(|| anyhow!("no environment named '{}'", name))
+    };
+    match cmd {
+        EnvCommand::List => {
+            let list: Vec<Value> = envs
+                .iter()
+                .map(|e| json!({ "name": e.name, "active": e.is_active, "variables": e.variables.len() }))
+                .collect();
+            emit(out, Value::Array(list), || {
+                if envs.is_empty() {
+                    say!("(no environments)");
+                }
+                for e in envs.iter() {
+                    say!("{}{} ({} variables)", if e.is_active { "* " } else { "  " }, e.name, e.variables.len());
+                }
+            });
+            return Ok(());
+        }
+        EnvCommand::Show { name, reveal } => {
+            let i = find(envs, &name)?;
+            let env = &envs[i];
+            let masked = |v: &EnvVariable, value: &str| if v.secret && !reveal { "••••••".to_string() } else { value.to_string() };
+            let vars: Vec<Value> = env
+                .variables
+                .iter()
+                .map(|v| {
+                    json!({
+                        "key": v.key,
+                        "value": masked(v, v.effective_value()),
+                        "enabled": v.enabled,
+                        "secret": v.secret,
+                        "description": v.description,
+                    })
+                })
+                .collect();
+            emit(out, json!({ "name": env.name, "active": env.is_active, "variables": vars }), || {
+                for v in &env.variables {
+                    let off = if v.enabled { "" } else { "  (disabled)" };
+                    say!("{} = {}{}", v.key, masked(v, v.effective_value()), off);
+                }
+            });
+            return Ok(());
+        }
+        EnvCommand::Create { name } => {
+            if envs.iter().any(|e| e.name == name) {
+                bail!("an environment named '{}' already exists", name);
+            }
+            envs.push(Environment::new(name.clone()));
+            emit(out, json!({ "created": name }), || say!("Created environment {}", name));
+        }
+        EnvCommand::Set { name, key, value, secret, description } => {
+            let i = find(envs, &name)?;
+            let vars = &mut envs[i].variables;
+            let var = match vars.iter().position(|v| v.key == key) {
+                Some(j) => &mut vars[j],
+                None => {
+                    vars.push(EnvVariable::new(key.clone(), ""));
+                    vars.last_mut().context("variable was just added")?
+                }
+            };
+            var.initial_value = value;
+            // A stale local override would otherwise shadow the new value.
+            var.current_value.clear();
+            var.secret |= secret;
+            if let Some(d) = description {
+                var.description = d;
+            }
+            emit(out, json!({ "environment": name, "set": key }), || say!("Set {} in {}", key, name));
+        }
+        EnvCommand::Unset { name, key } => {
+            let i = find(envs, &name)?;
+            let before = envs[i].variables.len();
+            envs[i].variables.retain(|v| v.key != key);
+            if envs[i].variables.len() == before {
+                bail!("'{}' has no variable '{}'", name, key);
+            }
+            emit(out, json!({ "environment": name, "unset": key }), || say!("Removed {} from {}", key, name));
+        }
+        EnvCommand::Use { name } => {
+            let i = find(envs, &name)?;
+            for (j, e) in envs.iter_mut().enumerate() {
+                e.is_active = j == i;
+            }
+            emit(out, json!({ "active": name }), || say!("{} is now the active environment", name));
+        }
+    }
+    store.save()
+}
+
+fn read_source(source: &str) -> Result<(String, Option<String>)> {
+    if source.starts_with("http://") || source.starts_with("https://") {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+        let text = runtime.block_on(async {
+            let res = reqwest::get(source).await?.error_for_status()?;
+            res.text().await
+        });
+        let text = text.with_context(|| format!("could not download {}", source))?;
+        Ok((text, Some(source.to_string())))
+    } else {
+        let text = std::fs::read_to_string(source).with_context(|| format!("could not read {}", source))?;
+        Ok((text, None))
+    }
+}
+
+fn parse_import(content: &str, source_url: Option<String>) -> Result<(CollectionItem, Vec<Environment>)> {
+    let value = engine::format::parse_json_or_yaml(content).map_err(|e| anyhow!(e))?;
+    if engine::postman::is_postman_collection(&value) {
+        return Ok((engine::postman::parse_postman(content).map_err(|e| anyhow!(e))?, Vec::new()));
+    }
+    if engine::insomnia::is_insomnia_collection(&value) {
+        return engine::insomnia::parse_insomnia(content).map_err(|e| anyhow!(e));
+    }
+    let collection = engine::openapi::parse_openapi(content, source_url).map_err(|e| anyhow!(e))?;
+    Ok((collection, Vec::new()))
+}
+
+fn count_requests(items: &[CollectionItem]) -> usize {
+    items
+        .iter()
+        .map(|i| match i {
+            CollectionItem::Folder { items, .. } => count_requests(items),
+            CollectionItem::Request(..) => 1,
+        })
+        .sum()
+}
