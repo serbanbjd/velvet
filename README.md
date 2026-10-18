@@ -17,6 +17,25 @@ cd velvet
 dx bundle --release
 ```
 
+## Command line (`velvet-cli`)
+
+`velvet-cli` records and re-runs requests in the same collections the
+desktop app uses, so LLM agents and scripts can save the APIs they explore
+and anyone can open them in Velvet later. Every command takes `--json`.
+
+```bash
+cargo install --path velvet-cli
+velvet-cli env create Local && velvet-cli env set Local base_url https://httpbin.org && velvet-cli env use Local
+velvet-cli send --url '{{base_url}}/get' --save-as 'httpbin/Get' --save-response
+velvet-cli run 'httpbin/Get'
+velvet-cli list
+```
+
+Quit the app before writing with the CLI: the app writes its in-memory data
+back on every change. [`skills/velvet/SKILL.md`](skills/velvet/SKILL.md) is
+a skill you can give coding agents (copy it into `.claude/skills/` or your
+agent's skills folder) that teaches them this workflow.
+
 ## Website (`velvet-site`)
 
 The landing page / marketing site, built as a Dioxus web app.

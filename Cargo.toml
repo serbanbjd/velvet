@@ -1,3 +1,3 @@
 [workspace]
-members = ["velvet", "velvet-site"]
+members = ["velvet", "velvet-cli", "velvet-site"]
 resolver = "2"

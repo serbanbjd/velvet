@@ -1,0 +1,95 @@
+---
+name: velvet
+description: Record and re-run HTTP API calls in Velvet collections with velvet-cli. Use when exploring, testing or documenting an HTTP API so every request you make is saved where people can open it in the Velvet app and run it again.
+---
+
+# Velvet: record the APIs you explore
+
+`velvet-cli` reads and writes the same data file as the Velvet desktop app.
+Every request you save lands in a collection that a developer can open in
+Velvet, inspect, and re-run. Use it instead of ad-hoc `curl` whenever the
+call is worth keeping.
+
+## Setup
+
+```bash
+velvet-cli --version          # is it installed?
+cargo install --git https://github.com/serbanbjd/velvet velvet-cli   # if not
+velvet-cli data-path          # which data file is in use
+```
+
+Velvet keeps its data in memory while it is open and writes it back on any
+change, so **ask the user to quit the Velvet app before you write**, then
+reopen it to see your changes. Reading (`list`, `show`, `run` without
+`--save-response`) is always safe.
+
+Add `--json` to any command for machine-readable output. Errors go to stderr
+(or `{"error": ...}` with `--json`) with exit code 1.
+
+## The loop: discover, record, re-run
+
+1. **Look before you add.** `velvet-cli list --json` shows existing
+   collections; reuse one rather than creating a near-duplicate.
+2. **Put the host and secrets in an environment**, never in the request:
+   ```bash
+   velvet-cli env create "Stripe test"
+   velvet-cli env set "Stripe test" base_url https://api.stripe.com
+   velvet-cli env set "Stripe test" api_key "$STRIPE_KEY" --secret
+   velvet-cli env use "Stripe test"
+   ```
+3. **Try a request and record it in one step** with `send --save-as`:
+   ```bash
+   velvet-cli send --url '{{base_url}}/v1/customers' -q limit=3 \
+     --bearer '{{api_key}}' \
+     --save-as 'Stripe/Customers/List customers' --save-response
+   ```
+   Missing folders are created. `--save-response` stores the response with
+   the request as an example; leave it off when the response holds personal
+   data or secrets.
+4. **Re-run anything saved** by its path:
+   ```bash
+   velvet-cli run 'Stripe/Customers/List customers'
+   velvet-cli run 'Stripe/Customers/Get customer' --path-param id=cus_123
+   velvet-cli run 'Stripe/Customers/List customers' --env "Stripe live" --var limit=10
+   ```
+   `--fail` exits with code 2 on a 4xx/5xx status, handy in scripts.
+5. **If the API publishes a spec, import it** instead of typing requests:
+   `velvet-cli import https://example.com/openapi.json` (OpenAPI 2/3,
+   Postman and Insomnia files or URLs).
+
+## Command reference
+
+| Command | What it does |
+|---|---|
+| `list [Collection/Folder]` | Collection tree |
+| `show <path>` | A saved request as JSON |
+| `collection create <name>` / `folder create <path>` | Make folders (parents included) |
+| `request add <path> --url ... [--force]` | Save without sending |
+| `send --url ... [--save-as <path>] [--force]` | Send now, optionally save |
+| `run <path>` | Send a saved request |
+| `remove <path> [--recursive]` | Delete a request or folder |
+| `env list / show / create / set / unset / use` | Environments and variables |
+| `import <file-or-url> [--name]` | Import a spec as a new collection |
+
+Request flags (for `send` and `request add`): `-X METHOD`, `--url`,
+`-H 'Name: value'`, `-q key=value`, `--path-param name=value`, one body of
+`--json-body`, `--body`, `--body-file`, `--form key=value` or
+`--multipart key=value` / `key=@file`, and `--bearer TOKEN` or
+`--basic user:pass`.
+
+Send flags (for `send` and `run`): `--env NAME`, `--var key=value`,
+`--save-response`, `--fail`. Global flags: `--json`, `--workspace NAME`,
+`--data-file PATH` (or `VELVET_DATA_FILE`).
+
+## Conventions
+
+- Paths are `Collection/Folder/.../Request name`. One collection per API,
+  one folder per resource, and request names that say what the call does
+  ("Create customer", not "POST 2").
+- Use `{{base_url}}` and other `{{variables}}` in URLs, headers, auth and
+  bodies so the same request works against every environment. URL tokens
+  like `/users/{id}` are path parameters, set with `--path-param`.
+- Ask before sending requests that change or delete real data, and prefer a
+  test or staging environment while exploring.
+- Undefined variables fail the request with their names listed; set them
+  with `env set` or pass `--var` rather than hard-coding values.
