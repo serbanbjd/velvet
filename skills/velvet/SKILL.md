@@ -37,6 +37,10 @@ Add `--json` to any command for machine-readable output. Errors go to stderr
    velvet-cli env set "Stripe test" api_key "$STRIPE_KEY" --secret
    velvet-cli env use "Stripe test"
    ```
+   Values that belong to one API rather than one environment (a base URL
+   that differs between collections, a default version) can live on the
+   collection instead: `velvet-cli collection set Stripe base_url
+   https://api.stripe.com`. When both define a name, the environment wins.
 3. **Try a request and record it in one step** with `send --save-as`:
    ```bash
    velvet-cli send --url '{{base_url}}/v1/customers' -q limit=3 \
@@ -64,6 +68,7 @@ Add `--json` to any command for machine-readable output. Errors go to stderr
 | `list [Collection/Folder]` | Collection tree |
 | `show <path>` | A saved request as JSON |
 | `collection create <name>` / `folder create <path>` | Make folders (parents included) |
+| `collection show / set / unset <name> ...` | Collection variables |
 | `request add <path> --url ... [--force]` | Save without sending |
 | `send --url ... [--save-as <path>] [--force]` | Send now, optionally save |
 | `run <path>` | Send a saved request |
@@ -91,5 +96,8 @@ Send flags (for `send` and `run`): `--env NAME`, `--var key=value`,
   like `/users/{id}` are path parameters, set with `--path-param`.
 - Ask before sending requests that change or delete real data, and prefer a
   test or staging environment while exploring.
+- Requests resolve variables in this order, later winning: the
+  collection's variables, the environment (`--env` or the active one),
+  then `--var`. An unsaved `send` (no `--save-as`) sees no collection.
 - Undefined variables fail the request with their names listed; set them
   with `env set` or pass `--var` rather than hard-coding values.

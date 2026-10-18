@@ -2,7 +2,7 @@
 //! the first segment is the collection, the last one the item itself.
 
 use crate::engine::collections;
-use crate::engine::models::{CollectionItem, RequestState};
+use crate::engine::models::{CollectionItem, EnvVariable, RequestState};
 use anyhow::{anyhow, bail, Result};
 use serde_json::{json, Value};
 
@@ -38,13 +38,42 @@ pub fn ensure_folder(items: &mut Vec<CollectionItem>, folders: &[String]) -> Res
             }
             None => {
                 created = true;
-                let folder = CollectionItem::Folder { name: segment.clone(), items: Vec::new(), source_url: None };
+                let folder = CollectionItem::Folder {
+                    name: segment.clone(),
+                    items: Vec::new(),
+                    source_url: None,
+                    variables: Vec::new(),
+                };
                 collections::append_to_folder(items, &index_path, folder)
                     .ok_or_else(|| anyhow!("could not create folder '{}'", segment))?
             }
         };
     }
     Ok((index_path, created))
+}
+
+/// Variables of the collection (top-level folder) called `name`.
+pub fn collection_variables_mut<'a>(items: &'a mut [CollectionItem], name: &str) -> Result<&'a mut Vec<EnvVariable>> {
+    items
+        .iter_mut()
+        .find_map(|item| match item {
+            CollectionItem::Folder { name: n, variables, .. } if n == name => Some(variables),
+            _ => None,
+        })
+        .ok_or_else(|| anyhow!("no collection named '{}'", name))
+}
+
+/// Variables of the collection the item at `path` lives in; empty when
+/// there is no such collection.
+pub fn collection_variables_for<'a>(items: &'a [CollectionItem], path: &str) -> &'a [EnvVariable] {
+    let Some(root) = segments(path).into_iter().next() else { return &[] };
+    items
+        .iter()
+        .find_map(|item| match item {
+            CollectionItem::Folder { name, variables, .. } if *name == root => Some(variables.as_slice()),
+            _ => None,
+        })
+        .unwrap_or(&[])
 }
 
 /// Index path of the request at `path`, if it exists.
