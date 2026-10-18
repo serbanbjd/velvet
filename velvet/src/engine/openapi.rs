@@ -1,6 +1,6 @@
 use serde_json::Value;
 use std::collections::BTreeMap;
-use crate::engine::models::{CollectionItem, RequestState, HttpMethod, BodyType, MultipartField, RequestBody};
+use crate::engine::models::{CollectionItem, EnvVariable, RequestState, HttpMethod, BodyType, MultipartField, RequestBody};
 
 struct FolderBuilder {
     name: String,
@@ -34,6 +34,7 @@ impl FolderBuilder {
             name: self.name,
             items,
             source_url,
+            variables: vec![],
         }
     }
 }
@@ -160,7 +161,42 @@ pub fn parse_openapi(content: &str, source_url: Option<String>) -> Result<Collec
         }
     }
 
-    Ok(root_builder.build(source_url))
+    let base_url = openapi_base_url(&v, source_url.as_deref());
+    let mut collection = root_builder.build(source_url);
+    if let (Some(base_url), CollectionItem::Folder { variables, .. }) = (base_url, &mut collection) {
+        variables.push(EnvVariable::new("baseUrl", base_url));
+    }
+    Ok(collection)
+}
+
+/// The API's base URL for the collection's `{{baseUrl}}` variable: OpenAPI
+/// 3 `servers[0].url` (made absolute against the spec's own URL when it is
+/// relative) or Swagger 2 `schemes[0]://host + basePath`.
+fn openapi_base_url(v: &Value, source_url: Option<&str>) -> Option<String> {
+    let base = if let Some(server) = v["servers"][0]["url"].as_str() {
+        let mut url = server.to_string();
+        // Fill `{var}` server templates with their declared defaults.
+        if let Some(vars) = v["servers"][0]["variables"].as_object() {
+            for (name, var) in vars {
+                if let Some(default) = var["default"].as_str() {
+                    url = url.replace(&format!("{{{}}}", name), default);
+                }
+            }
+        }
+        if url.contains("://") {
+            url
+        } else {
+            let source = source_url?;
+            let scheme_end = source.find("://")? + 3;
+            let origin_end = source[scheme_end..].find('/').map(|i| scheme_end + i).unwrap_or(source.len());
+            format!("{}/{}", &source[..origin_end], url.trim_start_matches('/'))
+        }
+    } else {
+        let host = v["host"].as_str()?;
+        let scheme = v["schemes"][0].as_str().unwrap_or("https");
+        format!("{}://{}{}", scheme, host, v["basePath"].as_str().unwrap_or(""))
+    };
+    Some(base.trim_end_matches('/').to_string())
 }
 
 /// Parses an OpenAPI/Swagger document, which may be JSON (optionally with
@@ -696,5 +732,21 @@ paths:
         } else {
             panic!("Expected root Folder 'YAML API'");
         }
+    }
+
+    #[test]
+    fn openapi_base_url_from_servers_with_defaults_and_relative_paths() {
+        let v: Value = serde_json::from_str(r#"{"servers":[{"url":"https://{env}.example.com/v1/","variables":{"env":{"default":"api"}}}]}"#).unwrap();
+        assert_eq!(openapi_base_url(&v, None).as_deref(), Some("https://api.example.com/v1"));
+
+        let v: Value = serde_json::from_str(r#"{"servers":[{"url":"/api/v3"}]}"#).unwrap();
+        assert_eq!(openapi_base_url(&v, Some("https://petstore3.swagger.io/api/v3/openapi.json")).as_deref(), Some("https://petstore3.swagger.io/api/v3"));
+        assert_eq!(openapi_base_url(&v, None), None);
+    }
+
+    #[test]
+    fn swagger2_base_url_from_host() {
+        let v: Value = serde_json::from_str(r#"{"swagger":"2.0","host":"petstore.swagger.io","basePath":"/v2","schemes":["https"]}"#).unwrap();
+        assert_eq!(openapi_base_url(&v, None).as_deref(), Some("https://petstore.swagger.io/v2"));
     }
 }

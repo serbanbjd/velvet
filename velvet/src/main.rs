@@ -14,6 +14,7 @@ use crate::components::tab_list::TabList;
 use crate::components::workbench::Workbench;
 use crate::components::response_viewer::ResponseViewer;
 use crate::components::environment_manager::EnvironmentManager;
+use crate::components::collection_variables::CollectionVariables;
 use crate::components::top_bar::TopBar;
 
 /// Id of the "Close Tab" menu item. dioxus' `use_muda_event_handler` matches
@@ -143,21 +144,7 @@ fn App() -> Element {
     let mut workspace = use_signal(|| {
         // Load independently from app_data: use_signal closures run during component
         // init before signals are readable, so we can't read app_data here.
-        let saved = load_app_data();
-        let (tabs, active_tab_id, next_tab_id) = if saved.tabs.is_empty() {
-            (
-                vec![Tab { id: 1, request: RequestState::new(HttpMethod::GET), collection_ref: None }],
-                1usize,
-                2usize,
-            )
-        } else {
-            let active_tab_id = if saved.tabs.iter().any(|t| t.id == saved.active_tab_id) {
-                saved.active_tab_id
-            } else {
-                saved.tabs[0].id
-            };
-            (saved.tabs, active_tab_id, saved.next_tab_id)
-        };
+        let (tabs, active_tab_id, next_tab_id) = Workspace::tabs_from(&load_app_data());
         Workspace {
             tabs,
             active_tab_id,
@@ -167,6 +154,8 @@ fn App() -> Element {
             sidebar_width: 272.0,
             response_height: 320.0,
             save_requests: 0,
+            selected_collection_index: None,
+            focus_variable: None,
         }
     });
     use_context_provider(|| workspace);
@@ -231,9 +220,12 @@ fn App() -> Element {
 
     use_effect(move || {
         let data = app_data.read().clone();
+        // Resolve the path now: if the data folder changes in the meantime,
+        // this older snapshot must not land in the new folder.
+        let Some(path) = get_app_data_file_path() else { return };
         spawn(async move {
             tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-            save_app_data(&data);
+            save_app_data_to(&path, &data);
         });
     });
 
@@ -283,6 +275,8 @@ fn App() -> Element {
                     }
                 } else if active_view == AppView::Environments {
                     EnvironmentManager {}
+                } else if active_view == AppView::CollectionVariables {
+                    CollectionVariables {}
                 }
             }
         }

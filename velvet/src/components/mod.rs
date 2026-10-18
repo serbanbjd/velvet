@@ -2,11 +2,16 @@
 pub mod top_bar;
 pub mod kv_table;
 pub mod settings_menu;
+pub mod data_folder_settings;
+pub mod data_folder_conflict;
 pub mod sidebar;
 pub mod tab_list;
 pub mod workbench;
 pub mod response_viewer;
 pub mod environment_manager;
+pub mod variable_table;
+pub mod variable_popover;
+pub mod collection_variables;
 pub mod environment_selector;
 pub mod import_modal;
 pub mod collection_modal;

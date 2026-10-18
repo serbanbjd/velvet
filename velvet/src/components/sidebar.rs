@@ -129,7 +129,7 @@ pub fn Sidebar(on_resize: EventHandler<MouseEvent>) -> Element {
                 on_close: move |_| is_creating_collection.set(false),
                 on_create: move |name: String| {
                     let new_idx = app_data.read().collections.len();
-                    app_data.write().collections.push(CollectionItem::Folder { name: name.clone(), items: vec![], source_url: None });
+                    app_data.write().collections.push(CollectionItem::Folder { name: name.clone(), items: vec![], source_url: None, variables: vec![] });
                     expanded_collections.write().insert(format!("{}:{}", new_idx, name));
                     is_creating_collection.set(false);
                 }
@@ -166,7 +166,7 @@ pub fn Sidebar(on_resize: EventHandler<MouseEvent>) -> Element {
                 button_label: "Create Folder".to_string(),
                 on_close: move |_| is_creating_nested_folder.set(None),
                 on_create: move |name: String| {
-                    let new_item = CollectionItem::Folder { name: name.clone(), items: vec![], source_url: None };
+                    let new_item = CollectionItem::Folder { name: name.clone(), items: vec![], source_url: None, variables: vec![] };
                     let mut data = app_data.write();
                     add_item_to_path(&mut data.collections, &nav_path_clone, "", new_item);
                     expanded_collections.write().insert(format!("{}/{}", state_key_clone, name));
@@ -202,7 +202,7 @@ pub fn Sidebar(on_resize: EventHandler<MouseEvent>) -> Element {
         rsx! {}
     };
 
-    let collections_active = active_view == AppView::Collections;
+    let collections_active = matches!(active_view, AppView::Collections | AppView::CollectionVariables);
     let nav_row = |active: bool| if active {
         "bg-accent text-white shadow-lg shadow-accent/20"
     } else {
@@ -569,7 +569,7 @@ fn CollectionEntry(
     move_target: Signal<Option<Vec<usize>>>,
 ) -> Element {
     match item {
-        CollectionItem::Folder { name: folder_name, items: folder_items, source_url } => {
+        CollectionItem::Folder { name: folder_name, items: folder_items, source_url, .. } => {
             let nav_path = if parent_path.is_empty() { folder_name.clone() } else { format!("{}/{}", parent_path, folder_name) };
             let state_key = if parent_state_key.is_empty() {
                 if let Some(idx) = root_idx {
@@ -723,6 +723,20 @@ fn CollectionEntry(
                                         Plus { size: 14 }
                                         "New Request"
                                     }
+                                    if let Some(idx) = root_idx {
+                                        button {
+                                            class: theme::MENU_ITEM,
+                                            onclick: move |e| {
+                                                e.stop_propagation();
+                                                let mut ws = workspace.write();
+                                                ws.selected_collection_index = Some(idx);
+                                                ws.active_view = AppView::CollectionVariables;
+                                                menu_open_collection.set(None);
+                                            },
+                                            Layers { size: 14 }
+                                            "Variables"
+                                        }
+                                    }
                                     button {
                                         class: theme::MENU_ITEM,
                                         onclick: move |e| {
@@ -760,9 +774,23 @@ fn CollectionEntry(
                                                                 match resp.text().await {
                                                                     Ok(text) => {
                                                                         match parse_openapi(&text, Some(url)) {
-                                                                            Ok(new_col) => {
+                                                                            Ok(mut new_col) => {
                                                                                 let mut data = app_data.write();
                                                                                 if idx < data.collections.len() {
+                                                                                    // Keep the user's collection variables;
+                                                                                    // only add ones the spec newly defines.
+                                                                                    if let (
+                                                                                        CollectionItem::Folder { variables: old_vars, .. },
+                                                                                        CollectionItem::Folder { variables: new_vars, .. },
+                                                                                    ) = (&data.collections[idx], &mut new_col) {
+                                                                                        let mut merged = old_vars.clone();
+                                                                                        for var in new_vars.drain(..) {
+                                                                                            if !merged.iter().any(|v| v.key == var.key) {
+                                                                                                merged.push(var);
+                                                                                            }
+                                                                                        }
+                                                                                        *new_vars = merged;
+                                                                                    }
                                                                                     data.collections[idx] = new_col;
                                                                                 }
                                                                             }
@@ -875,7 +903,9 @@ fn CollectionEntry(
                     style: "padding-left: {depth * 14 + 26}px",
                     onclick: move |_| {
                         if renaming_item.read().as_ref() != Some(&path_for_blur) {
-                            workspace.write().add_tab(req.clone(), Some(cref.clone()));
+                            let mut ws = workspace.write();
+                            ws.add_tab(req.clone(), Some(cref.clone()));
+                            ws.active_view = AppView::Collections;
                         }
                     },
                     span { class: "w-10 shrink-0 text-[10px] font-bold tracking-wide {method_class}", "{method_str}" }

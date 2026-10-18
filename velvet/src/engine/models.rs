@@ -324,6 +324,11 @@ pub enum CollectionItem {
         name: String,
         items: Vec<CollectionItem>,
         source_url: Option<String>,
+        /// Collection variables. Only used on top-level folders (collections):
+        /// requests inside resolve them, with the active environment
+        /// taking precedence.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        variables: Vec<EnvVariable>,
     },
     Request(String, RequestState),
 }
@@ -333,6 +338,8 @@ pub enum AppView {
     #[default]
     Collections,
     Environments,
+    /// Variables of the collection at `Workspace::selected_collection_index`.
+    CollectionVariables,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -347,9 +354,37 @@ pub struct Workspace {
     /// Bumped by the Ctrl/Cmd+S menu item; the workbench saves the active
     /// tab whenever it changes.
     pub save_requests: u64,
+    pub selected_collection_index: Option<usize>,
+    /// A variable to scroll to and highlight on the variables page, set when
+    /// jumping there from a `{{variable}}` in a request.
+    pub focus_variable: Option<String>,
 }
 
 impl Workspace {
+    /// The saved tabs of `data` as `(tabs, active_tab_id, next_tab_id)`, or
+    /// one blank tab when nothing was saved.
+    pub fn tabs_from(data: &AppData) -> (Vec<Tab>, usize, usize) {
+        if data.tabs.is_empty() {
+            return (vec![Tab { id: 1, request: RequestState::new(HttpMethod::GET), collection_ref: None }], 1, 2);
+        }
+        let active_tab_id = if data.tabs.iter().any(|t| t.id == data.active_tab_id) {
+            data.active_tab_id
+        } else {
+            data.tabs[0].id
+        };
+        (data.tabs.clone(), active_tab_id, data.next_tab_id)
+    }
+
+    /// Switches to another data set (e.g. after picking a different data
+    /// folder): its tabs, and nothing selected that may not exist there.
+    pub fn load_from(&mut self, data: &AppData) {
+        (self.tabs, self.active_tab_id, self.next_tab_id) = Self::tabs_from(data);
+        self.active_view = AppView::Collections;
+        self.selected_env_index = None;
+        self.selected_collection_index = None;
+        self.focus_variable = None;
+    }
+
     pub fn add_tab(&mut self, request: RequestState, collection_ref: Option<(String, String)>) {
         // A saved collection request already has a tab open for it: focus
         // that tab instead of opening a duplicate one.
@@ -663,6 +698,8 @@ mod tests {
             sidebar_width: 256.0,
             response_height: 300.0,
             save_requests: 0,
+            selected_collection_index: None,
+            focus_variable: None,
         }
     }
 

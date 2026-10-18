@@ -1,6 +1,6 @@
 use serde_json::Value;
 use crate::engine::format::parse_json_or_yaml;
-use crate::engine::models::{CollectionItem, RequestState, HttpMethod, BodyType, MultipartField, RequestBody};
+use crate::engine::models::{CollectionItem, EnvVariable, RequestState, HttpMethod, BodyType, MultipartField, RequestBody};
 
 pub fn is_postman_collection(v: &Value) -> bool {
     if let Some(schema) = v["info"]["schema"].as_str() {
@@ -19,10 +19,32 @@ pub fn parse_postman(content: &str) -> Result<CollectionItem, String> {
 
     let items = parse_items(items_val);
 
+    // Collection-level `variable` array: [{key, value, disabled?, type?}].
+    let variables = v["variable"]
+        .as_array()
+        .map(|vars| {
+            vars.iter()
+                .filter_map(|var| {
+                    let key = var["key"].as_str()?;
+                    let value = match &var["value"] {
+                        Value::String(s) => s.clone(),
+                        Value::Null => String::new(),
+                        other => other.to_string(),
+                    };
+                    let mut variable = EnvVariable::new(key, value);
+                    variable.enabled = !var["disabled"].as_bool().unwrap_or(false);
+                    variable.secret = var["type"].as_str() == Some("secret");
+                    Some(variable)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
     Ok(CollectionItem::Folder {
         name: title,
         items,
         source_url: None,
+        variables,
     })
 }
 
@@ -35,6 +57,7 @@ fn parse_items(items: &[Value]) -> Vec<CollectionItem> {
                 name: folder_name,
                 items: parse_items(sub_items),
                 source_url: None,
+                variables: vec![],
             });
         } else if let Some(request_val) = item.get("request") {
             let request_name = item["name"].as_str().unwrap_or("Request").to_string();
@@ -269,5 +292,26 @@ mod tests {
                 assert_eq!(req.headers[0].0, "X-Active");
             } else { panic!("expected Request"); }
         } else { panic!("expected Folder"); }
+    }
+
+    #[test]
+    fn imports_collection_variables() {
+        let content = r#"{
+          "info": {"name": "Vars", "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"},
+          "item": [],
+          "variable": [
+            {"key": "baseUrl", "value": "https://api.example.com"},
+            {"key": "off", "value": 1, "disabled": true}
+          ]
+        }"#;
+        match parse_postman(content).unwrap() {
+            CollectionItem::Folder { variables, .. } => {
+                assert_eq!(variables.len(), 2);
+                assert_eq!(variables[0].initial_value, "https://api.example.com");
+                assert_eq!(variables[1].initial_value, "1");
+                assert!(!variables[1].enabled);
+            }
+            other => panic!("expected folder, got {:?}", other),
+        }
     }
 }

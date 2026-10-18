@@ -4,6 +4,7 @@ pub mod networking;
 pub mod persistence;
 pub mod environment_io;
 pub mod collections;
+pub mod variables;
 pub mod format;
 pub mod openapi;
 pub mod postman;
