@@ -7,6 +7,7 @@ fn main() {
 #[component]
 fn App() -> Element {
     rsx! {
+        document::Link { rel: "icon", r#type: "image/png", href: asset!("/assets/favicon.png") }
         Stylesheet { href: asset!("/assets/tailwind.css") }
         div { class: "min-h-screen bg-slate-900 text-slate-100 font-sans",
             Nav {}

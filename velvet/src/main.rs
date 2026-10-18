@@ -89,7 +89,13 @@ fn main() {
         .with_menu(build_menu_bar())
         .with_window(dioxus::desktop::WindowBuilder::new()
             .with_title("Velvet")
-            .with_maximized(false));
+            .with_maximized(false))
+        // Without this, dioxus falls back to its own logo for the window and
+        // taskbar icon on Linux (and on Windows outside a bundled build).
+        .with_icon(
+            dioxus::desktop::icon_from_memory(include_bytes!("../assets/icon.png"))
+                .expect("bundled icon is a valid PNG"),
+        );
     dioxus::LaunchBuilder::desktop().with_cfg(config).launch(App);
 }
 
