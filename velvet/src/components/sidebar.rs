@@ -129,7 +129,7 @@ pub fn Sidebar(on_resize: EventHandler<MouseEvent>) -> Element {
                 on_close: move |_| is_creating_collection.set(false),
                 on_create: move |name: String| {
                     let new_idx = app_data.read().collections.len();
-                    app_data.write().collections.push(CollectionItem::Folder { name: name.clone(), items: vec![], source_url: None, variables: vec![] });
+                    app_data.write().collections.push(CollectionItem::Folder { name: name.clone(), items: vec![], source_url: None, variables: vec![], auth: Default::default() });
                     expanded_collections.write().insert(format!("{}:{}", new_idx, name));
                     is_creating_collection.set(false);
                 }
@@ -166,7 +166,7 @@ pub fn Sidebar(on_resize: EventHandler<MouseEvent>) -> Element {
                 button_label: "Create Folder".to_string(),
                 on_close: move |_| is_creating_nested_folder.set(None),
                 on_create: move |name: String| {
-                    let new_item = CollectionItem::Folder { name: name.clone(), items: vec![], source_url: None, variables: vec![] };
+                    let new_item = CollectionItem::Folder { name: name.clone(), items: vec![], source_url: None, variables: vec![], auth: Default::default() };
                     let mut data = app_data.write();
                     add_item_to_path(&mut data.collections, &nav_path_clone, "", new_item);
                     expanded_collections.write().insert(format!("{}/{}", state_key_clone, name));
@@ -202,7 +202,7 @@ pub fn Sidebar(on_resize: EventHandler<MouseEvent>) -> Element {
         rsx! {}
     };
 
-    let collections_active = matches!(active_view, AppView::Collections | AppView::CollectionVariables);
+    let collections_active = matches!(active_view, AppView::Collections | AppView::CollectionVariables | AppView::CollectionAuth);
     let nav_row = |active: bool| if active {
         "bg-accent text-white shadow-lg shadow-accent/20"
     } else {
@@ -735,6 +735,18 @@ fn CollectionEntry(
                                             },
                                             Layers { size: 14 }
                                             "Variables"
+                                        }
+                                        button {
+                                            class: theme::MENU_ITEM,
+                                            onclick: move |e| {
+                                                e.stop_propagation();
+                                                let mut ws = workspace.write();
+                                                ws.selected_collection_index = Some(idx);
+                                                ws.active_view = AppView::CollectionAuth;
+                                                menu_open_collection.set(None);
+                                            },
+                                            Lock { size: 14 }
+                                            "Authorization"
                                         }
                                     }
                                     button {

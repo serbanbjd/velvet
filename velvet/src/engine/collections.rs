@@ -333,7 +333,7 @@ mod tests {
     }
 
     fn folder(name: &str, items: Vec<CollectionItem>) -> CollectionItem {
-        CollectionItem::Folder { name: name.to_string(), items, source_url: None, variables: vec![] }
+        CollectionItem::Folder { name: name.to_string(), items, source_url: None, variables: vec![], auth: Default::default() }
     }
 
     fn tree() -> Vec<CollectionItem> {

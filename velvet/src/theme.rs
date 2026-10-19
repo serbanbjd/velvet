@@ -9,6 +9,9 @@ pub const INPUT: &str = "bg-canvas border border-edge text-slate-200 placeholder
 /// Monospace variant of [`INPUT`] for keys, values and URLs.
 pub const INPUT_MONO: &str = "bg-canvas border border-edge text-slate-200 placeholder:text-slate-500 rounded-md px-3 py-2 text-sm font-mono outline-none transition-colors focus:border-accent focus:ring-2 focus:ring-accent/20";
 
+/// Native `<select>`; pair with a `ChevronDown` positioned over its right edge.
+pub const SELECT: &str = "w-full appearance-none bg-canvas border border-edge text-slate-200 rounded-md pl-3 pr-9 py-2 text-sm outline-none transition-colors focus:border-accent focus:ring-2 focus:ring-accent/20 cursor-pointer";
+
 /// Borderless cell input used inside key/value tables.
 pub const CELL_INPUT: &str = "w-full bg-transparent text-slate-200 placeholder:text-slate-600 px-3 py-2.5 text-sm font-mono outline-none rounded focus:bg-canvas focus:ring-1 focus:ring-accent/40";
 

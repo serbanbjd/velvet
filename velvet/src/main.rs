@@ -15,6 +15,7 @@ use crate::components::workbench::Workbench;
 use crate::components::response_viewer::ResponseViewer;
 use crate::components::environment_manager::EnvironmentManager;
 use crate::components::collection_variables::CollectionVariables;
+use crate::components::collection_auth::CollectionAuth;
 use crate::components::top_bar::TopBar;
 
 /// Id of the "Close Tab" menu item. dioxus' `use_muda_event_handler` matches
@@ -277,6 +278,8 @@ fn App() -> Element {
                     EnvironmentManager {}
                 } else if active_view == AppView::CollectionVariables {
                     CollectionVariables {}
+                } else if active_view == AppView::CollectionAuth {
+                    CollectionAuth {}
                 }
             }
         }

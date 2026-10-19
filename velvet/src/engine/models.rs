@@ -24,6 +24,9 @@ pub struct ResponseData {
 pub enum AuthType {
     #[default]
     None,
+    /// Use the authorization of the collection the request is saved in
+    /// (no auth for requests outside a collection). New requests start here.
+    Inherit,
     Bearer,
     Basic,
     /// OAuth 2.0 Client Credentials grant (RFC 6749 §4.4): an access token is
@@ -54,6 +57,17 @@ pub struct AuthConfig {
     pub cc_scope: String,
     pub cc_audience: String,
     pub cc_client_auth: ClientAuthMethod,
+}
+
+impl AuthConfig {
+    /// A request auth that defers to its collection.
+    pub fn inherit() -> Self {
+        Self { auth_type: AuthType::Inherit, ..Self::default() }
+    }
+
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -290,7 +304,7 @@ impl RequestState {
             path_params: Vec::new(),
             headers: Vec::new(),
             body: RequestBody::default(),
-            auth: AuthConfig::default(),
+            auth: AuthConfig::inherit(),
             response: None,
             is_loading: false,
         }
@@ -329,6 +343,10 @@ pub enum CollectionItem {
         /// taking precedence.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         variables: Vec<EnvVariable>,
+        /// Default authorization for requests in this collection whose auth
+        /// is [`AuthType::Inherit`]. Only used on top-level folders.
+        #[serde(default, skip_serializing_if = "AuthConfig::is_default")]
+        auth: AuthConfig,
     },
     Request(String, RequestState),
 }
@@ -340,6 +358,8 @@ pub enum AppView {
     Environments,
     /// Variables of the collection at `Workspace::selected_collection_index`.
     CollectionVariables,
+    /// Default authorization of the collection at `Workspace::selected_collection_index`.
+    CollectionAuth,
 }
 
 #[derive(Debug, Clone, PartialEq)]
