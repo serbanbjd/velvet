@@ -3,7 +3,7 @@ use dioxus::prelude::*;
 mod components;
 mod icons;
 
-use components::{BottomCta, Download, Features, Footer, Hero, Nav, Showcase};
+use components::{BottomCta, Contact, Download, Features, Footer, Hero, Nav, Showcase};
 
 fn main() {
     dioxus::launch(App);
@@ -33,6 +33,7 @@ fn App() -> Element {
                 Features {}
                 Showcase {}
                 Download {}
+                Contact {}
                 BottomCta {}
             }
             Footer {}
