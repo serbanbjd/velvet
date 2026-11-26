@@ -11,6 +11,8 @@ Every pull request gets an automated review in two stages, run by
 3. **Post.** A script (not Claude) posts only the `confirmed` findings to the PR, as one
    review with inline comments. Rejected and uncertain findings are listed, collapsed, in
    the review summary so false positives stay visible and the protocol can be tuned.
+   Every run posts: a re-run after new commits with nothing new to report posts a short
+   "No new findings" review, so the PR shows its latest commit was reviewed.
 
 Neither Claude session can push, approve, request changes or comment. They read code and
 return JSON; the posting script is the only thing that writes to the PR, and it only ever
