@@ -7,6 +7,7 @@ mod theme;
 mod links;
 mod engine;
 mod components;
+mod live_control;
 
 use crate::engine::models::*;
 use crate::engine::persistence::*;
@@ -116,6 +117,7 @@ fn App() -> Element {
 
     let mut app_data = use_signal(|| load_app_data());
     use_context_provider(|| app_data);
+    live_control::use_live_control(app_data);
 
     let mut initial_set = use_signal(|| false);
     use_effect(move || {

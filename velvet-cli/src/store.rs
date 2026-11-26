@@ -1,16 +1,38 @@
 //! Loading and saving the app's data file. The CLI reads and writes the same
 //! `AppData` JSON the desktop app does, so anything recorded here shows up in
 //! Velvet and vice versa.
+//!
+//! When Velvet is open on the same data file, the store works through the
+//! app instead (see `engine::control`): it reads the app's in-memory data and
+//! sends changes back, so they show up right away and the app doesn't later
+//! overwrite them.
 
+use crate::engine::control::{self, ControlRequest, Library};
 use crate::engine::models::{AppData, CollectionItem, Environment, RequestState};
 use crate::engine::persistence;
-use anyhow::{bail, Context, Result};
-use std::path::PathBuf;
+use anyhow::{anyhow, bail, Context, Result};
+use serde_json::Value;
+use std::path::{Path, PathBuf};
 
 pub struct Store {
     pub path: PathBuf,
     pub data: AppData,
+    /// The app's revision of `data` while working through a running Velvet.
+    live_revision: Option<String>,
 }
+
+/// The app changed its data between this command's read and its write.
+/// Nothing was applied; running the command again is safe.
+#[derive(Debug)]
+pub struct Conflict;
+
+impl std::fmt::Display for Conflict {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Velvet changed its data while this command ran; nothing was saved, try again")
+    }
+}
+
+impl std::error::Error for Conflict {}
 
 /// The collections, environments and history of one workspace, whether it
 /// is the active one or one of `other_workspaces`.
@@ -30,6 +52,9 @@ impl Store {
             None => persistence::get_app_data_file_path()
                 .context("could not determine Velvet's data directory")?,
         };
+        if let Some((data, revision)) = fetch_live(&path)? {
+            return Ok(Self { path, data, live_revision: Some(revision) });
+        }
         let data = if path.exists() {
             let text = std::fs::read_to_string(&path)
                 .with_context(|| format!("could not read {}", path.display()))?;
@@ -39,10 +64,30 @@ impl Store {
         } else {
             AppData::default()
         };
-        Ok(Self { path, data })
+        Ok(Self { path, data, live_revision: None })
     }
 
-    pub fn save(&self) -> Result<()> {
+    /// Whether changes go through a running Velvet rather than the file.
+    pub fn is_live(&self) -> bool {
+        self.live_revision.is_some()
+    }
+
+    /// Reloads the data, picking up anything changed since `open`. Call it
+    /// after a slow step (a network request) and before changing the data.
+    pub fn refresh(&mut self) -> Result<()> {
+        *self = Self::open(Some(self.path.clone()))?;
+        Ok(())
+    }
+
+    pub fn save(&mut self) -> Result<()> {
+        if let Some(revision) = &self.live_revision {
+            let request = ControlRequest::Put { revision: revision.clone(), library: Library::of(&self.data) };
+            let response = send(&request)?.ok_or_else(|| {
+                anyhow!("Velvet closed while this command ran; nothing was saved, run it again")
+            })?;
+            self.live_revision = Some(revision_from(&response)?);
+            return Ok(());
+        }
         if let Some(parent) = self.path.parent() {
             std::fs::create_dir_all(parent)
                 .with_context(|| format!("could not create {}", parent.display()))?;
@@ -73,6 +118,44 @@ impl Store {
             }
         }
     }
+}
+
+/// Reads the data from a running Velvet that uses `path`, with its revision.
+/// `None` when Velvet is closed or uses a different data file.
+fn fetch_live(path: &Path) -> Result<Option<(AppData, String)>> {
+    let Some(response) = send(&ControlRequest::Get)? else { return Ok(None) };
+    let revision = revision_from(&response)?;
+    let app_file = response.get("data_file").and_then(Value::as_str).map(PathBuf::from);
+    if app_file.as_deref().map(same_file) != Some(same_file(path)) {
+        return Ok(None);
+    }
+    let data = serde_json::from_value(response["data"].clone()).context("Velvet sent data this velvet-cli can't read; update velvet-cli")?;
+    Ok(Some((data, revision)))
+}
+
+fn same_file(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+#[cfg(unix)]
+fn send(request: &ControlRequest) -> Result<Option<Value>> {
+    control::send(request).context("could not talk to the running Velvet app")
+}
+
+#[cfg(not(unix))]
+fn send(_request: &ControlRequest) -> Result<Option<Value>> {
+    Ok(None)
+}
+
+/// The revision in a successful response, or the error it reports.
+fn revision_from(response: &Value) -> Result<String> {
+    if response["ok"] != true {
+        if response["error"] == control::CONFLICT_ERROR {
+            return Err(Conflict.into());
+        }
+        bail!("Velvet refused the change: {}", response["error"].as_str().unwrap_or("unknown error"));
+    }
+    response["revision"].as_str().map(String::from).ok_or_else(|| anyhow!("Velvet sent no revision"))
 }
 
 fn active(data: &mut AppData) -> WorkspaceData<'_> {
