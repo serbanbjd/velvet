@@ -1,0 +1,20 @@
+{
+  "type": "object",
+  "properties": {
+    "verdicts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string", "description": "The finding id this verdict is for" },
+          "verdict": { "type": "string", "enum": ["confirmed", "rejected", "uncertain"] },
+          "reason": { "type": "string", "description": "Why, citing the code you checked (file:line and a short quote)" },
+          "severity": { "type": "string", "enum": ["blocker", "major", "minor"], "description": "Severity after validation" },
+          "line": { "type": "integer", "description": "Corrected line in the new file, if the original was wrong" }
+        },
+        "required": ["id", "verdict", "reason"]
+      }
+    }
+  },
+  "required": ["verdicts"]
+}
