@@ -46,6 +46,10 @@ pub struct RequestArgs {
     /// Basic auth as user:password (may contain {{variables}})
     #[arg(long, group = "auth_kind")]
     pub basic: Option<String>,
+    /// Send no auth, even if the collection has some (the default is to use
+    /// the collection's auth)
+    #[arg(long, group = "auth_kind")]
+    pub no_auth: bool,
 }
 
 fn key_value(s: &str, flag: &str) -> Result<(String, String)> {
@@ -127,7 +131,10 @@ impl RequestArgs {
     }
 
     fn build_auth(&self) -> Result<AuthConfig> {
-        let mut auth = AuthConfig::default();
+        if self.no_auth {
+            return Ok(AuthConfig::default());
+        }
+        let mut auth = AuthConfig::inherit();
         if let Some(token) = &self.bearer {
             auth.auth_type = AuthType::Bearer;
             auth.bearer_token = token.clone();
@@ -192,5 +199,11 @@ mod tests {
         assert_eq!(r.headers, vec![("X-Api-Key".into(), "{{key}}".into())]);
         assert_eq!(r.auth.auth_type, AuthType::Basic);
         assert_eq!(r.auth.basic_password, "{{pw}}");
+    }
+
+    #[test]
+    fn requests_inherit_collection_auth_unless_told_otherwise() {
+        assert_eq!(build(&["--url", "https://x"]).unwrap().auth.auth_type, AuthType::Inherit);
+        assert_eq!(build(&["--url", "https://x", "--no-auth"]).unwrap().auth.auth_type, AuthType::None);
     }
 }

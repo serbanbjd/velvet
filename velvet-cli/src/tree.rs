@@ -2,7 +2,7 @@
 //! the first segment is the collection, the last one the item itself.
 
 use crate::engine::collections;
-use crate::engine::models::{CollectionItem, EnvVariable, RequestState};
+use crate::engine::models::{AuthConfig, AuthType, CollectionItem, EnvVariable, RequestState};
 use anyhow::{anyhow, bail, Result};
 use serde_json::{json, Value};
 
@@ -62,6 +62,35 @@ pub fn collection_variables_mut<'a>(items: &'a mut [CollectionItem], name: &str)
             _ => None,
         })
         .ok_or_else(|| anyhow!("no collection named '{}'", name))
+}
+
+/// Default auth of the collection (top-level folder) called `name`.
+pub fn collection_auth_mut<'a>(items: &'a mut [CollectionItem], name: &str) -> Result<&'a mut AuthConfig> {
+    items
+        .iter_mut()
+        .find_map(|item| match item {
+            CollectionItem::Folder { name: n, auth, .. } if n == name => Some(auth),
+            _ => None,
+        })
+        .ok_or_else(|| anyhow!("no collection named '{}'", name))
+}
+
+/// The auth a request saved at `path` is sent with: its own, or its
+/// collection's when it inherits (like the app's `variables::request_auth`).
+pub fn effective_auth(items: &[CollectionItem], path: Option<&str>, own: &AuthConfig) -> AuthConfig {
+    if own.auth_type != AuthType::Inherit {
+        return own.clone();
+    }
+    let Some(root) = path.and_then(|p| segments(p).into_iter().next()) else { return AuthConfig::default() };
+    items
+        .iter()
+        .find_map(|item| match item {
+            CollectionItem::Folder { name, auth, .. } if *name == root => Some(auth),
+            _ => None,
+        })
+        .filter(|auth| auth.auth_type != AuthType::Inherit)
+        .cloned()
+        .unwrap_or_default()
 }
 
 /// Variables of the collection the item at `path` lives in; empty when

@@ -24,7 +24,7 @@ mod tree;
 use anyhow::{anyhow, bail, Context, Result};
 use clap::{Parser, Subcommand};
 use engine::collections;
-use engine::models::{CollectionItem, EnvVariable, Environment, RequestState, ResponseData};
+use engine::models::{AuthConfig, AuthType, CollectionItem, EnvVariable, Environment, RequestState, ResponseData};
 use request_spec::RequestArgs;
 use serde_json::{json, Value};
 use std::path::PathBuf;
@@ -81,6 +81,9 @@ enum Command {
         /// Override a {name} path parameter for this run, as name=value
         #[arg(long = "path-param")]
         path_params: Vec<String>,
+        /// Set or add a query parameter for this run, as key=value (repeatable)
+        #[arg(short = 'q', long = "query")]
+        query: Vec<String>,
     },
     /// Send a request without saving it first; --save-as records it
     Send {
@@ -128,6 +131,47 @@ enum CollectionCommand {
         description: Option<String>,
     },
     Unset { name: String, key: String },
+    /// Set the auth that the collection's requests inherit
+    Auth {
+        name: String,
+        #[command(flatten)]
+        auth: AuthArgs,
+    },
+}
+
+#[derive(clap::Args)]
+#[group(required = true, multiple = false)]
+struct AuthArgs {
+    /// Bearer token (use a {{variable}} and keep the secret in an environment)
+    #[arg(long)]
+    bearer: Option<String>,
+    /// Basic auth as user:password (may contain {{variables}})
+    #[arg(long)]
+    basic: Option<String>,
+    /// No auth
+    #[arg(long)]
+    none: bool,
+    /// Use the collection's auth (requests only)
+    #[arg(long)]
+    inherit: bool,
+}
+
+impl AuthArgs {
+    fn build(self) -> Result<AuthConfig> {
+        let mut auth = AuthConfig::default();
+        if let Some(token) = self.bearer {
+            auth.auth_type = AuthType::Bearer;
+            auth.bearer_token = token;
+        } else if let Some(credentials) = self.basic {
+            let (user, pass) = credentials.split_once(':').ok_or_else(|| anyhow!("--basic must look like user:password"))?;
+            auth.auth_type = AuthType::Basic;
+            auth.basic_username = user.to_string();
+            auth.basic_password = pass.to_string();
+        } else if self.inherit {
+            auth = AuthConfig::inherit();
+        }
+        Ok(auth)
+    }
 }
 
 #[derive(Subcommand)]
@@ -146,6 +190,12 @@ enum RequestCommand {
         /// Overwrite an existing request
         #[arg(long)]
         force: bool,
+    },
+    /// Change a saved request's auth; --inherit uses its collection's
+    Auth {
+        path: String,
+        #[command(flatten)]
+        auth: AuthArgs,
     },
 }
 
@@ -222,8 +272,15 @@ fn save_after_send(store: &mut Store, mut apply: impl FnMut(&mut Store) -> Resul
 /// Prints the response even when saving afterwards failed, because the
 /// request has already been sent. A failed save is reported on stderr and
 /// makes the command exit 1, without suggesting to send it again.
-fn finish_send(out: bool, response: &ResponseData, fail: bool, saved: Result<()>) -> i32 {
-    let code = print_response(out, response, fail);
+fn finish_send(
+    out: bool,
+    method: &engine::models::HttpMethod,
+    url: Option<&str>,
+    response: &ResponseData,
+    fail: bool,
+    saved: Result<()>,
+) -> i32 {
+    let code = print_response(out, method, url, response, fail);
     match saved {
         Ok(()) => code,
         Err(err) => {
@@ -312,8 +369,23 @@ fn run(cli: Cli) -> Result<i32> {
         }
         Command::Collection(CollectionCommand::Show { name, reveal }) => {
             let ws = store.workspace(ws_name.as_deref())?;
+            let auth = describe_auth(tree::collection_auth_mut(ws.collections, &name)?, reveal);
+            if !out {
+                say!("auth: {}", auth);
+            }
             let vars = tree::collection_variables_mut(ws.collections, &name)?;
-            print_variables(out, json!({ "collection": name }), vars, reveal);
+            print_variables(out, json!({ "collection": name, "auth": auth }), vars, reveal);
+        }
+        Command::Collection(CollectionCommand::Auth { name, auth }) => {
+            if auth.inherit {
+                bail!("a collection has nothing to inherit from; use --bearer, --basic or --none");
+            }
+            let auth = auth.build()?;
+            let ws = store.workspace(ws_name.as_deref())?;
+            *tree::collection_auth_mut(ws.collections, &name)? = auth.clone();
+            store.save()?;
+            let described = describe_auth(&auth, false);
+            emit(out, json!({ "collection": name, "auth": described }), || say!("{} auth: {}", name, described));
         }
         Command::Collection(CollectionCommand::Set { name, key, value, secret, description }) => {
             let ws = store.workspace(ws_name.as_deref())?;
@@ -344,6 +416,14 @@ fn run(cli: Cli) -> Result<i32> {
             let verb = if replaced { "Updated" } else { "Saved" };
             emit(out, json!({ "saved": path, "replaced": replaced }), || say!("{} {}", verb, path));
         }
+        Command::Request(RequestCommand::Auth { path, auth }) => {
+            let auth = auth.build()?;
+            let ws = store.workspace(ws_name.as_deref())?;
+            tree::get_request_mut(ws.collections, &path)?.auth = auth.clone();
+            store.save()?;
+            let described = describe_auth(&auth, false);
+            emit(out, json!({ "request": path, "auth": described }), || say!("{} auth: {}", path, described));
+        }
         Command::Remove { path, recursive } => {
             let ws = store.workspace(ws_name.as_deref())?;
             let index_path = tree::find_item(ws.collections, &path)?;
@@ -356,7 +436,7 @@ fn run(cli: Cli) -> Result<i32> {
             store.save()?;
             emit(out, json!({ "removed": path }), || say!("Removed {}", path));
         }
-        Command::Run { path, send, path_params } => {
+        Command::Run { path, send, path_params, query } => {
             let ws = store.workspace(ws_name.as_deref())?;
             let mut request = tree::get_request(ws.collections, &path)?.clone();
             for p in &path_params {
@@ -366,13 +446,23 @@ fn run(cli: Cli) -> Result<i32> {
                     None => bail!("'{}' has no {{{}}} path parameter", path, k),
                 }
             }
+            for q in &query {
+                let (k, v) = q.split_once('=').ok_or_else(|| anyhow!("--query '{}' must look like key=value", q))?;
+                match request.params.iter_mut().find(|(name, _)| name == k) {
+                    Some(entry) => entry.1 = v.to_string(),
+                    None => request.params.push((k.to_string(), v.to_string())),
+                }
+            }
             let collection_vars = tree::collection_variables_for(ws.collections, &path);
             let env = pick_environment(ws.environments, collection_vars, &send)?;
-            let response = execute(request.clone(), env)?;
+            let mut outgoing = request.clone();
+            outgoing.auth = tree::effective_auth(ws.collections, Some(&path), &request.auth);
+            let url = final_url(&outgoing, env.as_ref());
+            let response = execute(outgoing, env)?;
             let saved = save_after_send(&mut store, |store| {
                 record(store, ws_name.as_deref(), &request, &response, send.save_response.then_some(path.as_str()))
             });
-            return Ok(finish_send(out, &response, send.fail, saved));
+            return Ok(finish_send(out, &request.method, url.as_deref(), &response, send.fail, saved));
         }
         Command::Send { request, send, save_as, force } => {
             let name = match &save_as {
@@ -390,7 +480,10 @@ fn run(cli: Cli) -> Result<i32> {
             // its collection's variables; a draft sees only the environment.
             let collection_vars = save_as.as_deref().map(|p| tree::collection_variables_for(ws.collections, p)).unwrap_or(&[]);
             let env = pick_environment(ws.environments, collection_vars, &send)?;
-            let response = execute(request.clone(), env)?;
+            let mut outgoing = request.clone();
+            outgoing.auth = tree::effective_auth(ws.collections, save_as.as_deref(), &request.auth);
+            let url = final_url(&outgoing, env.as_ref());
+            let response = execute(outgoing, env)?;
             let response_target = if send.save_response { save_as.as_deref() } else { None };
             let saved = save_after_send(&mut store, |store| {
                 if let Some(p) = &save_as {
@@ -406,7 +499,7 @@ fn run(cli: Cli) -> Result<i32> {
                     }
                 }
             }
-            return Ok(finish_send(out, &response, send.fail, saved));
+            return Ok(finish_send(out, &request.method, url.as_deref(), &response, send.fail, saved));
         }
         Command::Env(cmd) => env_command(&mut store, ws_name.as_deref(), cmd, out)?,
         Command::Import { source, name } => {
@@ -585,12 +678,72 @@ fn record(
     Ok(())
 }
 
-/// Prints the response and returns the exit code. In text mode the status
-/// line goes to stderr so stdout carries only the body.
-fn print_response(out: bool, response: &ResponseData, fail: bool) -> i32 {
+/// How an auth config reads in output; secrets are masked unless `reveal`.
+fn describe_auth(auth: &AuthConfig, reveal: bool) -> String {
+    let secret = |value: &str| if reveal || value.contains("{{") { value.to_string() } else { "••••••".to_string() };
+    match auth.auth_type {
+        AuthType::None => "none".to_string(),
+        AuthType::Inherit => "inherit".to_string(),
+        AuthType::Bearer => format!("bearer {}", secret(&auth.bearer_token)),
+        AuthType::Basic => format!("basic {}:{}", auth.basic_username, secret(&auth.basic_password)),
+        AuthType::ClientCredentials => format!("oauth2 client credentials ({})", auth.cc_token_url),
+    }
+}
+
+/// The URL a request goes to, with path parameters, variables and query
+/// parameters filled in the way `networking::send_request` does. `None` when
+/// it can't be resolved; sending then fails with the reason. It is only
+/// for display, so secret variables show as `***`: the CLI masks them
+/// everywhere unless asked to reveal them.
+fn final_url(request: &RequestState, env: Option<&Environment>) -> Option<String> {
+    use engine::resolver::{resolve_path_params, resolve_variables};
+    let masked = env.map(mask_secrets);
+    let env = masked.as_ref();
+    let with_path = resolve_path_params(&request.url, &request.path_params).ok()?;
+    let resolved = resolve_variables(&with_path, env).ok()?;
+    let (base, url_params) = engine::models::split_url(&resolved);
+    let mut url = reqwest::Url::parse(&base).ok()?;
+    let mut pairs: Vec<(String, String)> = Vec::new();
+    for (k, v) in &request.params {
+        if k.is_empty() {
+            continue;
+        }
+        let value = if v.is_empty() {
+            url_params.iter().find(|(uk, _)| uk == k).map(|(_, uv)| uv.clone()).unwrap_or_default()
+        } else {
+            v.clone()
+        };
+        pairs.push((resolve_variables(k, env).ok()?, resolve_variables(&value, env).ok()?));
+    }
+    for (k, v) in &url_params {
+        if !k.is_empty() && !request.params.iter().any(|(pk, _)| pk == k) {
+            pairs.push((k.clone(), v.clone()));
+        }
+    }
+    if !pairs.is_empty() {
+        url.query_pairs_mut().extend_pairs(pairs);
+    }
+    Some(url.to_string())
+}
+
+/// A copy of `env` with the value of every secret variable replaced by `***`.
+fn mask_secrets(env: &Environment) -> Environment {
+    let mut env = env.clone();
+    for var in env.variables.iter_mut().filter(|v| v.secret) {
+        var.initial_value = "***".to_string();
+        var.current_value = "***".to_string();
+    }
+    env
+}
+
+/// Prints the response and returns the exit code. In text mode the request
+/// and status lines go to stderr so stdout carries only the body.
+fn print_response(out: bool, method: &engine::models::HttpMethod, url: Option<&str>, response: &ResponseData, fail: bool) -> i32 {
     let body_json: Option<Value> = serde_json::from_str(&response.body).ok();
     if out {
         let mut value = json!({
+            "method": method,
+            "url": url,
             "status": response.status,
             "status_text": response.status_text,
             "time_ms": response.time_ms,
@@ -604,6 +757,9 @@ fn print_response(out: bool, response: &ResponseData, fail: bool) -> i32 {
     } else if response.status == 0 {
         eprintln!("{}", response.body);
     } else {
+        if let Some(url) = url {
+            eprintln!("{:?} {}", method, url);
+        }
         eprintln!("{} {}  {} ms  {} B", response.status, response.status_text, response.time_ms, response.size_bytes);
         match body_json {
             Some(parsed) => say!("{}", serde_json::to_string_pretty(&parsed).unwrap_or_default()),
@@ -745,6 +901,22 @@ mod tests {
 
         let scope = pick_environment(&[active], &collection, &send_options(None, &["token=cli"])).unwrap().unwrap();
         assert_eq!(scope.value_of("token"), Some("cli"));
+    }
+
+    #[test]
+    fn displayed_url_masks_secret_variables() {
+        let mut env = Environment::new("Prod");
+        let mut key = EnvVariable::new("apiKey", "XYZ");
+        key.secret = true;
+        env.variables = vec![EnvVariable::new("host", "https://maps.example.com"), key];
+        let mut request = RequestState::new(engine::models::HttpMethod::GET);
+        request.url = "{{host}}/geocode/{{apiKey}}?key={{apiKey}}".to_string();
+        request.params = vec![("sig".to_string(), "{{apiKey}}".to_string())];
+
+        let url = final_url(&request, Some(&env)).unwrap();
+        assert!(!url.contains("XYZ"), "{}", url);
+        assert!(url.starts_with("https://maps.example.com/geocode/***?"), "{}", url);
+        assert!(url.contains("key=***") && url.contains("sig=***"), "{}", url);
     }
 
     #[test]

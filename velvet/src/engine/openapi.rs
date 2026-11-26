@@ -1,6 +1,6 @@
 use serde_json::Value;
 use std::collections::BTreeMap;
-use crate::engine::models::{CollectionItem, EnvVariable, RequestState, HttpMethod, BodyType, MultipartField, RequestBody};
+use crate::engine::models::{AuthConfig, AuthType, CollectionItem, EnvVariable, RequestState, HttpMethod, BodyType, MultipartField, RequestBody};
 
 struct FolderBuilder {
     name: String,
@@ -45,6 +45,11 @@ pub fn parse_openapi(content: &str, source_url: Option<String>) -> Result<Collec
 
     let title = v["info"]["title"].as_str().unwrap_or("Imported Collection").to_string();
     let mut root_builder = FolderBuilder::new(title);
+    // The document's `security` applies to every operation. Specs that only
+    // set it per operation get the most common one as the collection auth.
+    let document_auth = spec_auth(&v, &v["security"]);
+    let derived_auth = document_auth.is_none();
+    let collection_auth = document_auth.or_else(|| most_common_operation_auth(&v));
 
     if let Some(paths) = v["paths"].as_object() {
         for (path, methods) in paths {
@@ -68,13 +73,23 @@ pub fn parse_openapi(content: &str, source_url: Option<String>) -> Result<Collec
                     _ => continue,
                 };
 
-                let summary = op_details["summary"].as_str()
-                    .or_else(|| op_details["operationId"].as_str())
-                    .unwrap_or(path);
+                let summary = request_name(op_details, &method_name_lower, path);
 
                 let mut request = RequestState::new(method.clone());
-                request.name = summary.to_string();
+                request.name = summary.clone();
                 request.url = format!("{{{{baseUrl}}}}{}", path);
+                // An operation's own `security` overrides the document's; one
+                // that matches it (or has none) inherits the collection auth.
+                let own = if op_details.get("security").is_some() {
+                    spec_auth(&v, &op_details["security"])
+                } else if derived_auth {
+                    None // no document-level security: this operation is open
+                } else {
+                    collection_auth.clone()
+                };
+                if collection_auth.is_some() && own != collection_auth {
+                    request.auth = own.unwrap_or_default();
+                }
 
                 // Collect all parameters (path-level then operation-level)
                 let mut all_params: Vec<&Value> = Vec::new();
@@ -93,6 +108,7 @@ pub fn parse_openapi(content: &str, source_url: Option<String>) -> Result<Collec
                     if name.is_empty() { continue; }
 
                     let location = param["in"].as_str().unwrap_or("query");
+                    let required = param["required"].as_bool().unwrap_or(location == "path");
                     let example = param["example"].as_str()
                         .or_else(|| param["schema"]["default"].as_str())
                         .or_else(|| param["schema"]["example"].as_str())
@@ -100,9 +116,13 @@ pub fn parse_openapi(content: &str, source_url: Option<String>) -> Result<Collec
                         .map(|s| s.to_string())
                         .unwrap_or_default();
 
+                    // An optional query or header parameter with no example is
+                    // left out: saved with an empty value, it would be sent
+                    // as `name=` on every run.
+                    let skip_empty = !required && example.is_empty();
                     match location {
-                        "query" => request.params.push((name, example)),
-                        "header" => request.headers.push((name, example)),
+                        "query" if !skip_empty => request.params.push((name, example)),
+                        "header" if !skip_empty => request.headers.push((name, example)),
                         "formData" => {
                             let is_file = param["type"].as_str() == Some("file");
                             form_data.push((name, example, is_file));
@@ -153,21 +173,134 @@ pub fn parse_openapi(content: &str, source_url: Option<String>) -> Result<Collec
                     request.headers.push(("Content-Type".to_string(), ct.to_string()));
                 }
 
+                // Tagged operations go in one folder per tag, the way the
+                // spec's own docs group them; untagged ones follow their path.
                 let mut current = &mut root_builder;
-                for segment in &segments {
-                    current = current.get_or_create_subfolder(segment);
+                match op_details["tags"][0].as_str() {
+                    Some(tag) => current = current.get_or_create_subfolder(tag),
+                    None => {
+                        for segment in &segments {
+                            current = current.get_or_create_subfolder(segment);
+                        }
+                    }
                 }
-                current.requests.push(CollectionItem::Request(summary.to_string(), request));
+                let unique = unique_request_name(&current.requests, &summary);
+                request.name = unique.clone();
+                current.requests.push(CollectionItem::Request(unique, request));
             }
         }
     }
 
     let base_url = openapi_base_url(&v, source_url.as_deref());
     let mut collection = root_builder.build(source_url);
+    if let (Some(spec_auth), CollectionItem::Folder { auth, .. }) = (collection_auth, &mut collection) {
+        *auth = spec_auth;
+    }
     if let (Some(base_url), CollectionItem::Folder { variables, .. }) = (base_url, &mut collection) {
         variables.push(EnvVariable::new("baseUrl", base_url));
     }
     Ok(collection)
+}
+
+/// A readable request name: the summary, else the operationId turned into
+/// words (`get_user_by_id` -> "Get user by id"), else "GET /path".
+fn request_name(op: &Value, method: &str, path: &str) -> String {
+    if let Some(summary) = op["summary"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+        return summary.to_string();
+    }
+    if let Some(id) = op["operationId"].as_str().filter(|s| !s.is_empty()) {
+        return humanize_identifier(id);
+    }
+    format!("{} {}", method.to_uppercase(), path)
+}
+
+/// `get_user_by_id`, `getUserById` or `get-user-by-id` -> "Get user by id".
+fn humanize_identifier(id: &str) -> String {
+    let mut words: Vec<String> = Vec::new();
+    let mut current = String::new();
+    let mut previous_lower = false;
+    for c in id.chars() {
+        if c == '_' || c == '-' || c == ' ' || c == '.' {
+            if !current.is_empty() {
+                words.push(std::mem::take(&mut current));
+            }
+            previous_lower = false;
+            continue;
+        }
+        if c.is_uppercase() && previous_lower && !current.is_empty() {
+            words.push(std::mem::take(&mut current));
+        }
+        previous_lower = c.is_lowercase() || c.is_ascii_digit();
+        current.extend(c.to_lowercase());
+    }
+    if !current.is_empty() {
+        words.push(current);
+    }
+    let mut name = words.join(" ");
+    if let Some(first) = name.get(..1) {
+        name = first.to_uppercase() + &name[1..];
+    }
+    name
+}
+
+/// `name`, or `name (2)`, `name (3)`... if a request in the folder has it.
+fn unique_request_name(existing: &[CollectionItem], name: &str) -> String {
+    let taken = |candidate: &str| existing.iter().any(|item| matches!(item, CollectionItem::Request(n, _) if n == candidate));
+    if !taken(name) {
+        return name.to_string();
+    }
+    (2..).map(|i| format!("{} ({})", name, i)).find(|candidate| !taken(candidate)).unwrap_or_default()
+}
+
+/// The auth a `security` requirement list asks for, as a Velvet auth with
+/// `{{token}}` (or `{{username}}`/`{{password}}`) placeholders to fill in an
+/// environment. `None` when there is no requirement Velvet can send (no
+/// `security`, an empty list, or only schemes like API keys or OAuth flows).
+/// An explicitly empty list means no auth at all.
+fn spec_auth(root: &Value, security: &Value) -> Option<AuthConfig> {
+    let requirements = security.as_array()?;
+    if requirements.is_empty() || requirements.iter().any(|r| r.as_object().is_some_and(|o| o.is_empty())) {
+        return Some(AuthConfig { auth_type: AuthType::None, ..AuthConfig::default() });
+    }
+    let schemes = root["components"]["securitySchemes"]
+        .as_object()
+        .or_else(|| root["securityDefinitions"].as_object())?;
+    requirements.iter().filter_map(|r| r.as_object()).flat_map(|r| r.keys()).find_map(|scheme_name| {
+        let scheme = schemes.get(scheme_name)?;
+        let kind = scheme["type"].as_str().unwrap_or("");
+        let http_scheme = scheme["scheme"].as_str().unwrap_or("").to_lowercase();
+        if (kind == "http" && http_scheme == "bearer") || kind == "oauth2" || kind == "openIdConnect" {
+            Some(AuthConfig { auth_type: AuthType::Bearer, bearer_token: "{{token}}".to_string(), ..AuthConfig::default() })
+        } else if (kind == "http" && http_scheme == "basic") || kind == "basic" {
+            Some(AuthConfig {
+                auth_type: AuthType::Basic,
+                basic_username: "{{username}}".to_string(),
+                basic_password: "{{password}}".to_string(),
+                ..AuthConfig::default()
+            })
+        } else {
+            None
+        }
+    })
+}
+
+/// The auth most operations ask for, for specs that only declare `security`
+/// per operation. Open operations (no auth) don't count.
+fn most_common_operation_auth(root: &Value) -> Option<AuthConfig> {
+    let mut counts: Vec<(AuthConfig, usize)> = Vec::new();
+    for methods in root["paths"].as_object()?.values() {
+        for (method, op) in methods.as_object().into_iter().flatten() {
+            if method == "parameters" || op.get("security").is_none() {
+                continue;
+            }
+            let Some(auth) = spec_auth(root, &op["security"]).filter(|a| a.auth_type != AuthType::None) else { continue };
+            match counts.iter_mut().find(|(a, _)| *a == auth) {
+                Some((_, n)) => *n += 1,
+                None => counts.push((auth, 1)),
+            }
+        }
+    }
+    counts.into_iter().max_by_key(|(_, n)| *n).map(|(auth, _)| auth)
 }
 
 /// The API's base URL for the collection's `{{baseUrl}}` variable: OpenAPI
@@ -749,5 +882,94 @@ paths:
     fn swagger2_base_url_from_host() {
         let v: Value = serde_json::from_str(r#"{"swagger":"2.0","host":"petstore.swagger.io","basePath":"/v2","schemes":["https"]}"#).unwrap();
         assert_eq!(openapi_base_url(&v, None).as_deref(), Some("https://petstore.swagger.io/v2"));
+    }
+
+    fn folder<'a>(items: &'a [CollectionItem], wanted: &str) -> &'a [CollectionItem] {
+        items
+            .iter()
+            .find_map(|i| match i {
+                CollectionItem::Folder { name, items, .. } if name == wanted => Some(items.as_slice()),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("no folder {}", wanted))
+    }
+
+    fn request<'a>(items: &'a [CollectionItem], wanted: &str) -> &'a RequestState {
+        items
+            .iter()
+            .find_map(|i| match i {
+                CollectionItem::Request(name, r) if name == wanted => Some(r),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("no request {}", wanted))
+    }
+
+    #[test]
+    fn tags_names_and_per_operation_bearer_auth() {
+        let content = r#"{
+          "openapi": "3.1.0",
+          "info": { "title": "School", "version": "1" },
+          "components": { "securitySchemes": { "bearer_auth": { "type": "http", "scheme": "bearer" } } },
+          "paths": {
+            "/api/announcements": {
+              "get": {
+                "tags": ["Announcements"], "operationId": "get_announcements_api",
+                "security": [{ "bearer_auth": [] }],
+                "parameters": [
+                  { "name": "limit", "in": "query", "required": false, "schema": { "type": "integer" } },
+                  { "name": "class_id", "in": "query", "required": true, "schema": { "type": "string" } }
+                ]
+              }
+            },
+            "/api/announcements/{id}": {
+              "get": { "tags": ["Announcements"], "operationId": "getAnnouncement", "security": [{ "bearer_auth": [] }] }
+            },
+            "/api/login": { "post": { "tags": ["Authentication"], "summary": "Log in" } },
+            "/health": { "get": {} }
+          }
+        }"#;
+        let CollectionItem::Folder { items, auth, .. } = parse_openapi(content, None).unwrap() else { panic!() };
+        assert_eq!(auth.auth_type, AuthType::Bearer);
+        assert_eq!(auth.bearer_token, "{{token}}");
+
+        let announcements = folder(&items, "Announcements");
+        let list = request(announcements, "Get announcements api");
+        assert_eq!(list.auth.auth_type, AuthType::Inherit);
+        // The optional, valueless `limit` is left out; the required one stays.
+        assert_eq!(list.params, vec![("class_id".to_string(), String::new())]);
+        assert_eq!(request(announcements, "Get announcement").auth.auth_type, AuthType::Inherit);
+
+        // An operation without security, in a spec that only sets it per
+        // operation, is open.
+        assert_eq!(request(folder(&items, "Authentication"), "Log in").auth.auth_type, AuthType::None);
+        // Untagged operations still follow their path.
+        assert_eq!(request(folder(&items, "health"), "GET /health").auth.auth_type, AuthType::None);
+    }
+
+    #[test]
+    fn document_security_with_an_open_operation() {
+        let content = r#"{
+          "openapi": "3.0.0",
+          "info": { "title": "T", "version": "1" },
+          "security": [{ "basic": [] }],
+          "components": { "securitySchemes": { "basic": { "type": "http", "scheme": "basic" } } },
+          "paths": {
+            "/a": { "get": { "summary": "A" } },
+            "/b": { "get": { "summary": "B", "security": [] } }
+          }
+        }"#;
+        let CollectionItem::Folder { items, auth, .. } = parse_openapi(content, None).unwrap() else { panic!() };
+        assert_eq!(auth.auth_type, AuthType::Basic);
+        assert_eq!(request(folder(&items, "a"), "A").auth.auth_type, AuthType::Inherit);
+        assert_eq!(request(folder(&items, "b"), "B").auth.auth_type, AuthType::None);
+    }
+
+    #[test]
+    fn humanizes_operation_ids_and_dedupes_names() {
+        assert_eq!(humanize_identifier("get_user_by_id"), "Get user by id");
+        assert_eq!(humanize_identifier("listPetsV2"), "List pets v2");
+        assert_eq!(humanize_identifier("create-order"), "Create order");
+        let existing = vec![CollectionItem::Request("List".into(), RequestState::new(HttpMethod::GET))];
+        assert_eq!(unique_request_name(&existing, "List"), "List (2)");
     }
 }
