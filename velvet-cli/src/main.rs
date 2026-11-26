@@ -190,10 +190,27 @@ enum EnvCommand {
     Use { name: String },
 }
 
+/// How many times a command restarts after the open app changed its data
+/// under it. Commands that send a request never restart, so it isn't sent twice.
+const CONFLICT_RETRIES: usize = 20;
+
 fn main() {
-    let cli = Cli::parse();
-    let json_output = cli.json;
-    match run(cli) {
+    let json_output = Cli::parse().json;
+    let mut attempt = 0;
+    let result = loop {
+        let cli = Cli::parse();
+        let sends_request = matches!(cli.command, Command::Run { .. } | Command::Send { .. });
+        match run(cli) {
+            Err(err) if err.is::<store::Conflict>() && !sends_request && attempt < CONFLICT_RETRIES => {
+                attempt += 1;
+                // Back off by a varying amount so parallel commands stop colliding.
+                let jitter_ms = (std::process::id() as u64 * 7 + attempt as u64 * 13) % 40;
+                std::thread::sleep(std::time::Duration::from_millis(10 * attempt as u64 + jitter_ms));
+            }
+            other => break other,
+        }
+    };
+    match result {
         Ok(code) => std::process::exit(code),
         Err(err) => {
             if json_output {
@@ -223,7 +240,13 @@ fn run(cli: Cli) -> Result<i32> {
     match cli.command {
         Command::DataPath => {
             let path = store.path.display().to_string();
-            emit(out, json!({ "path": path }), || say!("{}", path));
+            let live = store.is_live();
+            emit(out, json!({ "path": path, "live": live }), || {
+                say!("{}", path);
+                if live {
+                    say!("Velvet is open: changes go straight to the app");
+                }
+            });
         }
         Command::List { path } => {
             let ws = store.workspace(ws_name.as_deref())?;
@@ -309,6 +332,7 @@ fn run(cli: Cli) -> Result<i32> {
             let collection_vars = tree::collection_variables_for(ws.collections, &path);
             let env = pick_environment(ws.environments, collection_vars, &send)?;
             let response = execute(request.clone(), env)?;
+            store.refresh()?;
             record(&mut store, ws_name.as_deref(), &request, &response, send.save_response.then_some(path.as_str()))?;
             return Ok(print_response(out, &response, send.fail));
         }
@@ -329,6 +353,7 @@ fn run(cli: Cli) -> Result<i32> {
             let collection_vars = save_as.as_deref().map(|p| tree::collection_variables_for(ws.collections, p)).unwrap_or(&[]);
             let env = pick_environment(ws.environments, collection_vars, &send)?;
             let response = execute(request.clone(), env)?;
+            store.refresh()?;
             if let Some(p) = &save_as {
                 let ws = store.workspace(ws_name.as_deref())?;
                 save_request(ws.collections, p, request.clone(), true)?;
@@ -345,6 +370,7 @@ fn run(cli: Cli) -> Result<i32> {
         Command::Env(cmd) => env_command(&mut store, ws_name.as_deref(), cmd, out)?,
         Command::Import { source, name } => {
             let (content, source_url) = read_source(&source)?;
+            store.refresh()?;
             let (mut collection, environments) = parse_import(&content, source_url)?;
             if let (Some(new_name), CollectionItem::Folder { name, .. }) = (&name, &mut collection) {
                 *name = new_name.clone();

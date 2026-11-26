@@ -18,10 +18,12 @@ cargo install --git https://github.com/serbanbjd/velvet velvet-cli   # if not
 velvet-cli data-path          # which data file is in use
 ```
 
-Velvet keeps its data in memory while it is open and writes it back on any
-change, so **ask the user to quit the Velvet app before you write**, then
-reopen it to see your changes. Reading (`list`, `show`, `run` without
-`--save-response`) is always safe.
+You can work while the Velvet app is open. When it is, `velvet-cli` sends
+its changes to the app instead of the file, and they show up in the sidebar
+right away; `velvet-cli data-path --json` reports `"live": true`. If it
+reports `"live": false` while the user has Velvet open, their Velvet is older
+than live control: ask them to quit it (or update it) before you write, or
+the app will overwrite your changes. Reading (`list`, `show`) is always safe.
 
 Add `--json` to any command for machine-readable output. Errors go to stderr
 (or `{"error": ...}` with `--json`) with exit code 1.

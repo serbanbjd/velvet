@@ -31,8 +31,10 @@ velvet-cli run 'httpbin/Get'
 velvet-cli list
 ```
 
-Quit the app before writing with the CLI: the app writes its in-memory data
-back on every change. [`skills/velvet/SKILL.md`](skills/velvet/SKILL.md) is
+The CLI works while the app is open: the app listens on a local socket and
+applies the CLI's changes to what it has in memory, so they appear right
+away (macOS and Linux; on Windows, quit the app before writing).
+[`skills/velvet/SKILL.md`](skills/velvet/SKILL.md) is
 a skill you can give coding agents (copy it into `.claude/skills/` or your
 agent's skills folder) that teaches them this workflow.
 

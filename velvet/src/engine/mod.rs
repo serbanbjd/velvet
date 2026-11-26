@@ -9,3 +9,4 @@ pub mod format;
 pub mod openapi;
 pub mod postman;
 pub mod insomnia;
+pub mod control;
