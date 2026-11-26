@@ -56,12 +56,25 @@ Add `--json` to any command for machine-readable output. Errors go to stderr
    ```bash
    velvet-cli run 'Stripe/Customers/List customers'
    velvet-cli run 'Stripe/Customers/Get customer' --path-param id=cus_123
-   velvet-cli run 'Stripe/Customers/List customers' --env "Stripe live" --var limit=10
+   velvet-cli run 'Stripe/Customers/List customers' --env "Stripe live" -q limit=10
    ```
-   `--fail` exits with code 2 on a 4xx/5xx status, handy in scripts.
+   The method and final URL are printed first (to stderr, or as `method`
+   and `url` with `--json`), so you can see exactly what was sent. `--fail`
+   exits with code 2 on a 4xx/5xx status, handy in scripts.
 5. **If the API publishes a spec, import it** instead of typing requests:
    `velvet-cli import https://example.com/openapi.json` (OpenAPI 2/3,
-   Postman and Insomnia files or URLs).
+   Postman and Insomnia files or URLs). OpenAPI operations land in one
+   folder per tag, and the spec's bearer or basic security becomes the
+   collection's auth with a `{{token}}` (or `{{username}}`/`{{password}}`)
+   placeholder: set it in an environment. Check `collection show <name>`
+   afterwards; specs often leave `security` off operations that need it,
+   which `request auth <path> --inherit` fixes.
+6. **Auth lives on the collection.** Requests inherit it unless they set
+   their own, so log in once and store the token:
+   ```bash
+   velvet-cli collection auth Stripe --bearer '{{token}}'
+   velvet-cli env set "Stripe test" token "$TOKEN" --secret
+   ```
 
 ## Command reference
 
@@ -70,10 +83,12 @@ Add `--json` to any command for machine-readable output. Errors go to stderr
 | `list [Collection/Folder]` | Collection tree |
 | `show <path>` | A saved request as JSON |
 | `collection create <name>` / `folder create <path>` | Make folders (parents included) |
-| `collection show / set / unset <name> ...` | Collection variables |
+| `collection show / set / unset <name> ...` | Collection variables and auth |
+| `collection auth <name> --bearer T / --basic u:p / --none` | Auth its requests inherit |
+| `request auth <path> --inherit / --bearer T / --basic u:p / --none` | One request's auth |
 | `request add <path> --url ... [--force]` | Save without sending |
 | `send --url ... [--save-as <path>] [--force]` | Send now, optionally save |
-| `run <path>` | Send a saved request |
+| `run <path> [-q k=v] [--path-param k=v]` | Send a saved request |
 | `remove <path> [--recursive]` | Delete a request or folder |
 | `env list / show / create / set / unset / use` | Environments and variables |
 | `import <file-or-url> [--name]` | Import a spec as a new collection |
@@ -81,8 +96,9 @@ Add `--json` to any command for machine-readable output. Errors go to stderr
 Request flags (for `send` and `request add`): `-X METHOD`, `--url`,
 `-H 'Name: value'`, `-q key=value`, `--path-param name=value`, one body of
 `--json-body`, `--body`, `--body-file`, `--form key=value` or
-`--multipart key=value` / `key=@file`, and `--bearer TOKEN` or
-`--basic user:pass`.
+`--multipart key=value` / `key=@file`, and `--bearer TOKEN`,
+`--basic user:pass` or `--no-auth` (by default a request uses its
+collection's auth).
 
 Send flags (for `send` and `run`): `--env NAME`, `--var key=value`,
 `--save-response`, `--fail`. Global flags: `--json`, `--workspace NAME`,
