@@ -692,9 +692,13 @@ fn describe_auth(auth: &AuthConfig, reveal: bool) -> String {
 
 /// The URL a request goes to, with path parameters, variables and query
 /// parameters filled in the way `networking::send_request` does. `None` when
-/// it can't be resolved; sending then fails with the reason.
+/// it can't be resolved; sending then fails with the reason. It is only
+/// for display, so secret variables show as `***`: the CLI masks them
+/// everywhere unless asked to reveal them.
 fn final_url(request: &RequestState, env: Option<&Environment>) -> Option<String> {
     use engine::resolver::{resolve_path_params, resolve_variables};
+    let masked = env.map(mask_secrets);
+    let env = masked.as_ref();
     let with_path = resolve_path_params(&request.url, &request.path_params).ok()?;
     let resolved = resolve_variables(&with_path, env).ok()?;
     let (base, url_params) = engine::models::split_url(&resolved);
@@ -720,6 +724,16 @@ fn final_url(request: &RequestState, env: Option<&Environment>) -> Option<String
         url.query_pairs_mut().extend_pairs(pairs);
     }
     Some(url.to_string())
+}
+
+/// A copy of `env` with the value of every secret variable replaced by `***`.
+fn mask_secrets(env: &Environment) -> Environment {
+    let mut env = env.clone();
+    for var in env.variables.iter_mut().filter(|v| v.secret) {
+        var.initial_value = "***".to_string();
+        var.current_value = "***".to_string();
+    }
+    env
 }
 
 /// Prints the response and returns the exit code. In text mode the request
@@ -887,6 +901,22 @@ mod tests {
 
         let scope = pick_environment(&[active], &collection, &send_options(None, &["token=cli"])).unwrap().unwrap();
         assert_eq!(scope.value_of("token"), Some("cli"));
+    }
+
+    #[test]
+    fn displayed_url_masks_secret_variables() {
+        let mut env = Environment::new("Prod");
+        let mut key = EnvVariable::new("apiKey", "XYZ");
+        key.secret = true;
+        env.variables = vec![EnvVariable::new("host", "https://maps.example.com"), key];
+        let mut request = RequestState::new(engine::models::HttpMethod::GET);
+        request.url = "{{host}}/geocode/{{apiKey}}?key={{apiKey}}".to_string();
+        request.params = vec![("sig".to_string(), "{{apiKey}}".to_string())];
+
+        let url = final_url(&request, Some(&env)).unwrap();
+        assert!(!url.contains("XYZ"), "{}", url);
+        assert!(url.starts_with("https://maps.example.com/geocode/***?"), "{}", url);
+        assert!(url.contains("key=***") && url.contains("sig=***"), "{}", url);
     }
 
     #[test]
