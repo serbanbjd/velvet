@@ -43,6 +43,7 @@ pub fn ensure_folder(items: &mut Vec<CollectionItem>, folders: &[String]) -> Res
                     items: Vec::new(),
                     source_url: None,
                     variables: Vec::new(),
+                    auth: Default::default(),
                 };
                 collections::append_to_folder(items, &index_path, folder)
                     .ok_or_else(|| anyhow!("could not create folder '{}'", segment))?
