@@ -43,6 +43,8 @@ If you cannot write a concrete failure scenario, it is not a finding.
   that now reaches an old bug *is* in scope.)
 - Missing tests on their own. Report the bug the test would have caught, if there is one.
 - Praise or summaries of what the PR does.
+- Something a stacked PR leaves for a later layer, when its description says so. In a
+  stack (see `AGENTS.md`), review only this layer's diff against its own base.
 
 ## Severity
 
