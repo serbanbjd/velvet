@@ -2,3 +2,4 @@
 node_modules/
 /assets/tailwind.css
 dist/
+__pycache__/
