@@ -14,7 +14,9 @@ call is worth keeping.
 
 ```bash
 velvet-cli --version          # is it installed?
-cargo install --git https://github.com/serbanbjd/velvet velvet-cli   # if not
+# if not: ask the user to pick Velvet > Install Command Line Tool… in the
+# app's menu (macOS), or install it from source:
+cargo install --git https://github.com/serbanbjd/velvet velvet-cli
 velvet-cli data-path          # which data file is in use
 ```
 

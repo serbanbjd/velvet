@@ -88,6 +88,20 @@ jobs:
           VELVET_VERSION: ${{ startsWith(inputs.ref, 'refs/tags/v') && inputs.release_tag || '' }}
         run: dx bundle --release ${{ runner.os == 'Linux' && '--package-types appimage' || '' }} 2>&1
 
+      - name: Add velvet-cli to the app (macOS)
+        # The app's "Install Command Line Tool" menu item links this copy
+        # onto the PATH, so the CLI always matches the app's version. It is
+        # signed with the app below (codesign --deep).
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          cargo build --release --locked -p velvet-cli
+          # Into every Velvet.app dx produced, since packaging picks the first it finds.
+          find -L . -name "Velvet.app" -type d -not -path "*/node_modules/*" 2>/dev/null | while read -r APP; do
+            cp target/release/velvet-cli "$APP/Contents/MacOS/velvet-cli"
+            echo "Added velvet-cli to $APP"
+          done
+
       - name: Package (Linux)
         if: runner.os == 'Linux'
         run: |
