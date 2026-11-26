@@ -46,3 +46,15 @@ Atomic Saves: Use serde_json and ensure file writes are atomic to prevent corrup
 Logic Separation: Keep networking logic in src/engine/ and UI in src/components/.
 
 Error Handling: Use Result and anyhow. Never unwrap() on network calls; display errors in the UI response pane.
+
+# Code review
+
+Every PR gets an automated two-stage Claude review (a reviewer, then an independent
+validator that drops false positives; only confirmed findings are posted). The protocol,
+severities and this repo's focus areas are in
+[`.github/claude-review/REVIEW.md`](.github/claude-review/REVIEW.md). Follow it for any
+manual review too, and update it when a kind of finding keeps getting rejected.
+
+Every PR must also pass the `Rust checks` workflow (`cargo test --workspace --locked`).
+It is the only check that compiles `velvet-cli`, which shares `velvet/src/engine`, so run
+`cargo test --workspace` locally after changing the engine.
