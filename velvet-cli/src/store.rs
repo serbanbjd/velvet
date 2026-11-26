@@ -19,6 +19,9 @@ pub struct Store {
     pub data: AppData,
     /// The app's revision of `data` while working through a running Velvet.
     live_revision: Option<String>,
+    /// Held while working on the file directly, so CLI commands running at
+    /// the same time take turns instead of overwriting each other.
+    file_lock: Option<std::fs::File>,
 }
 
 /// The app changed its data between this command's read and its write.
@@ -52,9 +55,17 @@ impl Store {
             None => persistence::get_app_data_file_path()
                 .context("could not determine Velvet's data directory")?,
         };
+        Self::open_at(path, None)
+    }
+
+    fn open_at(path: PathBuf, file_lock: Option<std::fs::File>) -> Result<Self> {
         if let Some((data, revision)) = fetch_live(&path)? {
-            return Ok(Self { path, data, live_revision: Some(revision) });
+            return Ok(Self { path, data, live_revision: Some(revision), file_lock: None });
         }
+        let file_lock = match file_lock {
+            Some(lock) => lock,
+            None => lock_data_file(&path)?,
+        };
         let data = if path.exists() {
             let text = std::fs::read_to_string(&path)
                 .with_context(|| format!("could not read {}", path.display()))?;
@@ -64,7 +75,7 @@ impl Store {
         } else {
             AppData::default()
         };
-        Ok(Self { path, data, live_revision: None })
+        Ok(Self { path, data, live_revision: None, file_lock: Some(file_lock) })
     }
 
     /// Whether changes go through a running Velvet rather than the file.
@@ -75,7 +86,7 @@ impl Store {
     /// Reloads the data, picking up anything changed since `open`. Call it
     /// after a slow step (a network request) and before changing the data.
     pub fn refresh(&mut self) -> Result<()> {
-        *self = Self::open(Some(self.path.clone()))?;
+        *self = Self::open_at(self.path.clone(), self.file_lock.take())?;
         Ok(())
     }
 
@@ -118,6 +129,25 @@ impl Store {
             }
         }
     }
+}
+
+/// Takes an exclusive lock on `<data file>.lock`, waiting for other
+/// velvet-cli commands to finish. It is released when the process exits.
+fn lock_data_file(path: &Path) -> Result<std::fs::File> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).with_context(|| format!("could not create {}", parent.display()))?;
+    }
+    let mut lock_name = path.file_name().unwrap_or_default().to_os_string();
+    lock_name.push(".lock");
+    let lock_path = path.with_file_name(lock_name);
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&lock_path)
+        .with_context(|| format!("could not open {}", lock_path.display()))?;
+    file.lock().with_context(|| format!("could not lock {}", lock_path.display()))?;
+    Ok(file)
 }
 
 /// Reads the data from a running Velvet that uses `path`, with its revision.
@@ -191,6 +221,7 @@ mod tests {
         let mut store = Store::open(Some(path.clone())).unwrap();
         store.workspace(None).unwrap().environments.push(Environment::new("Dev"));
         store.save().unwrap();
+        drop(store); // releases the data file lock
         let reloaded = Store::open(Some(path)).unwrap();
         assert_eq!(reloaded.data.environments[0].name, "Dev");
     }
