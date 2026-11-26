@@ -149,13 +149,22 @@ def post(findings_path, verdicts_path):
     protocol_url = f"{server}/{REPO}/blob/{os.environ.get('HEAD_SHA', 'HEAD')}/.github/claude-review/REVIEW.md"
     counts = {s: sum(1 for f, _ in confirmed if f["severity"] == s) for s in SEVERITY_ORDER}
     head = ", ".join(f"{n} {s}" for s, n in counts.items() if n) or "none"
-    lines = [
-        f"### Claude review {MARKER} -->",
-        "",
-        f"**Confirmed findings:** {head}. "
+    already_reviewed = any(MARKER in (r.get("body") or "") for r in gh_all(f"/repos/{REPO}/pulls/{PR}/reviews"))
+    sha = os.environ.get("HEAD_SHA", "")[:7]
+    dropped_note = (
         f"The validator dropped {len(dropped)} of {len(findings)} candidates"
-        + (f"; {len(repeats)} confirmed findings were already posted earlier." if repeats else "."),
-    ]
+        + (f"; {len(repeats)} confirmed findings were already posted earlier." if repeats else ".")
+    )
+    if confirmed or not already_reviewed:
+        lines = [f"### Claude review {MARKER} -->", "", f"**Confirmed findings:** {head}. {dropped_note}"]
+    else:
+        # A re-run after new commits with nothing new to report still says so, so the PR
+        # shows the latest commit was reviewed. Earlier findings stay where they were posted.
+        lines = [
+            f"### Claude re-review {MARKER} -->",
+            "",
+            f"✅ **No new findings** at `{sha}`. {dropped_note}",
+        ]
     if review.get("summary"):
         lines += ["", review["summary"]]
     if in_body:
@@ -172,11 +181,6 @@ def post(findings_path, verdicts_path):
 
     with open(os.environ.get("GITHUB_STEP_SUMMARY", os.devnull), "a") as s:
         s.write(body + "\n")
-
-    already_reviewed = any(MARKER in (r.get("body") or "") for r in gh_all(f"/repos/{REPO}/pulls/{PR}/reviews"))
-    if not confirmed and already_reviewed:
-        print("No new confirmed findings; not posting again.")
-        return
 
     payload = {
         "commit_id": os.environ["HEAD_SHA"],
