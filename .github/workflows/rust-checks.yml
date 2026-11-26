@@ -1,0 +1,55 @@
+name: Rust checks
+
+# Builds and tests every crate in the workspace on each PR and push to main.
+# This is the only check that compiles velvet-cli: the bundle builds in
+# build.yml only build the desktop app, so a change to the shared engine
+# (velvet/src/engine, which velvet-cli compiles via #[path]) could break the
+# CLI without anyone noticing.
+#
+# `cargo fmt --check` and `clippy -D warnings` are not enforced yet: main is
+# not rustfmt-formatted and has ~50 clippy warnings. Clippy runs here as
+# information only.
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+concurrency:
+  group: rust-checks-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust (stable)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache Rust artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install Linux system deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libgtk-3-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            libssl-dev \
+            libxdo-dev
+
+      - name: Build and test (app, velvet-cli, site)
+        run: cargo test --workspace --locked
+
+      - name: Clippy (not enforced)
+        continue-on-error: true
+        run: cargo clippy --workspace --all-targets --locked
