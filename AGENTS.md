@@ -58,3 +58,91 @@ manual review too, and update it when a kind of finding keeps getting rejected.
 Every PR must also pass the `Rust checks` workflow (`cargo test --workspace --locked`).
 It is the only check that compiles `velvet-cli`, which shares `velvet/src/engine`, so run
 `cargo test --workspace` locally after changing the engine.
+
+# Stacked pull requests
+
+Ship a feature as a **stack of small PRs** rather than one large PR. GitHub supports
+stacks natively ([docs](https://docs.github.com/en/pull-requests/reference/stacked-pull-requests)):
+each PR targets the branch of the PR below it, reviewers see only that layer's diff, and
+the stack merges bottom-up.
+
+## When to stack
+
+- Stack when a change would go over roughly 400 changed lines, or mixes kinds of work
+  that review differently (engine vs UI, refactor vs behaviour change, CLI vs app).
+- Do not stack a small fix. One focused PR is still the default for small work.
+- Typical layers for a Velvet feature, bottom to top:
+  1. refactor or preparation with no behaviour change,
+  2. `velvet/src/engine` (models, persistence, networking) with its unit tests,
+  3. `velvet-cli` support, if any,
+  4. UI in `velvet/src/components`,
+  5. docs, skills and website.
+
+## Rules for each layer
+
+- **Each layer must build and pass `cargo test --workspace` on its own.** The `Rust
+  checks` workflow and the Claude review run on every PR in the stack, against that
+  layer's own diff. Never leave a layer that only compiles once the next one lands.
+- One purpose per layer. Its title says what it does; its description starts with a
+  `Stack: 2 of 4` line and links the PRs below and above it, then says what this layer
+  does and what is deliberately left to a later layer, so a reviewer does not flag it as
+  missing.
+- Put a fix in the layer it belongs to, then rebase the layers above it. Do not patch a
+  lower layer's bug from a higher one.
+- Keep a stack short: 2 to 5 PRs. Longer stacks multiply CI and review runs.
+
+## Creating a stack
+
+**With the `gh stack` CLI** (on a machine with `gh` and the extension installed:
+`gh extension install github/gh-stack`, and optionally `gh skill install github/gh-stack`
+for local agents):
+
+```bash
+gh stack init feature-engine      # first layer, on top of main
+# ...commit...
+gh stack add feature-cli          # next layer
+# ...commit...
+gh stack submit                   # push, open PRs with chained bases, link the stack
+```
+
+**Without the CLI** (cloud agent sessions, which cannot install `gh` extensions):
+
+1. Create one branch per layer, each branched from the one below it. In a Claude session
+   with an assigned branch `claude/xyz`, name the layers `claude/xyz-1-engine`,
+   `claude/xyz-2-cli`, ... (a ref cannot be both `claude/xyz` and `claude/xyz/...`).
+2. Push all of them, then open the PRs bottom-up: the bottom PR's base is `main`, and
+   each PR above uses the branch of the PR below as its base.
+3. GitHub then shows a **recommendation banner** on these PRs offering to turn them into
+   a stack. Linking needs one click from a person on github.com, or
+   `gh stack link <pr1> <pr2> ...` (bottom to top) from a machine with the extension.
+   Tell the person the stack is ready to link. Until it is linked, the PRs are
+   only "hand-stacked": GitHub does not rebase them after a merge, and merging an upper
+   PR would merge it into the branch below instead of `main`.
+
+## Changing a stack
+
+- With the CLI: `gh stack down` / `gh stack checkout <branch>`, commit,
+  `gh stack rebase --upstack`, `gh stack push`. After a merge, `gh stack sync --prune`.
+- Without the CLI: commit on the lower branch, then rebase each branch above onto the
+  one below it in order and push with `--force-with-lease` (only branches this session
+  created). Or click **Rebase stack** in the merge box: GitHub does a server-side
+  cascading rebase (those commits are not signed).
+
+## Merging
+
+- Stacks merge **bottom-up**. Merging a PR also merges every unmerged PR below it, as one
+  operation; a mid-stack PR cannot merge alone. Squash gives one commit per PR.
+- A PR can merge only when it **and every PR below it** pass required checks and reviews,
+  and the stack has a linear history (otherwise use **Rebase stack** first).
+- After the bottom PR merges, GitHub rebases the next PR onto `main` automatically. That
+  push re-runs `Rust checks` and the Claude review on it.
+- Merging stays a human decision: agents merge a stack (on the website or with
+  `gh stack merge`) only when the person asks.
+
+## Limits
+
+- All branches must be in this repository (no forks). Not supported in GitHub Desktop.
+- Bypass rules can only merge the bottom PR, not the whole stack.
+- The REST merge endpoints need the asynchronous merge API for stacks; the plain
+  "merge a pull request" call does not merge a stack.
+- Once every PR in a stack has merged, the stack is closed; new work starts a new stack.
