@@ -15,6 +15,7 @@ pub fn Nav() -> Element {
                 div { class: "flex items-center gap-1 sm:gap-2",
                     a { href: "#features", class: "hidden sm:block px-3 py-2 text-sm text-slate-400 hover:text-white transition-colors", "Features" }
                     a { href: "#download", class: "hidden sm:block px-3 py-2 text-sm text-slate-400 hover:text-white transition-colors", "Download" }
+                    a { href: "#contact", class: "hidden sm:block px-3 py-2 text-sm text-slate-400 hover:text-white transition-colors", "Contact" }
                     a {
                         href: REPO_URL,
                         class: "flex items-center gap-2 px-3 py-2 text-sm text-slate-400 hover:text-white transition-colors",

@@ -4,6 +4,7 @@ use dioxus::desktop::muda::{Menu, MenuItem, PredefinedMenuItem, Submenu};
 
 mod icons;
 mod theme;
+mod links;
 mod engine;
 mod components;
 
