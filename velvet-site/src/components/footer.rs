@@ -1,6 +1,6 @@
 use dioxus::prelude::*;
 
-use super::{Logo, REPO_URL};
+use super::{Logo, CONTACT_EMAIL, REPO_URL};
 
 #[component]
 pub fn Footer() -> Element {
@@ -17,6 +17,7 @@ pub fn Footer() -> Element {
                     a { href: "#download", class: "hover:text-slate-200 transition-colors", "Download" }
                     a { href: "{REPO_URL}/releases", class: "hover:text-slate-200 transition-colors", "Releases" }
                     a { href: REPO_URL, class: "hover:text-slate-200 transition-colors", "GitHub" }
+                    a { href: "mailto:{CONTACT_EMAIL}", class: "hover:text-slate-200 transition-colors", "Contact" }
                 }
             }
         }
