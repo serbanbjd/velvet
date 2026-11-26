@@ -4,7 +4,7 @@ version = "0.8.0"
 edition = "2021"
 
 [dependencies]
-dioxus = { version = "0.7.9", features = ["desktop"] }
+dioxus = { version = "0.7.9" }
 tokio = { version = "1", features = ["sync", "time"] }
 reqwest = { version = "0.13.2", default-features = false, features = ["json", "rustls", "query", "multipart", "form"] }
 rfd = "0.15"
@@ -17,6 +17,12 @@ html-escape = "0.2.13"
 web-time = "1.1"
 directories = "6.0.0"
 anyhow = "1"
+
+[features]
+default = ["desktop"]
+desktop = ["dioxus/desktop"]
+# Experiment: Blitz-based native renderer instead of the webview.
+native = ["dioxus/native"]
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 getrandom = { version = "0.4.2", features = ["wasm_js"] }
