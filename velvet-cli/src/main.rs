@@ -244,6 +244,52 @@ enum EnvCommand {
 /// under it. Commands that send a request never restart, so it isn't sent twice.
 const CONFLICT_RETRIES: usize = 20;
 
+/// Waits a little before retrying after a conflict, by a varying amount so
+/// parallel commands stop colliding.
+fn conflict_backoff(attempt: usize) {
+    let jitter_ms = (std::process::id() as u64 * 7 + attempt as u64 * 13) % 40;
+    std::thread::sleep(std::time::Duration::from_millis(10 * attempt as u64 + jitter_ms));
+}
+
+/// Saves what a `run` or `send` changed (history, a saved response or
+/// request) after the request went out. A conflict with the open app retries
+/// only this step, starting from the app's latest data, so the request is
+/// never sent twice.
+fn save_after_send(store: &mut Store, mut apply: impl FnMut(&mut Store) -> Result<()>) -> Result<()> {
+    let mut attempt = 0;
+    loop {
+        store.refresh()?;
+        match apply(store) {
+            Err(err) if err.is::<store::Conflict>() && attempt < CONFLICT_RETRIES => {
+                attempt += 1;
+                conflict_backoff(attempt);
+            }
+            other => return other,
+        }
+    }
+}
+
+/// Prints the response even when saving afterwards failed, because the
+/// request has already been sent. A failed save is reported on stderr and
+/// makes the command exit 1, without suggesting to send it again.
+fn finish_send(
+    out: bool,
+    method: &engine::models::HttpMethod,
+    url: Option<&str>,
+    response: &ResponseData,
+    fail: bool,
+    saved: Result<()>,
+) -> i32 {
+    let code = print_response(out, method, url, response, fail);
+    match saved {
+        Ok(()) => code,
+        Err(err) => {
+            eprintln!("warning: the request was sent, but saving it to Velvet failed: {:#}", err);
+            1
+        }
+    }
+}
+
 fn main() {
     let json_output = Cli::parse().json;
     let mut attempt = 0;
@@ -253,9 +299,7 @@ fn main() {
         match run(cli) {
             Err(err) if err.is::<store::Conflict>() && !sends_request && attempt < CONFLICT_RETRIES => {
                 attempt += 1;
-                // Back off by a varying amount so parallel commands stop colliding.
-                let jitter_ms = (std::process::id() as u64 * 7 + attempt as u64 * 13) % 40;
-                std::thread::sleep(std::time::Duration::from_millis(10 * attempt as u64 + jitter_ms));
+                conflict_backoff(attempt);
             }
             other => break other,
         }
@@ -415,9 +459,10 @@ fn run(cli: Cli) -> Result<i32> {
             outgoing.auth = tree::effective_auth(ws.collections, Some(&path), &request.auth);
             let url = final_url(&outgoing, env.as_ref());
             let response = execute(outgoing, env)?;
-            store.refresh()?;
-            record(&mut store, ws_name.as_deref(), &request, &response, send.save_response.then_some(path.as_str()))?;
-            return Ok(print_response(out, &request.method, url.as_deref(), &response, send.fail));
+            let saved = save_after_send(&mut store, |store| {
+                record(store, ws_name.as_deref(), &request, &response, send.save_response.then_some(path.as_str()))
+            });
+            return Ok(finish_send(out, &request.method, url.as_deref(), &response, send.fail, saved));
         }
         Command::Send { request, send, save_as, force } => {
             let name = match &save_as {
@@ -439,19 +484,22 @@ fn run(cli: Cli) -> Result<i32> {
             outgoing.auth = tree::effective_auth(ws.collections, save_as.as_deref(), &request.auth);
             let url = final_url(&outgoing, env.as_ref());
             let response = execute(outgoing, env)?;
-            store.refresh()?;
-            if let Some(p) = &save_as {
-                let ws = store.workspace(ws_name.as_deref())?;
-                save_request(ws.collections, p, request.clone(), true)?;
-            }
             let response_target = if send.save_response { save_as.as_deref() } else { None };
-            record(&mut store, ws_name.as_deref(), &request, &response, response_target)?;
-            if let Some(p) = &save_as {
-                if !out {
-                    eprintln!("Saved {}", p);
+            let saved = save_after_send(&mut store, |store| {
+                if let Some(p) = &save_as {
+                    let ws = store.workspace(ws_name.as_deref())?;
+                    save_request(ws.collections, p, request.clone(), true)?;
+                }
+                record(store, ws_name.as_deref(), &request, &response, response_target)
+            });
+            if saved.is_ok() {
+                if let Some(p) = &save_as {
+                    if !out {
+                        eprintln!("Saved {}", p);
+                    }
                 }
             }
-            return Ok(print_response(out, &request.method, url.as_deref(), &response, send.fail));
+            return Ok(finish_send(out, &request.method, url.as_deref(), &response, send.fail, saved));
         }
         Command::Env(cmd) => env_command(&mut store, ws_name.as_deref(), cmd, out)?,
         Command::Import { source, name } => {
@@ -719,7 +767,7 @@ fn env_command(store: &mut Store, ws_name: Option<&str>, cmd: EnvCommand, out: b
     let find = |envs: &[Environment], name: &str| -> Result<usize> {
         envs.iter().position(|e| e.name == name).ok_or_else(|| anyhow!("no environment named '{}'", name))
     };
-    match cmd {
+    let (value, text) = match cmd {
         EnvCommand::List => {
             let list: Vec<Value> = envs
                 .iter()
@@ -745,12 +793,12 @@ fn env_command(store: &mut Store, ws_name: Option<&str>, cmd: EnvCommand, out: b
                 bail!("an environment named '{}' already exists", name);
             }
             envs.push(Environment::new(name.clone()));
-            emit(out, json!({ "created": name }), || say!("Created environment {}", name));
+            (json!({ "created": name }), format!("Created environment {}", name))
         }
         EnvCommand::Set { name, key, value, secret, description } => {
             let i = find(envs, &name)?;
             set_variable(&mut envs[i].variables, &key, value, secret, description);
-            emit(out, json!({ "environment": name, "set": key }), || say!("Set {} in {}", key, name));
+            (json!({ "environment": name, "set": key }), format!("Set {} in {}", key, name))
         }
         EnvCommand::Unset { name, key } => {
             let i = find(envs, &name)?;
@@ -759,17 +807,21 @@ fn env_command(store: &mut Store, ws_name: Option<&str>, cmd: EnvCommand, out: b
             if envs[i].variables.len() == before {
                 bail!("'{}' has no variable '{}'", name, key);
             }
-            emit(out, json!({ "environment": name, "unset": key }), || say!("Removed {} from {}", key, name));
+            (json!({ "environment": name, "unset": key }), format!("Removed {} from {}", key, name))
         }
         EnvCommand::Use { name } => {
             let i = find(envs, &name)?;
             for (j, e) in envs.iter_mut().enumerate() {
                 e.is_active = j == i;
             }
-            emit(out, json!({ "active": name }), || say!("{} is now the active environment", name));
+            (json!({ "active": name }), format!("{} is now the active environment", name))
         }
-    }
-    store.save()
+    };
+    // Print only once the change is saved: a conflict restarts the command,
+    // and it must not have printed anything yet.
+    store.save()?;
+    emit(out, value, || say!("{}", text));
+    Ok(())
 }
 
 fn read_source(source: &str) -> Result<(String, Option<String>)> {

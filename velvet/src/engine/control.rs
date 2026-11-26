@@ -33,16 +33,24 @@ pub const CONFLICT_ERROR: &str = "conflict";
 /// Where a running Velvet listens. It sits in the config directory rather
 /// than the data folder, so it stays put when the data folder is moved.
 /// Socket paths are limited to about 100 bytes, so a config directory deeper
-/// than that falls back to the per-user temp directory.
+/// than that falls back to a directory only this user can reach: the
+/// per-user temp directory on macOS, `$XDG_RUNTIME_DIR` elsewhere. Never the
+/// shared `/tmp`, where another user could own the socket. With no such
+/// directory there is no live mode.
 pub fn socket_path() -> Option<PathBuf> {
     const MAX_SOCKET_PATH_BYTES: usize = 100;
+    let short = |path: PathBuf| (path.as_os_str().len() < MAX_SOCKET_PATH_BYTES).then_some(path);
     let in_config_dir =
         directories::ProjectDirs::from("com", "velvet", "Velvet").map(|dirs| dirs.config_dir().join(SOCKET_FILE_NAME))?;
-    if in_config_dir.as_os_str().len() < MAX_SOCKET_PATH_BYTES {
-        Some(in_config_dir)
-    } else {
-        Some(std::env::temp_dir().join(SOCKET_FILE_NAME))
-    }
+    short(in_config_dir).or_else(|| {
+        let private_dir = if cfg!(target_os = "macos") {
+            // $TMPDIR on macOS is /var/folders/.../T, owned by the user with mode 0700.
+            std::env::temp_dir()
+        } else {
+            PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?)
+        };
+        short(private_dir.join(SOCKET_FILE_NAME))
+    })
 }
 
 /// The part of `AppData` that the CLI changes: everything in the sidebar
