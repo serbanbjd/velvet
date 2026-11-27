@@ -50,14 +50,30 @@ pub fn ResponseViewer(on_resize: EventHandler<MouseEvent>) -> Element {
         .as_ref()
         .and_then(|t| t.request.response.clone());
     // Images are shown as images in Pretty and Preview; Raw keeps the text.
+    // This renders on every workspace change (each keystroke), so the data
+    // URL is encoded once per response. The cache keeps the bytes alive, so
+    // `ptr_eq` can't match a new response that reused the address.
+    let image_cache = use_hook(|| {
+        std::rc::Rc::new(std::cell::RefCell::new(
+            None::<(std::sync::Arc<Vec<u8>>, String)>,
+        ))
+    });
     let image_src = response.as_ref().and_then(|res| {
         use base64::Engine as _;
         let bytes = res.binary.as_ref().filter(|_| res.is_image())?;
-        Some(format!(
-            "data:{};base64,{}",
-            media_type(&res.content_type),
-            base64::engine::general_purpose::STANDARD.encode(bytes.as_slice())
-        ))
+        let mut cache = image_cache.borrow_mut();
+        match cache.as_ref() {
+            Some((cached, src)) if std::sync::Arc::ptr_eq(cached, bytes) => Some(src.clone()),
+            _ => {
+                let src = format!(
+                    "data:{};base64,{}",
+                    media_type(&res.content_type),
+                    base64::engine::general_purpose::STANDARD.encode(bytes.as_slice())
+                );
+                *cache = Some((bytes.clone(), src.clone()));
+                Some(src)
+            }
+        }
     });
     let is_loading = selected_tab
         .as_ref()
