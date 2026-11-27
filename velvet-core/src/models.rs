@@ -93,6 +93,11 @@ pub enum AuthType {
     ClientCredentials,
     /// A named key sent as a header or a query parameter.
     ApiKey,
+    /// OAuth 2.0 Authorization Code grant with PKCE: the user logs in in the
+    /// browser (see `oauth::authorize`) and the token is sent as a Bearer
+    /// token. Shares the token URL, client and scope fields with
+    /// [`AuthType::ClientCredentials`].
+    AuthorizationCode,
 }
 
 /// Where an API key is sent.
@@ -126,6 +131,9 @@ pub struct AuthConfig {
     pub cc_scope: String,
     pub cc_audience: String,
     pub cc_client_auth: ClientAuthMethod,
+    /// The provider's login page for [`AuthType::AuthorizationCode`].
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub ac_auth_url: String,
     /// Header or query parameter name for [`AuthType::ApiKey`], e.g. `X-API-Key`.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub api_key_name: String,
@@ -157,7 +165,10 @@ impl AuthConfig {
     /// `Authorization`; an API key in a header sets its own name.
     pub fn overrides_header(&self, name: &str) -> bool {
         match self.auth_type {
-            AuthType::Bearer | AuthType::Basic | AuthType::ClientCredentials => {
+            AuthType::Bearer
+            | AuthType::Basic
+            | AuthType::ClientCredentials
+            | AuthType::AuthorizationCode => {
                 name.eq_ignore_ascii_case("authorization")
                     || name.eq_ignore_ascii_case("authentication")
             }

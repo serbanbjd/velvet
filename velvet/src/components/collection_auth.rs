@@ -40,6 +40,7 @@ pub fn CollectionAuth() -> Element {
                     AuthEditor {
                         auth,
                         allow_inherit: false,
+                        collection_ref: Some((name.clone(), String::new())),
                         on_edit: move |f: AuthEdit| {
                             if let Some(CollectionItem::Folder { auth, .. }) = app_data.write().collections.get_mut(index) {
                                 f(auth);

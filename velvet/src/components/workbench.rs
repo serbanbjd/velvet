@@ -525,6 +525,7 @@ pub fn Workbench() -> Element {
                             AuthEditor {
                                 auth: tab.request.auth.clone(),
                                 allow_inherit: true,
+                                collection_ref: tab.collection_ref.clone(),
                                 on_edit: move |f: AuthEdit| update_active(workspace, |t| f(&mut t.request.auth)),
                                 InheritedAuthNote { collection_index, collection_name, inherited }
                             }

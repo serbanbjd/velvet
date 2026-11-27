@@ -24,7 +24,7 @@ pub enum SendError {
         path: String,
         reason: String,
     },
-    /// The OAuth 2 Client Credentials token could not be obtained.
+    /// An OAuth 2 access token could not be obtained.
     Token(String),
     /// The request was sent but failed (DNS, connection, TLS, timeout...).
     Network {
@@ -473,6 +473,14 @@ async fn apply_auth(
         }
         AuthType::ClientCredentials => {
             builder.bearer_auth(fetch_client_credentials_token(client, auth, active_env).await?)
+        }
+        AuthType::AuthorizationCode => {
+            let settings = crate::oauth::AuthCodeSettings::resolve(auth, active_env)
+                .map_err(|e| SendError::Token(format!("OAuth 2.0 Authorization Code: {e}")))?;
+            let token = crate::oauth::access_token(client, &settings)
+                .await
+                .map_err(|e| SendError::Token(format!("OAuth 2.0 Authorization Code: {e}")))?;
+            builder.bearer_auth(token)
         }
         AuthType::ApiKey => {
             let name = resolve_or_error(&auth.api_key_name, active_env)?;
