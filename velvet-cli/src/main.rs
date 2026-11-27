@@ -150,25 +150,27 @@ enum CollectionCommand {
 }
 
 #[derive(clap::Args)]
-#[group(required = true, multiple = false)]
+// One auth choice: a group, not the struct's own, so --api-key-in-query
+// can go with --api-key. `build` checks that one was given.
+#[group(skip)]
 struct AuthArgs {
     /// Bearer token (use a {{variable}} and keep the secret in an environment)
-    #[arg(long)]
+    #[arg(long, group = "auth_choice")]
     bearer: Option<String>,
     /// Basic auth as user:password (may contain {{variables}})
-    #[arg(long)]
+    #[arg(long, group = "auth_choice")]
     basic: Option<String>,
     /// API key as name=value, sent as a header (may contain {{variables}})
-    #[arg(long, value_name = "NAME=VALUE")]
+    #[arg(long, group = "auth_choice", value_name = "NAME=VALUE")]
     api_key: Option<String>,
     /// Send the --api-key as a query parameter instead of a header
     #[arg(long, requires = "api_key")]
     api_key_in_query: bool,
     /// No auth
-    #[arg(long)]
+    #[arg(long, group = "auth_choice")]
     none: bool,
     /// Use the collection's auth (requests only)
-    #[arg(long)]
+    #[arg(long, group = "auth_choice")]
     inherit: bool,
 }
 
@@ -189,6 +191,8 @@ impl AuthArgs {
             auth = request_spec::api_key_auth(spec, self.api_key_in_query)?;
         } else if self.inherit {
             auth = AuthConfig::inherit();
+        } else if !self.none {
+            bail!("pick an auth: --bearer, --basic, --api-key, --none or --inherit");
         }
         Ok(auth)
     }
@@ -1145,6 +1149,25 @@ fn count_requests(items: &[CollectionItem]) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn auth_of(argv: &[&str]) -> Result<AuthConfig> {
+        let mut full = vec!["velvet-cli", "collection", "auth", "Shop"];
+        full.extend_from_slice(argv);
+        match Cli::try_parse_from(full)?.command {
+            Command::Collection(CollectionCommand::Auth { auth, .. }) => auth.build(),
+            _ => unreachable!(),
+        }
+    }
+
+    #[test]
+    fn auth_args_take_one_choice_plus_api_key_in_query() {
+        let auth = auth_of(&["--api-key", "k=v", "--api-key-in-query"]).unwrap();
+        assert_eq!(auth.api_key_in, ApiKeyLocation::Query);
+        assert_eq!(auth_of(&["--none"]).unwrap().auth_type, AuthType::None);
+        assert!(auth_of(&[]).is_err());
+        assert!(auth_of(&["--api-key-in-query"]).is_err());
+        assert!(auth_of(&["--bearer", "t", "--basic", "a:b"]).is_err());
+    }
 
     fn send_options(env: Option<&str>, vars: &[&str]) -> SendOptions {
         SendOptions {
