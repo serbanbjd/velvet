@@ -1,6 +1,6 @@
 use crate::models::{
-    is_text_body, media_type, split_url, AuthConfig, AuthType, BodyType, ClientAuthMethod,
-    Environment, HttpMethod, RequestBody, RequestState, ResponseData,
+    is_text_body, media_type, split_url, ApiKeyLocation, AuthConfig, AuthType, BodyType,
+    ClientAuthMethod, Environment, HttpMethod, RequestBody, RequestState, ResponseData,
 };
 use crate::resolver::{resolve_path_params, resolve_variables};
 use once_cell::sync::Lazy;
@@ -436,7 +436,11 @@ fn header_pairs(
         req.body.body_type,
         BodyType::Multipart | BodyType::UrlEncoded
     );
-    let auth_sets_header = !matches!(req.auth.auth_type, AuthType::None | AuthType::Inherit);
+    // An API key name may itself be a `{{variable}}`.
+    let mut auth = req.auth.clone();
+    if let Ok(name) = resolve_variables(&auth.api_key_name, active_env) {
+        auth.api_key_name = name;
+    }
 
     let mut headers = Vec::new();
     for (k, v) in &req.headers {
@@ -445,9 +449,8 @@ fn header_pairs(
         if form_body && k_lower == "content-type" {
             continue;
         }
-        // Skip common authentication headers if a dedicated auth type is
-        // active, to avoid sending two.
-        if auth_sets_header && (k_lower == "authorization" || k_lower == "authentication") {
+        // The auth type sets this header itself; don't send two.
+        if auth.overrides_header(k) {
             continue;
         }
         headers.push(resolve_pair(k, v, active_env)?);
@@ -470,6 +473,18 @@ async fn apply_auth(
         }
         AuthType::ClientCredentials => {
             builder.bearer_auth(fetch_client_credentials_token(client, auth, active_env).await?)
+        }
+        AuthType::ApiKey => {
+            let name = resolve_or_error(&auth.api_key_name, active_env)?;
+            let value = resolve_or_error(&auth.api_key_value, active_env)?;
+            if name.trim().is_empty() {
+                builder
+            } else {
+                match auth.api_key_in {
+                    ApiKeyLocation::Header => builder.header(name.trim(), value),
+                    ApiKeyLocation::Query => builder.query(&[(name.trim(), value)]),
+                }
+            }
         }
         // Callers resolve Inherit to the collection's auth (see
         // `variables::request_auth`); one left over sends nothing.
@@ -739,6 +754,45 @@ mod tests {
         req.auth.auth_type = AuthType::None;
         req.headers = pairs(&[("Authorization", "Bearer mine")]);
         assert_eq!(header_pairs(&req, None).unwrap(), req.headers);
+    }
+
+    fn api_key_auth(location: ApiKeyLocation) -> AuthConfig {
+        AuthConfig {
+            auth_type: AuthType::ApiKey,
+            api_key_name: "{{key_name}}".into(),
+            api_key_value: "{{key}}".into(),
+            api_key_in: location,
+            ..AuthConfig::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn api_key_is_sent_as_a_header_or_query_parameter() {
+        let client = reqwest::Client::new();
+        let env = env_with(&[("key_name", "X-API-Key"), ("key", "s3cret")]);
+        let mut req = RequestState::new(HttpMethod::GET);
+        req.url = "https://api.example.com/items?page=2".into();
+        req.headers = pairs(&[("x-api-key", "stale"), ("Authorization", "Bearer mine")]);
+
+        req.auth = api_key_auth(ApiKeyLocation::Header);
+        let built = build_request(&client, &req, Some(&env))
+            .await
+            .unwrap()
+            .build()
+            .unwrap();
+        let keys: Vec<_> = built.headers().get_all("x-api-key").iter().collect();
+        assert_eq!(keys, vec!["s3cret"]);
+        assert_eq!(built.headers()["authorization"], "Bearer mine");
+        assert_eq!(built.url().query(), Some("page=2"));
+
+        req.auth = api_key_auth(ApiKeyLocation::Query);
+        let built = build_request(&client, &req, Some(&env))
+            .await
+            .unwrap()
+            .build()
+            .unwrap();
+        assert_eq!(built.url().query(), Some("page=2&X-API-Key=s3cret"));
+        assert_eq!(built.headers()["x-api-key"], "stale");
     }
 
     #[test]
