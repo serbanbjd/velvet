@@ -8,13 +8,82 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 use web_time::{Duration, Instant};
 
-fn error_response(body: String) -> ResponseData {
-    ResponseData {
-        status: 0,
-        status_text: "Error".to_string(),
-        body,
-        time_ms: 0,
-        size_bytes: 0,
+/// Why a request could not be sent or got no response. Its message is what
+/// the response pane and velvet-cli show.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SendError {
+    /// `{{name}}` variables with no value in the active scope.
+    MissingVariables(Vec<String>),
+    /// `{name}` tokens in the URL with no path parameter value.
+    MissingPathParams(Vec<String>),
+    EmptyUrl,
+    /// The URL after resolving variables has no `scheme://`.
+    MissingProtocol(String),
+    /// A body file (multipart field or binary body) could not be read.
+    FileRead {
+        path: String,
+        reason: String,
+    },
+    /// The OAuth 2 Client Credentials token could not be obtained.
+    Token(String),
+    /// The request was sent but failed (DNS, connection, TLS, timeout...).
+    Network {
+        message: String,
+        time_ms: u64,
+    },
+}
+
+impl std::fmt::Display for SendError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Request failed: ")?;
+        match self {
+            SendError::MissingVariables(names) => write!(
+                f,
+                "the following variables are not defined: {}",
+                names.join(", ")
+            ),
+            SendError::MissingPathParams(names) => write!(
+                f,
+                "the following path parameters are not defined: {}",
+                names.join(", ")
+            ),
+            SendError::EmptyUrl => write!(f, "URL is empty"),
+            SendError::MissingProtocol(url) => write!(
+                f,
+                "Invalid URL '{}' - missing protocol (e.g., http:// or https://)",
+                url
+            ),
+            SendError::FileRead { path, reason } => {
+                write!(f, "failed to read file '{}': {}", path, reason)
+            }
+            SendError::Token(message) | SendError::Network { message, .. } => {
+                write!(f, "{}", message)
+            }
+        }
+    }
+}
+
+impl std::error::Error for SendError {}
+
+impl SendError {
+    /// How long the request ran before failing; 0 when it was never sent.
+    pub fn time_ms(&self) -> u64 {
+        match self {
+            SendError::Network { time_ms, .. } => *time_ms,
+            _ => 0,
+        }
+    }
+
+    /// The error as a response with status 0, which is how the response
+    /// pane, saved tabs and velvet-cli show a failed send.
+    pub fn to_response(&self) -> ResponseData {
+        ResponseData {
+            status: 0,
+            status_text: "Error".to_string(),
+            body: self.to_string(),
+            time_ms: self.time_ms(),
+            size_bytes: 0,
+        }
     }
 }
 
@@ -27,42 +96,24 @@ fn resolve_request_url(
     url: &str,
     path_params: &[(String, String)],
     active_env: Option<&Environment>,
-) -> Result<String, ResponseData> {
-    let path_resolved = resolve_path_params(url, path_params).map_err(|missing| {
-        error_response(format!(
-            "Request failed: the following path parameters are not defined: {}",
-            missing.join(", ")
-        ))
-    })?;
-
-    let resolved_url = resolve_variables(&path_resolved, active_env).map_err(|missing| {
-        error_response(format!(
-            "Request failed: the following variables are not defined: {}",
-            missing.join(", ")
-        ))
-    })?;
+) -> Result<String, SendError> {
+    let path_resolved =
+        resolve_path_params(url, path_params).map_err(SendError::MissingPathParams)?;
+    let resolved_url = resolve_or_error(&path_resolved, active_env)?;
 
     if resolved_url.trim().is_empty() {
-        return Err(error_response("Request failed: URL is empty".to_string()));
+        return Err(SendError::EmptyUrl);
     }
 
     if !resolved_url.contains("://") {
-        return Err(error_response(format!(
-            "Request failed: Invalid URL '{}' - missing protocol (e.g., http:// or https://)",
-            resolved_url
-        )));
+        return Err(SendError::MissingProtocol(resolved_url));
     }
 
     Ok(resolved_url)
 }
 
-fn resolve_or_error(value: &str, active_env: Option<&Environment>) -> Result<String, ResponseData> {
-    resolve_variables(value, active_env).map_err(|missing| {
-        error_response(format!(
-            "Request failed: the following variables are not defined: {}",
-            missing.join(", ")
-        ))
-    })
+fn resolve_or_error(value: &str, active_env: Option<&Environment>) -> Result<String, SendError> {
+    resolve_variables(value, active_env).map_err(SendError::MissingVariables)
 }
 
 /// Client Credentials settings after `{{env_var}}` interpolation. Doubles as
@@ -78,7 +129,7 @@ struct ClientCredentials {
 }
 
 impl ClientCredentials {
-    fn resolve(auth: &AuthConfig, active_env: Option<&Environment>) -> Result<Self, ResponseData> {
+    fn resolve(auth: &AuthConfig, active_env: Option<&Environment>) -> Result<Self, SendError> {
         let creds = Self {
             token_url: resolve_or_error(auth.cc_token_url.trim(), active_env)?,
             client_id: resolve_or_error(&auth.cc_client_id, active_env)?,
@@ -88,13 +139,13 @@ impl ClientCredentials {
             send_in_body: auth.cc_client_auth == ClientAuthMethod::Body,
         };
         if creds.token_url.is_empty() {
-            return Err(error_response(
-                "Request failed: Client Credentials token URL is empty".to_string(),
+            return Err(SendError::Token(
+                "Client Credentials token URL is empty".to_string(),
             ));
         }
         if !creds.token_url.contains("://") {
-            return Err(error_response(format!(
-                "Request failed: Invalid token URL '{}' - missing protocol (e.g., http:// or https://)",
+            return Err(SendError::Token(format!(
+                "Invalid token URL '{}' - missing protocol (e.g., http:// or https://)",
                 creds.token_url
             )));
         }
@@ -149,7 +200,7 @@ async fn fetch_client_credentials_token(
     client: &reqwest::Client,
     auth: &AuthConfig,
     active_env: Option<&Environment>,
-) -> Result<String, ResponseData> {
+) -> Result<String, SendError> {
     let creds = ClientCredentials::resolve(auth, active_env)?;
 
     if let Ok(cache) = TOKEN_CACHE.lock() {
@@ -169,22 +220,19 @@ async fn fetch_client_credentials_token(
     }
 
     let res = token_request.send().await.map_err(|e| {
-        error_response(format!(
-            "Request failed: could not fetch Client Credentials token: {}",
-            e
-        ))
+        SendError::Token(format!("could not fetch Client Credentials token: {}", e))
     })?;
     let status = res.status();
     let body = res.text().await.unwrap_or_default();
     if !status.is_success() {
-        return Err(error_response(format!(
-            "Request failed: token endpoint returned {}\n\n{}",
+        return Err(SendError::Token(format!(
+            "token endpoint returned {}\n\n{}",
             status, body
         )));
     }
 
-    let (token, expires_in) = parse_token_response(&body)
-        .map_err(|e| error_response(format!("Request failed: {}\n\n{}", e, body)))?;
+    let (token, expires_in) =
+        parse_token_response(&body).map_err(|e| SendError::Token(format!("{}\n\n{}", e, body)))?;
 
     if let Some(secs) = expires_in {
         let lifetime = Duration::from_secs(secs);
@@ -204,15 +252,16 @@ async fn fetch_client_credentials_token(
     Ok(token)
 }
 
+/// Sends `req` with `{{variables}}` resolved from `active_env`. Any HTTP
+/// status counts as a response; [`SendError`] covers everything that kept a
+/// response from arriving. Use [`SendError::to_response`] to show an error
+/// where a response is expected.
 pub async fn send_request(
     client: reqwest::Client,
     req: RequestState,
     active_env: Option<Environment>,
-) -> ResponseData {
-    let request_builder = match build_request(&client, &req, active_env.as_ref()).await {
-        Ok(builder) => builder,
-        Err(response) => return response,
-    };
+) -> Result<ResponseData, SendError> {
+    let request_builder = build_request(&client, &req, active_env.as_ref()).await?;
 
     let start_time = web_time::Instant::now();
     let response = request_builder.send().await;
@@ -231,21 +280,18 @@ pub async fn send_request(
             let body = res.text().await.unwrap_or_else(|_| "".to_string());
             let size_bytes = body.len();
 
-            ResponseData {
+            Ok(ResponseData {
                 status,
                 status_text,
                 body,
                 time_ms,
                 size_bytes,
-            }
+            })
         }
-        Err(err) => ResponseData {
-            status: 0,
-            status_text: "Error".to_string(),
-            body: format!("Request failed: {}", err),
+        Err(err) => Err(SendError::Network {
+            message: err.to_string(),
             time_ms,
-            size_bytes: 0,
-        },
+        }),
     }
 }
 
@@ -264,7 +310,7 @@ fn resolve_pair(
     key: &str,
     value: &str,
     active_env: Option<&Environment>,
-) -> Result<(String, String), ResponseData> {
+) -> Result<(String, String), SendError> {
     Ok((
         resolve_or_error(key, active_env)?,
         resolve_or_error(value, active_env)?,
@@ -276,7 +322,7 @@ async fn build_request(
     client: &reqwest::Client,
     req: &RequestState,
     active_env: Option<&Environment>,
-) -> Result<reqwest::RequestBuilder, ResponseData> {
+) -> Result<reqwest::RequestBuilder, SendError> {
     let resolved_url = resolve_request_url(&req.url, &req.path_params, active_env)?;
 
     // Strip the query string from the URL; params are the source of truth.
@@ -302,7 +348,7 @@ fn query_params(
     params: &[(String, String)],
     url_params: &[(String, String)],
     active_env: Option<&Environment>,
-) -> Result<Vec<(String, String)>, ResponseData> {
+) -> Result<Vec<(String, String)>, SendError> {
     let mut query = Vec::new();
     let mut seen_keys: Vec<String> = Vec::new();
 
@@ -337,7 +383,7 @@ fn query_params(
 fn header_pairs(
     req: &RequestState,
     active_env: Option<&Environment>,
-) -> Result<Vec<(String, String)>, ResponseData> {
+) -> Result<Vec<(String, String)>, SendError> {
     let form_body = matches!(
         req.body.body_type,
         BodyType::Multipart | BodyType::UrlEncoded
@@ -366,7 +412,7 @@ async fn apply_auth(
     client: &reqwest::Client,
     auth: &AuthConfig,
     active_env: Option<&Environment>,
-) -> Result<reqwest::RequestBuilder, ResponseData> {
+) -> Result<reqwest::RequestBuilder, SendError> {
     Ok(match auth.auth_type {
         AuthType::Bearer => builder.bearer_auth(resolve_or_error(&auth.bearer_token, active_env)?),
         AuthType::Basic => {
@@ -384,20 +430,20 @@ async fn apply_auth(
 }
 
 /// Reads a file for the request body without blocking the UI's executor.
-async fn read_body_file(path: &str) -> Result<Vec<u8>, ResponseData> {
-    tokio::fs::read(path).await.map_err(|e| {
-        error_response(format!(
-            "Request failed: failed to read file '{}': {}",
-            path, e
-        ))
-    })
+async fn read_body_file(path: &str) -> Result<Vec<u8>, SendError> {
+    tokio::fs::read(path)
+        .await
+        .map_err(|e| SendError::FileRead {
+            path: path.to_string(),
+            reason: e.to_string(),
+        })
 }
 
 async fn apply_body(
     builder: reqwest::RequestBuilder,
     body: &RequestBody,
     active_env: Option<&Environment>,
-) -> Result<reqwest::RequestBuilder, ResponseData> {
+) -> Result<reqwest::RequestBuilder, SendError> {
     Ok(match body.body_type {
         BodyType::Multipart => {
             let mut form = reqwest::multipart::Form::new();
@@ -470,7 +516,7 @@ mod tests {
         let result = resolve_request_url("https://api.com/case/{case_type}", &[], None);
         let response = result.expect_err("expected missing path parameter to error");
         assert!(response
-            .body
+            .to_string()
             .contains("the following path parameters are not defined: case_type"));
     }
 
@@ -478,14 +524,15 @@ mod tests {
     fn resolve_request_url_errors_on_empty_url() {
         let result = resolve_request_url("", &[], None);
         let response = result.expect_err("expected empty url to error");
-        assert_eq!(response.body, "Request failed: URL is empty");
+        assert_eq!(response, SendError::EmptyUrl);
+        assert_eq!(response.to_string(), "Request failed: URL is empty");
     }
 
     #[test]
     fn resolve_request_url_errors_on_missing_protocol() {
         let result = resolve_request_url("api.com/case", &[], None);
         let response = result.expect_err("expected missing protocol to error");
-        assert!(response.body.contains("missing protocol"));
+        assert!(response.to_string().contains("missing protocol"));
     }
 
     fn cc_auth() -> AuthConfig {
@@ -513,7 +560,7 @@ mod tests {
         let response = ClientCredentials::resolve(&cc_auth(), None)
             .expect_err("expected missing vars to error");
         assert!(response
-            .body
+            .to_string()
             .contains("the following variables are not defined: idp"));
     }
 
@@ -526,7 +573,7 @@ mod tests {
         let env = env_with(&[("client_id", "abc")]);
         let response =
             ClientCredentials::resolve(&auth, Some(&env)).expect_err("expected empty url to error");
-        assert!(response.body.contains("token URL is empty"));
+        assert!(response.to_string().contains("token URL is empty"));
     }
 
     #[test]
@@ -618,7 +665,7 @@ mod tests {
         let params = pairs(&[("id", "{{nope}}")]);
         let err = query_params(&params, &[], None).unwrap_err();
         assert_eq!(
-            err.body,
+            err.to_string(),
             "Request failed: the following variables are not defined: nope"
         );
     }
@@ -644,5 +691,27 @@ mod tests {
         req.auth.auth_type = AuthType::None;
         req.headers = pairs(&[("Authorization", "Bearer mine")]);
         assert_eq!(header_pairs(&req, None).unwrap(), req.headers);
+    }
+
+    #[test]
+    fn send_error_to_response_keeps_the_old_error_shape() {
+        let err = SendError::Network {
+            message: "error sending request".to_string(),
+            time_ms: 12,
+        };
+        let response = err.to_response();
+        assert_eq!(response.status, 0);
+        assert_eq!(response.status_text, "Error");
+        assert_eq!(response.body, "Request failed: error sending request");
+        assert_eq!(response.time_ms, 12);
+    }
+
+    #[test]
+    fn missing_variables_keep_their_names() {
+        let err = query_params(&pairs(&[("a", "{{x}}{{y}}")]), &[], None).unwrap_err();
+        assert_eq!(
+            err,
+            SendError::MissingVariables(vec!["x".into(), "y".into()])
+        );
     }
 }
