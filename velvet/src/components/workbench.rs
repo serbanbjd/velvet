@@ -1,15 +1,18 @@
 use crate::components::auth_editor::{AuthEdit, AuthEditor};
+use crate::components::capture_editor::CaptureEditor;
 use crate::components::inherited_auth_note::InheritedAuthNote;
 use crate::components::kv_table::{KvField, KvTable};
 use crate::components::response_viewer::highlight_json;
 use crate::components::save_request_modal::SaveRequestModal;
 use crate::components::variable_popover::{go_to_variable, VarHover, VariablePopover};
+use crate::engine::capture::apply_captures;
 use crate::engine::collections::{find_folder_by_name_path, folder_items, replace_request};
 use crate::engine::models::{
     build_url_with_params, split_url, sync_path_params, AppData, AuthConfig, AuthType, BodyType,
-    CollectionItem, HttpMethod, MultipartField, Tab, Workspace,
+    CollectionItem, HttpMethod, MultipartField, ResponseCapture, Tab, Workspace,
 };
 use crate::engine::networking::send_request;
+use crate::engine::resolver::is_dynamic_variable;
 use crate::engine::variables::{collection_index_for, lookup, request_auth, request_scope};
 use crate::icons::*;
 use crate::theme;
@@ -97,7 +100,7 @@ document.addEventListener('mousemove', move);
 document.addEventListener('mousedown', down, true);
 "#;
 
-const SUB_TABS: [&str; 5] = ["Params", "Path", "Auth", "Headers", "Body"];
+const SUB_TABS: [&str; 6] = ["Params", "Path", "Auth", "Headers", "Body", "Capture"];
 
 const SEGMENT_ON: &str = "px-3 py-1.5 rounded-md text-xs font-semibold bg-accent text-white shadow";
 const SEGMENT_OFF: &str = "px-3 py-1.5 rounded-md text-xs font-medium text-slate-400 hover:text-slate-100 transition-colors";
@@ -146,6 +149,17 @@ pub fn Workbench() -> Element {
                     Err(err) => err.to_response(),
                 };
 
+                let capture_results = if req_clone.captures.is_empty() {
+                    Vec::new()
+                } else {
+                    apply_captures(
+                        &mut app_data.write(),
+                        collection_ref.as_ref(),
+                        &req_clone.captures,
+                        &response,
+                    )
+                };
+
                 if (200..300).contains(&response.status) {
                     let mut history_req = req_clone.clone();
                     history_req.response = Some(response.clone());
@@ -159,6 +173,7 @@ pub fn Workbench() -> Element {
                 let mut ws = workspace.write();
                 if let Some(t) = ws.tabs.iter_mut().find(|t| t.id == tab_id) {
                     t.request.response = Some(response);
+                    t.request.capture_results = capture_results;
                     t.request.is_loading = false;
                 }
             });
@@ -276,6 +291,7 @@ pub fn Workbench() -> Element {
         theme::highlight_variables(
             &tab.request.url,
             |name| match lookup(&data, tab.collection_ref.as_ref(), name) {
+                _ if is_dynamic_variable(name) => VarState::Defined,
                 Some(info) if info.value.is_empty() => VarState::Empty,
                 Some(_) => VarState::Defined,
                 None => VarState::Missing,
@@ -289,6 +305,7 @@ pub fn Workbench() -> Element {
     let param_count = tab.request.params.len();
     let path_count = tab.request.path_params.len();
     let header_count = tab.request.headers.len();
+    let capture_count = tab.request.captures.len();
     let has_auth = request_auth(
         &app_data.read(),
         tab.collection_ref.as_ref(),
@@ -418,6 +435,7 @@ pub fn Workbench() -> Element {
                             "Params" => param_count,
                             "Path" => path_count,
                             "Headers" => header_count,
+                            "Capture" => capture_count,
                             _ => 0,
                         };
                         let dot = match sub {
@@ -547,6 +565,13 @@ pub fn Workbench() -> Element {
                                     on_add: move |_| update_active(workspace, |t| t.request.headers.push((String::new(), String::new()))),
                                 }
                             }
+                        }
+                    },
+                    "Capture" => rsx! {
+                        CaptureEditor {
+                            captures: tab.request.captures.clone(),
+                            results: tab.request.capture_results.clone(),
+                            on_change: move |captures: Vec<ResponseCapture>| update_active(workspace, |t| t.request.captures = captures),
                         }
                     },
                     "Body" => {

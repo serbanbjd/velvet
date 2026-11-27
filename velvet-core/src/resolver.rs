@@ -30,6 +30,9 @@ fn resolve_with_depth(
         once_cell::sync::Lazy::new(|| regex::Regex::new(r"\{\{([^}]+)}}").unwrap());
     RE.replace_all(text, |caps: &regex::Captures| {
         let var_name = caps[1].trim();
+        if let Some(value) = dynamic_value(var_name) {
+            return value;
+        }
         match active_env.and_then(|env| env.value_of(var_name)) {
             Some(value) if depth < MAX_VARIABLE_DEPTH => {
                 resolve_with_depth(value, active_env, depth + 1, missing_vars)
@@ -43,6 +46,87 @@ fn resolve_with_depth(
         }
     })
     .to_string()
+}
+
+/// Built-in `{{$name}}` variables, with a short description for the UI.
+/// Each occurrence gets a fresh value, every time a request is sent.
+pub const DYNAMIC_VARIABLES: &[(&str, &str)] = &[
+    ("$guid", "A random UUID (v4)"),
+    ("$uuid", "A random UUID (v4)"),
+    ("$timestamp", "Unix time in seconds"),
+    ("$timestampMs", "Unix time in milliseconds"),
+    ("$isoTimestamp", "The current UTC time in ISO 8601"),
+    ("$randomInt", "A random integer from 0 to 1000"),
+];
+
+/// Whether `name` is one of the built-in [`DYNAMIC_VARIABLES`].
+pub fn is_dynamic_variable(name: &str) -> bool {
+    DYNAMIC_VARIABLES.iter().any(|(n, _)| *n == name)
+}
+
+/// The description of a built-in variable, for the UI.
+pub fn dynamic_description(name: &str) -> Option<&'static str> {
+    DYNAMIC_VARIABLES
+        .iter()
+        .find(|(n, _)| *n == name)
+        .map(|(_, d)| *d)
+}
+
+/// A fresh value for a built-in variable, or `None` for any other name.
+pub fn dynamic_value(name: &str) -> Option<String> {
+    let since_epoch = || {
+        web_time::SystemTime::now()
+            .duration_since(web_time::UNIX_EPOCH)
+            .unwrap_or_default()
+    };
+    Some(match name {
+        "$guid" | "$uuid" => random_uuid(),
+        "$timestamp" => since_epoch().as_secs().to_string(),
+        "$timestampMs" => since_epoch().as_millis().to_string(),
+        "$isoTimestamp" => iso_timestamp(since_epoch().as_millis() as i64),
+        "$randomInt" => fastrand::u32(0..=1000).to_string(),
+        _ => return None,
+    })
+}
+
+/// A version 4 UUID from 122 random bits.
+fn random_uuid() -> String {
+    let mut n = fastrand::u128(..);
+    n = (n & !(0xF << 76)) | (0x4 << 76); // version 4
+    n = (n & !(0x3 << 62)) | (0x2 << 62); // RFC 4122 variant
+    let hex = format!("{n:032x}");
+    format!(
+        "{}-{}-{}-{}-{}",
+        &hex[0..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..32]
+    )
+}
+
+/// Formats Unix milliseconds as `YYYY-MM-DDTHH:MM:SS.mmmZ`.
+fn iso_timestamp(millis: i64) -> String {
+    let secs = millis.div_euclid(1000);
+    let ms = millis.rem_euclid(1000);
+    let days = secs.div_euclid(86_400);
+    let rem = secs.rem_euclid(86_400);
+    // Howard Hinnant's civil_from_days.
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{ms:03}Z",
+        rem / 3600,
+        rem % 3600 / 60,
+        rem % 60
+    )
 }
 
 /// Scans a URL for `{name}` path-parameter tokens, returning each token's
@@ -187,6 +271,38 @@ mod tests {
             resolve_variables("{{off}}", Some(&env)),
             Err(vec!["off".to_string()])
         );
+    }
+
+    #[test]
+    fn dynamic_variables_get_fresh_values_without_an_environment() {
+        let out = resolve_variables("{{$guid}}|{{ $guid }}|{{$randomInt}}", None).unwrap();
+        let parts: Vec<&str> = out.split('|').collect();
+        assert_eq!(parts[0].len(), 36);
+        assert_eq!(&parts[0][14..15], "4");
+        assert!("89ab".contains(&parts[0][19..20]));
+        assert_ne!(parts[0], parts[1]);
+        assert!(parts[2].parse::<u32>().unwrap() <= 1000);
+        assert!(resolve_variables("{{$timestamp}}", None)
+            .unwrap()
+            .parse::<u64>()
+            .is_ok());
+        assert_eq!(
+            resolve_variables("{{$nope}}", None),
+            Err(vec!["$nope".to_string()])
+        );
+    }
+
+    #[test]
+    fn dynamic_variables_work_inside_environment_values() {
+        let env = env(&[("request_id", "req-{{$uuid}}")]);
+        let out = resolve_variables("{{request_id}}", Some(&env)).unwrap();
+        assert!(out.starts_with("req-") && out.len() == 40);
+    }
+
+    #[test]
+    fn iso_timestamp_formats_utc() {
+        assert_eq!(iso_timestamp(0), "1970-01-01T00:00:00.000Z");
+        assert_eq!(iso_timestamp(1_709_251_199_123), "2024-02-29T23:59:59.123Z");
     }
 
     #[test]

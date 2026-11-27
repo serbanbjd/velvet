@@ -1,4 +1,5 @@
 pub mod auth_editor;
+pub mod capture_editor;
 pub mod collection_auth;
 pub mod collection_modal;
 pub mod collection_variables;
