@@ -1,25 +1,25 @@
-use dioxus::prelude::*;
 use dioxus::desktop::muda::accelerator::{Accelerator, Code, CMD_OR_CTRL};
 use dioxus::desktop::muda::{Menu, MenuItem, PredefinedMenuItem, Submenu};
+use dioxus::prelude::*;
 
-mod icons;
-mod theme;
-mod links;
-mod engine;
-mod components;
-mod live_control;
 mod cli_install;
+mod components;
+mod engine;
+mod icons;
+mod links;
+mod live_control;
+mod theme;
 
-use crate::engine::models::*;
-use crate::engine::persistence::*;
+use crate::components::collection_auth::CollectionAuth;
+use crate::components::collection_variables::CollectionVariables;
+use crate::components::environment_manager::EnvironmentManager;
+use crate::components::response_viewer::ResponseViewer;
 use crate::components::sidebar::Sidebar;
 use crate::components::tab_list::TabList;
-use crate::components::workbench::Workbench;
-use crate::components::response_viewer::ResponseViewer;
-use crate::components::environment_manager::EnvironmentManager;
-use crate::components::collection_variables::CollectionVariables;
-use crate::components::collection_auth::CollectionAuth;
 use crate::components::top_bar::TopBar;
+use crate::components::workbench::Workbench;
+use crate::engine::models::*;
+use crate::engine::persistence::*;
 
 /// Id of the "Close Tab" menu item. dioxus' `use_muda_event_handler` matches
 /// on this to close the active tab instead of the window.
@@ -53,7 +53,12 @@ fn build_menu_bar() -> Menu {
                 Some(Accelerator::new(Some(CMD_OR_CTRL), Code::KeyW)),
             ),
             &PredefinedMenuItem::separator(),
-            &MenuItem::with_id(INSTALL_CLI_MENU_ID, "Install Command Line Tool…", true, None),
+            &MenuItem::with_id(
+                INSTALL_CLI_MENU_ID,
+                "Install Command Line Tool…",
+                true,
+                None,
+            ),
             &PredefinedMenuItem::separator(),
             &PredefinedMenuItem::quit(None),
         ])
@@ -83,7 +88,8 @@ fn build_menu_bar() -> Menu {
         )])
         .unwrap();
 
-    menu.append_items(&[&window_menu, &edit_menu, &request_menu]).unwrap();
+    menu.append_items(&[&window_menu, &edit_menu, &request_menu])
+        .unwrap();
 
     #[cfg(target_os = "macos")]
     {
@@ -97,23 +103,29 @@ fn main() {
     // One Velvet at a time: two copies would overwrite each other's data.
     // If one is already running, bring it forward and stop here.
     #[cfg(unix)]
-    if let Ok(Some(response)) = crate::engine::control::send(&crate::engine::control::ControlRequest::Focus) {
+    if let Ok(Some(response)) =
+        crate::engine::control::send(&crate::engine::control::ControlRequest::Focus)
+    {
         if response["ok"] == true {
             return;
         }
     }
     let config = dioxus::desktop::Config::new()
         .with_menu(build_menu_bar())
-        .with_window(dioxus::desktop::WindowBuilder::new()
-            .with_title("Velvet")
-            .with_maximized(false))
+        .with_window(
+            dioxus::desktop::WindowBuilder::new()
+                .with_title("Velvet")
+                .with_maximized(false),
+        )
         // Without this, dioxus falls back to its own logo for the window and
         // taskbar icon on Linux (and on Windows outside a bundled build).
         .with_icon(
             dioxus::desktop::icon_from_memory(include_bytes!("../assets/icon.png"))
                 .expect("bundled icon is a valid PNG"),
         );
-    dioxus::LaunchBuilder::desktop().with_cfg(config).launch(App);
+    dioxus::LaunchBuilder::desktop()
+        .with_cfg(config)
+        .launch(App);
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -212,7 +224,10 @@ fn App() -> Element {
                 tokio::time::sleep(std::time::Duration::from_secs(1)).await;
                 let window = dioxus::desktop::window();
                 let size = window.inner_size();
-                let pos = window.outer_position().map(|p| p.to_logical::<f64>(window.scale_factor())).unwrap_or(dioxus::desktop::LogicalPosition::new(0.0, 0.0));
+                let pos = window
+                    .outer_position()
+                    .map(|p| p.to_logical::<f64>(window.scale_factor()))
+                    .unwrap_or(dioxus::desktop::LogicalPosition::new(0.0, 0.0));
 
                 let new_state = WindowState {
                     width: size.width as f64,
@@ -258,7 +273,9 @@ fn App() -> Element {
         let data = app_data.read().clone();
         // Resolve the path now: if the data folder changes in the meantime,
         // this older snapshot must not land in the new folder.
-        let Some(path) = get_app_data_file_path() else { return };
+        let Some(path) = get_app_data_file_path() else {
+            return;
+        };
         let live_control = live_control.clone();
         spawn(async move {
             tokio::time::sleep(std::time::Duration::from_millis(500)).await;
@@ -268,7 +285,11 @@ fn App() -> Element {
             // A CLI change applied since the snapshot is already on disk;
             // save the current data so the snapshot doesn't undo it.
             let latest = app_data.peek().clone();
-            let data = if get_app_data_file_path().as_ref() == Some(&path) { latest } else { data };
+            let data = if get_app_data_file_path().as_ref() == Some(&path) {
+                latest
+            } else {
+                data
+            };
             save_app_data_to(&path, &data);
         });
     });

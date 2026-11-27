@@ -1,12 +1,16 @@
-use dioxus::prelude::*;
 use crate::components::auth_editor::auth_type_label;
 use crate::engine::models::{AppView, AuthConfig, Workspace};
 use crate::icons::*;
+use dioxus::prelude::*;
 
 /// What an inheriting request will actually send, with a link to the
 /// collection's Authorization page.
 #[component]
-pub fn InheritedAuthNote(collection_index: Option<usize>, collection_name: Option<String>, inherited: AuthConfig) -> Element {
+pub fn InheritedAuthNote(
+    collection_index: Option<usize>,
+    collection_name: Option<String>,
+    inherited: AuthConfig,
+) -> Element {
     let mut workspace = use_context::<Signal<Workspace>>();
     let (Some(index), Some(name)) = (collection_index, collection_name) else {
         return rsx! {

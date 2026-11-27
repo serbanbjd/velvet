@@ -1,7 +1,7 @@
-use dioxus::prelude::*;
 use crate::engine::models::Workspace;
 use crate::icons::*;
 use crate::theme;
+use dioxus::prelude::*;
 
 #[component]
 pub fn TabList(on_new_tab: EventHandler<()>) -> Element {

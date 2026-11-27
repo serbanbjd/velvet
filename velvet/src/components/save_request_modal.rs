@@ -1,9 +1,9 @@
-use dioxus::prelude::*;
 use crate::components::folder_picker::FolderPicker;
 use crate::engine::collections::{append_to_folder, folder_has_request, folder_name_path};
 use crate::engine::models::{AppData, CollectionItem, Workspace};
 use crate::icons::*;
 use crate::theme;
+use dioxus::prelude::*;
 
 /// "Save to collection" dialog for the active tab: name the request and pick
 /// any collection or nested folder to put it in.
@@ -22,7 +22,11 @@ pub fn SaveRequestModal(on_close: EventHandler<()>) -> Element {
             .unwrap_or_default()
     });
     let mut selected = use_signal(|| {
-        let has_collection = app_data.read().collections.iter().any(|c| matches!(c, CollectionItem::Folder { .. }));
+        let has_collection = app_data
+            .read()
+            .collections
+            .iter()
+            .any(|c| matches!(c, CollectionItem::Folder { .. }));
         has_collection.then(|| vec![0usize])
     });
     let mut new_collection_name = use_signal(String::new);
@@ -31,18 +35,24 @@ pub fn SaveRequestModal(on_close: EventHandler<()>) -> Element {
     let collections = app_data.read().collections.clone();
     let trimmed = name.read().trim().to_string();
     let destination = selected.read().clone();
-    let destination_label = destination.as_ref().and_then(|p| folder_name_path(&collections, p));
+    let destination_label = destination
+        .as_ref()
+        .and_then(|p| folder_name_path(&collections, p));
     let error = match &destination {
         Some(path) if !trimmed.is_empty() && folder_has_request(&collections, path, &trimmed) => {
             Some(format!("\"{}\" already exists in this folder.", trimmed))
         }
         _ => None,
     };
-    let can_save = !trimmed.is_empty() && destination.as_ref().is_some_and(|p| !p.is_empty()) && error.is_none();
+    let can_save = !trimmed.is_empty()
+        && destination.as_ref().is_some_and(|p| !p.is_empty())
+        && error.is_none();
 
     let save = use_callback(move |_: ()| {
         let request_name = name.read().trim().to_string();
-        let Some(folder_path) = selected.read().clone() else { return };
+        let Some(folder_path) = selected.read().clone() else {
+            return;
+        };
         if request_name.is_empty() || folder_path.is_empty() {
             return;
         }
@@ -50,15 +60,23 @@ pub fn SaveRequestModal(on_close: EventHandler<()>) -> Element {
         if folder_has_request(&data.collections, &folder_path, &request_name) {
             return;
         }
-        let Some(folder_label) = folder_name_path(&data.collections, &folder_path) else { return };
+        let Some(folder_label) = folder_name_path(&data.collections, &folder_path) else {
+            return;
+        };
         let mut ws = workspace.write();
         let active_id = ws.active_tab_id;
-        let Some(tab) = ws.tabs.iter_mut().find(|t| t.id == active_id) else { return };
+        let Some(tab) = ws.tabs.iter_mut().find(|t| t.id == active_id) else {
+            return;
+        };
         let mut request = tab.request.clone();
         request.name = request_name.clone();
         request.response = None;
         request.is_loading = false;
-        append_to_folder(&mut data.collections, &folder_path, CollectionItem::Request(request_name.clone(), request));
+        append_to_folder(
+            &mut data.collections,
+            &folder_path,
+            CollectionItem::Request(request_name.clone(), request),
+        );
         tab.request.name = request_name.clone();
         tab.collection_ref = Some((folder_label, request_name));
         drop(ws);

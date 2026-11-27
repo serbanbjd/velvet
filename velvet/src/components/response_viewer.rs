@@ -1,21 +1,33 @@
-use dioxus::prelude::*;
-use dioxus::document::eval;
 use crate::engine::models::Workspace;
 use crate::icons::*;
 use crate::theme;
+use dioxus::document::eval;
+use dioxus::prelude::*;
 
 pub fn highlight_json(json: &str) -> String {
-    static RE_STRING: once_cell::sync::Lazy<regex::Regex> = once_cell::sync::Lazy::new(|| regex::Regex::new(r#"(".*?")\s*:"#).unwrap());
-    static RE_VAL: once_cell::sync::Lazy<regex::Regex> = once_cell::sync::Lazy::new(|| regex::Regex::new(r#":\s*(".*?")"#).unwrap());
-    static RE_NUM: once_cell::sync::Lazy<regex::Regex> = once_cell::sync::Lazy::new(|| regex::Regex::new(r#":\s*([0-9.]+)"#).unwrap());
-    static RE_BOOL: once_cell::sync::Lazy<regex::Regex> = once_cell::sync::Lazy::new(|| regex::Regex::new(r#":\s*(true|false|null)"#).unwrap());
+    static RE_STRING: once_cell::sync::Lazy<regex::Regex> =
+        once_cell::sync::Lazy::new(|| regex::Regex::new(r#"(".*?")\s*:"#).unwrap());
+    static RE_VAL: once_cell::sync::Lazy<regex::Regex> =
+        once_cell::sync::Lazy::new(|| regex::Regex::new(r#":\s*(".*?")"#).unwrap());
+    static RE_NUM: once_cell::sync::Lazy<regex::Regex> =
+        once_cell::sync::Lazy::new(|| regex::Regex::new(r#":\s*([0-9.]+)"#).unwrap());
+    static RE_BOOL: once_cell::sync::Lazy<regex::Regex> =
+        once_cell::sync::Lazy::new(|| regex::Regex::new(r#":\s*(true|false|null)"#).unwrap());
 
     let escaped_json = html_escape::encode_text(json).into_owned();
 
-    let res = RE_STRING.replace_all(&escaped_json, r#"<span class="text-sky-300">$1</span>:"#).to_string();
-    let res = RE_VAL.replace_all(&res, r#": <span class="text-emerald-400">$1</span>"#).to_string();
-    let res = RE_NUM.replace_all(&res, r#": <span class="text-amber-400">$1</span>"#).to_string();
-    let res = RE_BOOL.replace_all(&res, r#": <span class="text-accent-ink">$1</span>"#).to_string();
+    let res = RE_STRING
+        .replace_all(&escaped_json, r#"<span class="text-sky-300">$1</span>:"#)
+        .to_string();
+    let res = RE_VAL
+        .replace_all(&res, r#": <span class="text-emerald-400">$1</span>"#)
+        .to_string();
+    let res = RE_NUM
+        .replace_all(&res, r#": <span class="text-amber-400">$1</span>"#)
+        .to_string();
+    let res = RE_BOOL
+        .replace_all(&res, r#": <span class="text-accent-ink">$1</span>"#)
+        .to_string();
     res
 }
 
@@ -24,14 +36,23 @@ pub fn ResponseViewer(on_resize: EventHandler<MouseEvent>) -> Element {
     let workspace = use_context::<Signal<Workspace>>();
     let ws_read = workspace.read();
     let response_height = ws_read.response_height;
-    let selected_tab = ws_read.tabs.iter().find(|t| t.id == ws_read.active_tab_id).cloned();
+    let selected_tab = ws_read
+        .tabs
+        .iter()
+        .find(|t| t.id == ws_read.active_tab_id)
+        .cloned();
     drop(ws_read);
     let mut active_mode = use_signal(|| "Pretty");
     let mut search_query = use_signal(|| String::new());
     let mut is_copied = use_signal(|| false);
 
-    let response = selected_tab.as_ref().and_then(|t| t.request.response.clone());
-    let is_loading = selected_tab.as_ref().map(|t| t.request.is_loading).unwrap_or(false);
+    let response = selected_tab
+        .as_ref()
+        .and_then(|t| t.request.response.clone());
+    let is_loading = selected_tab
+        .as_ref()
+        .map(|t| t.request.is_loading)
+        .unwrap_or(false);
 
     rsx! {
         div {

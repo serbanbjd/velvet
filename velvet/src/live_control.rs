@@ -45,7 +45,8 @@ pub fn use_live_control(mut app_data: Signal<AppData>) -> LiveControl {
         use_hook({
             let mirror = mirror.clone();
             move || {
-                let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel::<control::WindowEvent>();
+                let (sender, mut receiver) =
+                    tokio::sync::mpsc::unbounded_channel::<control::WindowEvent>();
                 if let Err(err) = control::listen(mirror.clone(), move |event| {
                     let _ = sender.send(event);
                 }) {
@@ -72,7 +73,9 @@ pub fn use_live_control(mut app_data: Signal<AppData>) -> LiveControl {
         });
 
         // Keep the mirror in step with edits made in the window.
-        let handle = LiveControl { mirror: Some(mirror.clone()) };
+        let handle = LiveControl {
+            mirror: Some(mirror.clone()),
+        };
         use_effect(move || {
             let data = app_data.read();
             lock(&mirror).sync_from_window(&data, get_app_data_file_path());
@@ -88,5 +91,7 @@ pub fn use_live_control(mut app_data: Signal<AppData>) -> LiveControl {
 
 #[cfg(unix)]
 fn lock(mirror: &std::sync::Mutex<control::Mirror>) -> std::sync::MutexGuard<'_, control::Mirror> {
-    mirror.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    mirror
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }

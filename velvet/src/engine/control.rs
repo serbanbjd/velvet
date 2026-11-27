@@ -40,8 +40,8 @@ pub const CONFLICT_ERROR: &str = "conflict";
 pub fn socket_path() -> Option<PathBuf> {
     const MAX_SOCKET_PATH_BYTES: usize = 100;
     let short = |path: PathBuf| (path.as_os_str().len() < MAX_SOCKET_PATH_BYTES).then_some(path);
-    let in_config_dir =
-        directories::ProjectDirs::from("com", "velvet", "Velvet").map(|dirs| dirs.config_dir().join(SOCKET_FILE_NAME))?;
+    let in_config_dir = directories::ProjectDirs::from("com", "velvet", "Velvet")
+        .map(|dirs| dirs.config_dir().join(SOCKET_FILE_NAME))?;
     short(in_config_dir).or_else(|| {
         let private_dir = if cfg!(target_os = "macos") {
             // $TMPDIR on macOS is /var/folders/.../T, owned by the user with mode 0700.
@@ -80,7 +80,11 @@ impl Library {
             collections: data.collections.clone(),
             environments: data.environments.clone(),
             history: data.history.clone(),
-            other_workspaces: data.other_workspaces.iter().map(WorkspaceLibrary::of).collect(),
+            other_workspaces: data
+                .other_workspaces
+                .iter()
+                .map(WorkspaceLibrary::of)
+                .collect(),
         }
     }
 
@@ -91,7 +95,11 @@ impl Library {
         data.environments = self.environments;
         data.history = self.history;
         for incoming in self.other_workspaces {
-            if let Some(entry) = data.other_workspaces.iter_mut().find(|w| w.id == incoming.id) {
+            if let Some(entry) = data
+                .other_workspaces
+                .iter_mut()
+                .find(|w| w.id == incoming.id)
+            {
                 entry.collections = incoming.collections;
                 entry.environments = incoming.environments;
                 entry.history = incoming.history;
@@ -127,7 +135,10 @@ pub fn revision(data: &AppData) -> String {
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum ControlRequest {
     Get,
-    Put { revision: String, library: Library },
+    Put {
+        revision: String,
+        library: Library,
+    },
     /// Bring the window to the front; sent by a second launch of the app.
     Focus,
 }
@@ -162,14 +173,20 @@ impl Mirror {
 #[derive(Debug)]
 pub enum WindowEvent {
     /// Apply this library; it is the result of put number `put`.
-    Apply { library: Library, put: u64 },
+    Apply {
+        library: Library,
+        put: u64,
+    },
     Focus,
 }
 
 /// Answers `request` from `mirror`, saving the data file itself after a put
 /// so the change is on disk even if the window is stalled. Returns the
 /// response and what the window should do, if anything.
-pub fn serve_request(mirror: &std::sync::Mutex<Mirror>, request: ControlRequest) -> (Value, Option<WindowEvent>) {
+pub fn serve_request(
+    mirror: &std::sync::Mutex<Mirror>,
+    request: ControlRequest,
+) -> (Value, Option<WindowEvent>) {
     if let ControlRequest::Focus = request {
         return (json!({ "ok": true }), Some(WindowEvent::Focus));
     }
@@ -186,13 +203,20 @@ pub fn serve_request(mirror: &std::sync::Mutex<Mirror>, request: ControlRequest)
         crate::engine::persistence::save_app_data_to(path, &mirror.data);
     }
     mirror.puts += 1;
-    let event = WindowEvent::Apply { library: Library::of(&mirror.data), put: mirror.puts };
+    let event = WindowEvent::Apply {
+        library: Library::of(&mirror.data),
+        put: mirror.puts,
+    };
     (response, Some(event))
 }
 
 /// Answers `request` against the app's in-memory `data`. Returns the
 /// response, and whether `data` was changed.
-pub fn handle(data: &mut AppData, data_file: Option<PathBuf>, request: ControlRequest) -> (Value, bool) {
+pub fn handle(
+    data: &mut AppData,
+    data_file: Option<PathBuf>,
+    request: ControlRequest,
+) -> (Value, bool) {
     match request {
         ControlRequest::Get => (
             json!({
@@ -203,7 +227,10 @@ pub fn handle(data: &mut AppData, data_file: Option<PathBuf>, request: ControlRe
             }),
             false,
         ),
-        ControlRequest::Put { revision: base, library } => {
+        ControlRequest::Put {
+            revision: base,
+            library,
+        } => {
             if base != revision(data) {
                 return (json!({ "ok": false, "error": CONFLICT_ERROR }), false);
             }
@@ -241,34 +268,42 @@ mod unix {
         mirror: Arc<Mutex<Mirror>>,
         notify: impl Fn(WindowEvent) + Send + Sync + 'static,
     ) -> std::io::Result<()> {
-        let path = socket_path().ok_or_else(|| std::io::Error::new(ErrorKind::NotFound, "no config directory"))?;
+        let path = socket_path()
+            .ok_or_else(|| std::io::Error::new(ErrorKind::NotFound, "no config directory"))?;
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
         let notify = Arc::new(notify);
-        std::thread::Builder::new().name("velvet-control".into()).spawn(move || {
-            let listener = loop {
-                match bind(&path) {
-                    Ok(listener) => break listener,
-                    Err(err) if err.kind() == ErrorKind::AddrInUse => std::thread::sleep(RETRY_EVERY),
-                    Err(err) => {
-                        eprintln!("velvet: live control is off: {}", err);
-                        return;
+        std::thread::Builder::new()
+            .name("velvet-control".into())
+            .spawn(move || {
+                let listener = loop {
+                    match bind(&path) {
+                        Ok(listener) => break listener,
+                        Err(err) if err.kind() == ErrorKind::AddrInUse => {
+                            std::thread::sleep(RETRY_EVERY)
+                        }
+                        Err(err) => {
+                            eprintln!("velvet: live control is off: {}", err);
+                            return;
+                        }
                     }
+                };
+                for stream in listener.incoming().flatten() {
+                    let (mirror, notify) = (mirror.clone(), notify.clone());
+                    std::thread::spawn(move || serve(stream, &mirror, &*notify));
                 }
-            };
-            for stream in listener.incoming().flatten() {
-                let (mirror, notify) = (mirror.clone(), notify.clone());
-                std::thread::spawn(move || serve(stream, &mirror, &*notify));
-            }
-        })?;
+            })?;
         Ok(())
     }
 
     fn bind(path: &std::path::Path) -> std::io::Result<UnixListener> {
         if path.exists() {
             if UnixStream::connect(path).is_ok() {
-                return Err(std::io::Error::new(ErrorKind::AddrInUse, "another Velvet is already listening"));
+                return Err(std::io::Error::new(
+                    ErrorKind::AddrInUse,
+                    "another Velvet is already listening",
+                ));
             }
             std::fs::remove_file(path)?;
         }
@@ -302,10 +337,19 @@ mod unix {
     /// Sends `request` to a running Velvet. `Ok(None)` means nothing is
     /// listening, i.e. the app is closed (or too old to have live control).
     pub fn send(request: &ControlRequest) -> std::io::Result<Option<Value>> {
-        let Some(path) = socket_path() else { return Ok(None) };
+        let Some(path) = socket_path() else {
+            return Ok(None);
+        };
         let stream = match UnixStream::connect(&path) {
             Ok(stream) => stream,
-            Err(err) if matches!(err.kind(), ErrorKind::NotFound | ErrorKind::ConnectionRefused) => return Ok(None),
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    ErrorKind::NotFound | ErrorKind::ConnectionRefused
+                ) =>
+            {
+                return Ok(None)
+            }
             Err(err) => return Err(err),
         };
         stream.set_read_timeout(Some(TIMEOUT))?;
@@ -314,8 +358,12 @@ mod unix {
         writeln!(writer, "{}", serde_json::to_string(request)?)?;
         let mut line = String::new();
         BufReader::new(&stream).read_line(&mut line)?;
-        let value = serde_json::from_str(&line)
-            .map_err(|err| std::io::Error::new(ErrorKind::InvalidData, format!("bad response from Velvet: {}", err)))?;
+        let value = serde_json::from_str(&line).map_err(|err| {
+            std::io::Error::new(
+                ErrorKind::InvalidData,
+                format!("bad response from Velvet: {}", err),
+            )
+        })?;
         Ok(Some(value))
     }
 }
@@ -332,14 +380,28 @@ mod tests {
 
         let mut library = Library::of(&data);
         library.environments.push(Environment::new("Dev"));
-        let (response, changed) = handle(&mut data, None, ControlRequest::Put { revision: base.clone(), library: library.clone() });
+        let (response, changed) = handle(
+            &mut data,
+            None,
+            ControlRequest::Put {
+                revision: base.clone(),
+                library: library.clone(),
+            },
+        );
         assert_eq!(response["ok"], true);
         assert!(changed);
         assert_eq!(data.environments[0].name, "Dev");
         assert_ne!(revision(&data), base);
 
         // A second put from the same stale base is refused.
-        let (response, changed) = handle(&mut data, None, ControlRequest::Put { revision: base, library });
+        let (response, changed) = handle(
+            &mut data,
+            None,
+            ControlRequest::Put {
+                revision: base,
+                library,
+            },
+        );
         assert_eq!(response["error"], CONFLICT_ERROR);
         assert!(!changed);
     }
@@ -359,25 +421,42 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("velvet-mirror-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("app_data.json");
-        let mirror = std::sync::Mutex::new(Mirror { data_file: Some(file.clone()), ..Mirror::default() });
+        let mirror = std::sync::Mutex::new(Mirror {
+            data_file: Some(file.clone()),
+            ..Mirror::default()
+        });
 
         let (base, mut library) = {
             let mirror = mirror.lock().unwrap();
             (revision(&mirror.data), Library::of(&mirror.data))
         };
         library.environments.push(Environment::new("Dev"));
-        let (response, event) = serve_request(&mirror, ControlRequest::Put { revision: base, library });
+        let (response, event) = serve_request(
+            &mirror,
+            ControlRequest::Put {
+                revision: base,
+                library,
+            },
+        );
         assert_eq!(response["ok"], true);
-        let Some(WindowEvent::Apply { put, .. }) = event else { panic!("expected an apply event") };
+        let Some(WindowEvent::Apply { put, .. }) = event else {
+            panic!("expected an apply event")
+        };
         assert!(std::fs::read_to_string(&file).unwrap().contains("Dev"));
 
         // The window hasn't applied the put yet: its stale data is ignored.
-        mirror.lock().unwrap().sync_from_window(&AppData::default(), Some(file.clone()));
+        mirror
+            .lock()
+            .unwrap()
+            .sync_from_window(&AppData::default(), Some(file.clone()));
         assert_eq!(mirror.lock().unwrap().data.environments.len(), 1);
 
         // Once it has, the window is the source again.
         mirror.lock().unwrap().applied_puts = put;
-        mirror.lock().unwrap().sync_from_window(&AppData::default(), Some(file));
+        mirror
+            .lock()
+            .unwrap()
+            .sync_from_window(&AppData::default(), Some(file));
         assert!(mirror.lock().unwrap().data.environments.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }

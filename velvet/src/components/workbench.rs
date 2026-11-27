@@ -1,18 +1,21 @@
-use dioxus::prelude::*;
-use dioxus::document::eval;
-use crate::engine::models::{Workspace, AppData, Tab, HttpMethod, CollectionItem, AuthConfig, AuthType, BodyType, MultipartField, split_url, build_url_with_params, sync_path_params};
-use crate::engine::networking::send_request;
-use crate::engine::variables::{collection_index_for, lookup, request_auth, request_scope};
 use crate::components::auth_editor::{AuthEdit, AuthEditor};
 use crate::components::inherited_auth_note::InheritedAuthNote;
-use crate::components::variable_popover::{go_to_variable, VarHover, VariablePopover};
-use crate::theme::VarState;
-use crate::engine::collections::{find_folder_by_name_path, folder_items, replace_request};
-use crate::components::save_request_modal::SaveRequestModal;
+use crate::components::kv_table::{KvField, KvTable};
 use crate::components::response_viewer::highlight_json;
-use crate::components::kv_table::{KvTable, KvField};
+use crate::components::save_request_modal::SaveRequestModal;
+use crate::components::variable_popover::{go_to_variable, VarHover, VariablePopover};
+use crate::engine::collections::{find_folder_by_name_path, folder_items, replace_request};
+use crate::engine::models::{
+    build_url_with_params, split_url, sync_path_params, AppData, AuthConfig, AuthType, BodyType,
+    CollectionItem, HttpMethod, MultipartField, Tab, Workspace,
+};
+use crate::engine::networking::send_request;
+use crate::engine::variables::{collection_index_for, lookup, request_auth, request_scope};
 use crate::icons::*;
 use crate::theme;
+use crate::theme::VarState;
+use dioxus::document::eval;
+use dioxus::prelude::*;
 
 pub fn detect_json_mode(headers: &[(String, String)]) -> bool {
     headers.iter().any(|(key, value)| {
@@ -98,7 +101,6 @@ document.addEventListener('mousedown', down, true);
 
 const SUB_TABS: [&str; 5] = ["Params", "Path", "Auth", "Headers", "Body"];
 
-
 const SEGMENT_ON: &str = "px-3 py-1.5 rounded-md text-xs font-semibold bg-accent text-white shadow";
 const SEGMENT_OFF: &str = "px-3 py-1.5 rounded-md text-xs font-medium text-slate-400 hover:text-slate-100 transition-colors";
 
@@ -112,7 +114,11 @@ pub fn Workbench() -> Element {
     let mut active_sub_tab = use_signal(|| "Params");
     let mut raw_format = use_signal(|| (usize::MAX, None::<bool>));
     let ws_read = workspace.read();
-    let selected_tab = ws_read.tabs.iter().find(|t| t.id == ws_read.active_tab_id).cloned();
+    let selected_tab = ws_read
+        .tabs
+        .iter()
+        .find(|t| t.id == ws_read.active_tab_id)
+        .cloned();
     drop(ws_read);
 
     let send = use_callback(move |_: ()| {
@@ -162,19 +168,25 @@ pub fn Workbench() -> Element {
     let save = use_callback(move |_: ()| {
         let saved = {
             let ws = workspace.read();
-            ws.tabs.iter().find(|t| t.id == ws.active_tab_id).map(|t| (t.collection_ref.clone(), t.request.clone()))
+            ws.tabs
+                .iter()
+                .find(|t| t.id == ws.active_tab_id)
+                .map(|t| (t.collection_ref.clone(), t.request.clone()))
         };
         match saved {
             Some((Some((folder, name)), request)) => {
                 let mut data = app_data.write();
-                let saved_path = find_folder_by_name_path(&data.collections, &folder).and_then(|folder_path| {
-                    let index = folder_items(&data.collections, &folder_path)?
-                        .iter()
-                        .position(|item| matches!(item, CollectionItem::Request(n, _) if *n == name))?;
-                    let mut path = folder_path;
-                    path.push(index);
-                    Some(path)
-                });
+                let saved_path =
+                    find_folder_by_name_path(&data.collections, &folder).and_then(|folder_path| {
+                        let index = folder_items(&data.collections, &folder_path)?
+                            .iter()
+                            .position(
+                                |item| matches!(item, CollectionItem::Request(n, _) if *n == name),
+                            )?;
+                        let mut path = folder_path;
+                        path.push(index);
+                        Some(path)
+                    });
                 match saved_path {
                     Some(path) => {
                         if replace_request(&mut data.collections, &path, request) {
@@ -218,7 +230,10 @@ pub fn Workbench() -> Element {
                         var_hover.set(None);
                         let collection_ref = {
                             let ws = workspace.read();
-                            ws.tabs.iter().find(|t| t.id == ws.active_tab_id).and_then(|t| t.collection_ref.clone())
+                            ws.tabs
+                                .iter()
+                                .find(|t| t.id == ws.active_tab_id)
+                                .and_then(|t| t.collection_ref.clone())
                         };
                         go_to_variable(app_data, workspace, collection_ref, &hit.name);
                     }
@@ -272,7 +287,13 @@ pub fn Workbench() -> Element {
     let param_count = tab.request.params.len();
     let path_count = tab.request.path_params.len();
     let header_count = tab.request.headers.len();
-    let has_auth = request_auth(&app_data.read(), tab.collection_ref.as_ref(), &tab.request.auth).auth_type != AuthType::None;
+    let has_auth = request_auth(
+        &app_data.read(),
+        tab.collection_ref.as_ref(),
+        &tab.request.auth,
+    )
+    .auth_type
+        != AuthType::None;
     let has_body = tab.request.body.body_type != BodyType::None;
 
     let is_saved = tab.collection_ref.is_some();
@@ -856,17 +877,16 @@ mod tests {
 
     #[test]
     fn detect_json_mode_matches_application_json() {
-        let headers = vec![
-            ("Content-Type".to_string(), "application/json".to_string()),
-        ];
+        let headers = vec![("Content-Type".to_string(), "application/json".to_string())];
         assert!(detect_json_mode(&headers));
     }
 
     #[test]
     fn detect_json_mode_is_case_insensitive() {
-        let headers = vec![
-            ("content-type".to_string(), "Application/JSON; charset=utf-8".to_string()),
-        ];
+        let headers = vec![(
+            "content-type".to_string(),
+            "Application/JSON; charset=utf-8".to_string(),
+        )];
         assert!(detect_json_mode(&headers));
     }
 

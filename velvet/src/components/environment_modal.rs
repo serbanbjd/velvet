@@ -1,6 +1,6 @@
-use dioxus::prelude::*;
 use crate::icons::*;
 use crate::theme;
+use dioxus::prelude::*;
 
 #[component]
 pub fn EnvironmentModal(on_close: EventHandler<()>, on_create: EventHandler<String>) -> Element {
@@ -21,7 +21,7 @@ pub fn EnvironmentModal(on_close: EventHandler<()>, on_create: EventHandler<Stri
             div {
                 class: "{theme::MODAL_PANEL} max-w-md",
                 onclick: move |e| e.stop_propagation(),
-                
+
                 // Header
                 div { class: "px-6 py-4 border-b border-edge flex items-center justify-between",
                     div { class: "flex items-center gap-3",

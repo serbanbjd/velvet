@@ -10,7 +10,11 @@ pub const CLI_NAME: &str = "velvet-cli";
 /// has one (release bundles do; `dx serve` builds don't).
 pub fn bundled_cli() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
-    let cli = exe.parent()?.join(if cfg!(windows) { "velvet-cli.exe" } else { CLI_NAME });
+    let cli = exe.parent()?.join(if cfg!(windows) {
+        "velvet-cli.exe"
+    } else {
+        CLI_NAME
+    });
     cli.is_file().then_some(cli)
 }
 
@@ -30,14 +34,23 @@ fn install_link(cli: &std::path::Path) -> Result<String, String> {
     // /usr/local/bin is on the default PATH but owned by root, so ask for an
     // administrator password, like other apps that install a command.
     let target = format!("/usr/local/bin/{CLI_NAME}");
-    let command = format!("mkdir -p /usr/local/bin && ln -sf {} {}", shell_quote(&cli.to_string_lossy()), shell_quote(&target));
-    let script = format!("do shell script \"{}\" with administrator privileges", command.replace('\\', "\\\\").replace('"', "\\\""));
+    let command = format!(
+        "mkdir -p /usr/local/bin && ln -sf {} {}",
+        shell_quote(&cli.to_string_lossy()),
+        shell_quote(&target)
+    );
+    let script = format!(
+        "do shell script \"{}\" with administrator privileges",
+        command.replace('\\', "\\\\").replace('"', "\\\"")
+    );
     let output = std::process::Command::new("/usr/bin/osascript")
         .args(["-e", &script])
         .output()
         .map_err(|err| format!("Could not run osascript: {err}"))?;
     if output.status.success() {
-        Ok(format!("Installed {CLI_NAME} at {target}. Open a new terminal and run `{CLI_NAME} --help`."))
+        Ok(format!(
+            "Installed {CLI_NAME} at {target}. Open a new terminal and run `{CLI_NAME} --help`."
+        ))
     } else {
         let stderr = String::from_utf8_lossy(&output.stderr);
         if stderr.contains("-128") {
@@ -56,12 +69,18 @@ fn install_link(cli: &std::path::Path) -> Result<String, String> {
     let target = dir.join(CLI_NAME);
     let _ = std::fs::remove_file(&target);
     std::os::unix::fs::symlink(cli, &target).map_err(|err| err.to_string())?;
-    Ok(format!("Installed {CLI_NAME} at {}. Make sure ~/.local/bin is on your PATH.", target.display()))
+    Ok(format!(
+        "Installed {CLI_NAME} at {}. Make sure ~/.local/bin is on your PATH.",
+        target.display()
+    ))
 }
 
 #[cfg(windows)]
 fn install_link(cli: &std::path::Path) -> Result<String, String> {
-    Ok(format!("{CLI_NAME} is at {}. Add that folder to your PATH to use it from a terminal.", cli.display()))
+    Ok(format!(
+        "{CLI_NAME} is at {}. Add that folder to your PATH to use it from a terminal.",
+        cli.display()
+    ))
 }
 
 #[cfg(target_os = "macos")]

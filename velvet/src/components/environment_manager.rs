@@ -1,14 +1,18 @@
-use dioxus::prelude::*;
+use crate::components::variable_table::VariableTable;
 use crate::engine::environment_io::{export_environment, import_environment};
 use crate::engine::models::{AppData, Workspace};
 use crate::engine::variables::VarSource;
-use crate::components::variable_table::VariableTable;
 use crate::icons::*;
 use crate::theme;
+use dioxus::prelude::*;
 
 /// Opens a file picker and adds the chosen Postman environment as a new,
 /// selected environment. Errors are reported through `status`.
-fn import_from_file(mut app_data: Signal<AppData>, mut workspace: Signal<Workspace>, mut status: Signal<Option<(bool, String)>>) {
+fn import_from_file(
+    mut app_data: Signal<AppData>,
+    mut workspace: Signal<Workspace>,
+    mut status: Signal<Option<(bool, String)>>,
+) {
     spawn(async move {
         let Some(handle) = rfd::AsyncFileDialog::new()
             .add_filter("Environment", &["json", "yaml", "yml"])
@@ -18,7 +22,12 @@ fn import_from_file(mut app_data: Signal<AppData>, mut workspace: Signal<Workspa
             return;
         };
         let content = String::from_utf8_lossy(&handle.read().await).to_string();
-        let fallback_name = handle.file_name().split('.').next().unwrap_or("Imported").to_string();
+        let fallback_name = handle
+            .file_name()
+            .split('.')
+            .next()
+            .unwrap_or("Imported")
+            .to_string();
         match import_environment(&content, &fallback_name) {
             Ok(env) => {
                 let name = env.name.clone();
@@ -41,10 +50,15 @@ pub fn EnvironmentManager() -> Element {
     let mut status: Signal<Option<(bool, String)>> = use_signal(|| None);
 
     let selected_index = workspace.read().selected_env_index;
-    let selected_env = selected_index.and_then(|idx| app_data.read().environments.get(idx).cloned());
+    let selected_env =
+        selected_index.and_then(|idx| app_data.read().environments.get(idx).cloned());
 
     let status_line = status.read().clone().map(|(ok, message)| {
-        let color = if ok { "text-emerald-400" } else { "text-rose-400" };
+        let color = if ok {
+            "text-emerald-400"
+        } else {
+            "text-rose-400"
+        };
         rsx! {
             span { class: "flex items-center gap-1.5 {color}",
                 if ok { CircleCheck { size: 14 } } else { AlertCircle { size: 14 } }

@@ -60,7 +60,14 @@ pub fn Check(props: IconProps) -> Element {
 
 #[component]
 pub fn DownloadIcon(props: IconProps) -> Element {
-    stroke(props, &["M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4", "m7 10 5 5 5-5", "M12 15V3"])
+    stroke(
+        props,
+        &[
+            "M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4",
+            "m7 10 5 5 5-5",
+            "M12 15V3",
+        ],
+    )
 }
 
 #[component]
@@ -80,15 +87,25 @@ pub fn FolderTree(props: IconProps) -> Element {
 
 #[component]
 pub fn Braces(props: IconProps) -> Element {
-    stroke(props, &[
-        "M8 3H7a2 2 0 0 0-2 2v5a2 2 0 0 1-2 2 2 2 0 0 1 2 2v5c0 1.1.9 2 2 2h1",
-        "M16 21h1a2 2 0 0 0 2-2v-5c0-1.1.9-2 2-2a2 2 0 0 1-2-2V5a2 2 0 0 0-2-2h-1",
-    ])
+    stroke(
+        props,
+        &[
+            "M8 3H7a2 2 0 0 0-2 2v5a2 2 0 0 1-2 2 2 2 0 0 1 2 2v5c0 1.1.9 2 2 2h1",
+            "M16 21h1a2 2 0 0 0 2-2v-5c0-1.1.9-2 2-2a2 2 0 0 1-2-2V5a2 2 0 0 0-2-2h-1",
+        ],
+    )
 }
 
 #[component]
 pub fn Import(props: IconProps) -> Element {
-    stroke(props, &["M12 3v12", "m8 11 4 4 4-4", "M8 5H4a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-4"])
+    stroke(
+        props,
+        &[
+            "M12 3v12",
+            "m8 11 4 4 4-4",
+            "M8 5H4a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-4",
+        ],
+    )
 }
 
 #[component]
@@ -119,7 +136,15 @@ pub fn Terminal(props: IconProps) -> Element {
 
 #[component]
 pub fn Windows(props: IconProps) -> Element {
-    filled(props, &["M3 3h8.5v8.5H3z", "M12.5 3H21v8.5h-8.5z", "M3 12.5h8.5V21H3z", "M12.5 12.5H21V21h-8.5z"])
+    filled(
+        props,
+        &[
+            "M3 3h8.5v8.5H3z",
+            "M12.5 3H21v8.5h-8.5z",
+            "M3 12.5h8.5V21H3z",
+            "M12.5 12.5H21V21h-8.5z",
+        ],
+    )
 }
 
 #[component]
@@ -138,7 +163,13 @@ pub fn GitHub(props: IconProps) -> Element {
 
 #[component]
 pub fn Mail(props: IconProps) -> Element {
-    stroke(props, &["M4 4h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z", "m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"])
+    stroke(
+        props,
+        &[
+            "M4 4h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z",
+            "m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7",
+        ],
+    )
 }
 
 #[component]

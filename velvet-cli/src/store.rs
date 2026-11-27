@@ -31,7 +31,10 @@ pub struct Conflict;
 
 impl std::fmt::Display for Conflict {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Velvet changed its data while this command ran; nothing was saved, try again")
+        write!(
+            f,
+            "Velvet changed its data while this command ran; nothing was saved, try again"
+        )
     }
 }
 
@@ -60,7 +63,12 @@ impl Store {
 
     fn open_at(path: PathBuf, file_lock: Option<std::fs::File>) -> Result<Self> {
         if let Some((data, revision)) = fetch_live(&path)? {
-            return Ok(Self { path, data, live_revision: Some(revision), file_lock: None });
+            return Ok(Self {
+                path,
+                data,
+                live_revision: Some(revision),
+                file_lock: None,
+            });
         }
         let file_lock = match file_lock {
             Some(lock) => lock,
@@ -70,12 +78,20 @@ impl Store {
             let text = std::fs::read_to_string(&path)
                 .with_context(|| format!("could not read {}", path.display()))?;
             serde_json::from_str(&text).with_context(|| {
-                format!("{} is not a valid Velvet data file; refusing to touch it", path.display())
+                format!(
+                    "{} is not a valid Velvet data file; refusing to touch it",
+                    path.display()
+                )
             })?
         } else {
             AppData::default()
         };
-        Ok(Self { path, data, live_revision: None, file_lock: Some(file_lock) })
+        Ok(Self {
+            path,
+            data,
+            live_revision: None,
+            file_lock: Some(file_lock),
+        })
     }
 
     /// Whether changes go through a running Velvet rather than the file.
@@ -92,7 +108,10 @@ impl Store {
 
     pub fn save(&mut self) -> Result<()> {
         if let Some(revision) = &self.live_revision {
-            let request = ControlRequest::Put { revision: revision.clone(), library: Library::of(&self.data) };
+            let request = ControlRequest::Put {
+                revision: revision.clone(),
+                library: Library::of(&self.data),
+            };
             let response = send(&request)?.ok_or_else(|| {
                 anyhow!("Velvet closed while this command ran; nothing was saved, run it again")
             })?;
@@ -124,7 +143,11 @@ impl Store {
                         environments: &mut w.environments,
                         history: &mut w.history,
                     }),
-                    None => bail!("no workspace named '{}' (workspaces: {})", name, known.join(", ")),
+                    None => bail!(
+                        "no workspace named '{}' (workspaces: {})",
+                        name,
+                        known.join(", ")
+                    ),
                 }
             }
         }
@@ -135,7 +158,8 @@ impl Store {
 /// velvet-cli commands to finish. It is released when the process exits.
 fn lock_data_file(path: &Path) -> Result<std::fs::File> {
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).with_context(|| format!("could not create {}", parent.display()))?;
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("could not create {}", parent.display()))?;
     }
     let mut lock_name = path.file_name().unwrap_or_default().to_os_string();
     lock_name.push(".lock");
@@ -146,20 +170,27 @@ fn lock_data_file(path: &Path) -> Result<std::fs::File> {
         .write(true)
         .open(&lock_path)
         .with_context(|| format!("could not open {}", lock_path.display()))?;
-    file.lock().with_context(|| format!("could not lock {}", lock_path.display()))?;
+    file.lock()
+        .with_context(|| format!("could not lock {}", lock_path.display()))?;
     Ok(file)
 }
 
 /// Reads the data from a running Velvet that uses `path`, with its revision.
 /// `None` when Velvet is closed or uses a different data file.
 fn fetch_live(path: &Path) -> Result<Option<(AppData, String)>> {
-    let Some(response) = send(&ControlRequest::Get)? else { return Ok(None) };
+    let Some(response) = send(&ControlRequest::Get)? else {
+        return Ok(None);
+    };
     let revision = revision_from(&response)?;
-    let app_file = response.get("data_file").and_then(Value::as_str).map(PathBuf::from);
+    let app_file = response
+        .get("data_file")
+        .and_then(Value::as_str)
+        .map(PathBuf::from);
     if app_file.as_deref().map(same_file) != Some(same_file(path)) {
         return Ok(None);
     }
-    let data = serde_json::from_value(response["data"].clone()).context("Velvet sent data this velvet-cli can't read; update velvet-cli")?;
+    let data = serde_json::from_value(response["data"].clone())
+        .context("Velvet sent data this velvet-cli can't read; update velvet-cli")?;
     Ok(Some((data, revision)))
 }
 
@@ -183,9 +214,15 @@ fn revision_from(response: &Value) -> Result<String> {
         if response["error"] == control::CONFLICT_ERROR {
             return Err(Conflict.into());
         }
-        bail!("Velvet refused the change: {}", response["error"].as_str().unwrap_or("unknown error"));
+        bail!(
+            "Velvet refused the change: {}",
+            response["error"].as_str().unwrap_or("unknown error")
+        );
     }
-    response["revision"].as_str().map(String::from).ok_or_else(|| anyhow!("Velvet sent no revision"))
+    response["revision"]
+        .as_str()
+        .map(String::from)
+        .ok_or_else(|| anyhow!("Velvet sent no revision"))
 }
 
 fn active(data: &mut AppData) -> WorkspaceData<'_> {
@@ -201,7 +238,8 @@ mod tests {
     use super::*;
 
     fn temp_file(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("velvet-cli-store-{}-{}", name, std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("velvet-cli-store-{}-{}", name, std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         dir.join("app_data.json")
     }
@@ -219,7 +257,11 @@ mod tests {
         let path = temp_file("roundtrip");
         let _ = std::fs::remove_file(&path);
         let mut store = Store::open(Some(path.clone())).unwrap();
-        store.workspace(None).unwrap().environments.push(Environment::new("Dev"));
+        store
+            .workspace(None)
+            .unwrap()
+            .environments
+            .push(Environment::new("Dev"));
         store.save().unwrap();
         drop(store); // releases the data file lock
         let reloaded = Store::open(Some(path)).unwrap();

@@ -1,26 +1,38 @@
-use dioxus::prelude::*;
-use std::path::PathBuf;
 use crate::engine::models::AppData;
-use crate::engine::persistence::{data_dir, has_app_data, is_default_data_dir, reveal_in_file_manager, set_data_dir};
+use crate::engine::persistence::{
+    data_dir, has_app_data, is_default_data_dir, reveal_in_file_manager, set_data_dir,
+};
 use crate::icons::*;
 use crate::theme;
+use dioxus::prelude::*;
+use std::path::PathBuf;
 
 /// Settings menu section showing where Velvet keeps its data, with buttons
 /// to open that folder and to move the data somewhere else (a synced or
 /// backed-up folder). A folder that already holds Velvet data is handed to
 /// `conflict` so the menu can ask which data to keep.
 #[component]
-pub fn DataFolderSettings(conflict: Signal<Option<PathBuf>>, on_close_menu: EventHandler<()>) -> Element {
+pub fn DataFolderSettings(
+    conflict: Signal<Option<PathBuf>>,
+    on_close_menu: EventHandler<()>,
+) -> Element {
     let app_data = use_context::<Signal<AppData>>();
     let mut message: Signal<Option<Result<String, String>>> = use_signal(|| None);
 
     let current = data_dir();
-    let shown = current.as_ref().map(|d| d.display().to_string()).unwrap_or_else(|| "Unavailable".to_string());
+    let shown = current
+        .as_ref()
+        .map(|d| d.display().to_string())
+        .unwrap_or_else(|| "Unavailable".to_string());
     let is_default = is_default_data_dir();
 
     let change = move |_| {
         spawn(async move {
-            let Some(handle) = rfd::AsyncFileDialog::new().set_title("Choose where Velvet keeps its data").pick_folder().await else {
+            let Some(handle) = rfd::AsyncFileDialog::new()
+                .set_title("Choose where Velvet keeps its data")
+                .pick_folder()
+                .await
+            else {
                 return;
             };
             let picked = handle.path().to_path_buf();

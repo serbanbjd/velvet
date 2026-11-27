@@ -1,6 +1,9 @@
-use serde_json::Value;
 use crate::engine::format::parse_json_or_yaml;
-use crate::engine::models::{AuthConfig, AuthType, ClientAuthMethod, CollectionItem, EnvVariable, RequestState, HttpMethod, BodyType, MultipartField, RequestBody};
+use crate::engine::models::{
+    AuthConfig, AuthType, BodyType, ClientAuthMethod, CollectionItem, EnvVariable, HttpMethod,
+    MultipartField, RequestBody, RequestState,
+};
+use serde_json::Value;
 
 pub fn is_postman_collection(v: &Value) -> bool {
     if let Some(schema) = v["info"]["schema"].as_str() {
@@ -12,9 +15,13 @@ pub fn is_postman_collection(v: &Value) -> bool {
 pub fn parse_postman(content: &str) -> Result<CollectionItem, String> {
     let v: Value = parse_json_or_yaml(content)?;
 
-    let title = v["info"]["name"].as_str().unwrap_or("Imported Collection").to_string();
+    let title = v["info"]["name"]
+        .as_str()
+        .unwrap_or("Imported Collection")
+        .to_string();
 
-    let items_val = v["item"].as_array()
+    let items_val = v["item"]
+        .as_array()
         .ok_or_else(|| "No 'item' array found in Postman collection".to_string())?;
 
     let items = parse_items(items_val);
@@ -136,7 +143,9 @@ fn parse_request(request_val: &Value, name: &str) -> Option<RequestState> {
 
     if let Some(query) = url_val["query"].as_array() {
         for q in query {
-            if q["disabled"].as_bool() == Some(true) { continue; }
+            if q["disabled"].as_bool() == Some(true) {
+                continue;
+            }
             let key = q["key"].as_str().unwrap_or("").to_string();
             let value = q["value"].as_str().unwrap_or("").to_string();
             if !key.is_empty() {
@@ -147,7 +156,9 @@ fn parse_request(request_val: &Value, name: &str) -> Option<RequestState> {
 
     if let Some(headers) = request_val["header"].as_array() {
         for h in headers {
-            if h["disabled"].as_bool() == Some(true) { continue; }
+            if h["disabled"].as_bool() == Some(true) {
+                continue;
+            }
             let key = h["key"].as_str().unwrap_or("").to_string();
             let value = h["value"].as_str().unwrap_or("").to_string();
             if !key.is_empty() {
@@ -180,7 +191,9 @@ fn parse_body(body_val: &Value) -> RequestBody {
             body.body_type = BodyType::UrlEncoded;
             if let Some(fields) = body_val["urlencoded"].as_array() {
                 for f in fields {
-                    if f["disabled"].as_bool() == Some(true) { continue; }
+                    if f["disabled"].as_bool() == Some(true) {
+                        continue;
+                    }
                     let key = f["key"].as_str().unwrap_or("").to_string();
                     let value = f["value"].as_str().unwrap_or("").to_string();
                     if !key.is_empty() {
@@ -193,12 +206,18 @@ fn parse_body(body_val: &Value) -> RequestBody {
             body.body_type = BodyType::Multipart;
             if let Some(fields) = body_val["formdata"].as_array() {
                 for f in fields {
-                    if f["disabled"].as_bool() == Some(true) { continue; }
+                    if f["disabled"].as_bool() == Some(true) {
+                        continue;
+                    }
                     let key = f["key"].as_str().unwrap_or("").to_string();
                     let value = f["value"].as_str().unwrap_or("").to_string();
                     let is_file = f["type"].as_str() == Some("file");
                     if !key.is_empty() {
-                        body.multipart_fields.push(MultipartField { key, value, is_file });
+                        body.multipart_fields.push(MultipartField {
+                            key,
+                            value,
+                            is_file,
+                        });
                     }
                 }
             }
@@ -336,8 +355,12 @@ mod tests {
             if let CollectionItem::Request(_, req) = &items[0] {
                 assert_eq!(req.headers.len(), 1);
                 assert_eq!(req.headers[0].0, "X-Active");
-            } else { panic!("expected Request"); }
-        } else { panic!("expected Folder"); }
+            } else {
+                panic!("expected Request");
+            }
+        } else {
+            panic!("expected Folder");
+        }
     }
 
     #[test]
@@ -377,7 +400,9 @@ mod tests {
                 {"name": "Open", "request": {"method": "GET", "url": "https://x", "auth": {"type": "noauth"}}}
             ]
         }"#;
-        let CollectionItem::Folder { auth, items, .. } = parse_postman(json).unwrap() else { panic!("expected folder") };
+        let CollectionItem::Folder { auth, items, .. } = parse_postman(json).unwrap() else {
+            panic!("expected folder")
+        };
         assert_eq!(auth.auth_type, AuthType::ClientCredentials);
         assert_eq!(auth.cc_token_url, "{{idp}}/token");
         assert_eq!(auth.cc_client_auth, ClientAuthMethod::Body);

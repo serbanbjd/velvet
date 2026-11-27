@@ -1,12 +1,12 @@
-use dioxus::prelude::*;
-use dioxus::html::HasFileData;
-use crate::icons::*;
-use crate::theme;
 use crate::engine::format::parse_json_or_yaml;
-use crate::engine::openapi::parse_openapi;
-use crate::engine::postman::{is_postman_collection, parse_postman};
 use crate::engine::insomnia::{is_insomnia_collection, parse_insomnia};
 use crate::engine::models::{AppData, Environment};
+use crate::engine::openapi::parse_openapi;
+use crate::engine::postman::{is_postman_collection, parse_postman};
+use crate::icons::*;
+use crate::theme;
+use dioxus::html::HasFileData;
+use dioxus::prelude::*;
 
 #[derive(Clone, Copy, PartialEq)]
 enum ImportMode {
@@ -30,17 +30,25 @@ pub fn ImportModal(on_close: EventHandler<()>) -> Element {
         // Postman/Insomnia collections authored as YAML (e.g. Insomnia v5's
         // default export) are routed to their own parser instead of falling
         // through to the OpenAPI importer.
-        let result: Result<(_, Vec<Environment>), String> = if let Ok(v) = parse_json_or_yaml(&content) {
-            if is_postman_collection(&v) {
-                parse_postman(&content).map(|c| (c, Vec::new())).map_err(|e| format!("Failed to parse Postman collection: {}", e))
-            } else if is_insomnia_collection(&v) {
-                parse_insomnia(&content).map_err(|e| format!("Failed to parse Insomnia collection: {}", e))
+        let result: Result<(_, Vec<Environment>), String> =
+            if let Ok(v) = parse_json_or_yaml(&content) {
+                if is_postman_collection(&v) {
+                    parse_postman(&content)
+                        .map(|c| (c, Vec::new()))
+                        .map_err(|e| format!("Failed to parse Postman collection: {}", e))
+                } else if is_insomnia_collection(&v) {
+                    parse_insomnia(&content)
+                        .map_err(|e| format!("Failed to parse Insomnia collection: {}", e))
+                } else {
+                    parse_openapi(&content, url)
+                        .map(|c| (c, Vec::new()))
+                        .map_err(|e| format!("Failed to parse OpenAPI: {}", e))
+                }
             } else {
-                parse_openapi(&content, url).map(|c| (c, Vec::new())).map_err(|e| format!("Failed to parse OpenAPI: {}", e))
-            }
-        } else {
-            parse_openapi(&content, url).map(|c| (c, Vec::new())).map_err(|e| format!("Failed to parse: {}", e))
-        };
+                parse_openapi(&content, url)
+                    .map(|c| (c, Vec::new()))
+                    .map_err(|e| format!("Failed to parse: {}", e))
+            };
         match result {
             Ok((collection, environments)) => {
                 let mut data = app_data.write();
@@ -61,23 +69,21 @@ pub fn ImportModal(on_close: EventHandler<()>) -> Element {
             error_message.set(Some("Please enter a URL".to_string()));
             return;
         }
-        
+
         is_loading.set(true);
         error_message.set(None);
 
         let url_clone = url.clone();
         spawn(async move {
             match reqwest::get(&url_clone).await {
-                Ok(resp) => {
-                    match resp.text().await {
-                        Ok(text) => {
-                            handle_import(text, Some(url_clone));
-                        }
-                        Err(e) => {
-                            error_message.set(Some(format!("Failed to read response: {}", e)));
-                        }
+                Ok(resp) => match resp.text().await {
+                    Ok(text) => {
+                        handle_import(text, Some(url_clone));
                     }
-                }
+                    Err(e) => {
+                        error_message.set(Some(format!("Failed to read response: {}", e)));
+                    }
+                },
                 Err(e) => {
                     error_message.set(Some(format!("Failed to fetch URL: {}", e)));
                 }
@@ -87,10 +93,12 @@ pub fn ImportModal(on_close: EventHandler<()>) -> Element {
     };
 
     let mode = *import_mode.read();
-    let tab_class = |active: bool| if active {
-        "flex items-center gap-2 px-1 pb-3 -mb-px border-b-2 border-accent text-accent-ink text-sm font-medium"
-    } else {
-        "flex items-center gap-2 px-1 pb-3 -mb-px border-b-2 border-transparent text-slate-400 hover:text-slate-200 text-sm font-medium transition-colors"
+    let tab_class = |active: bool| {
+        if active {
+            "flex items-center gap-2 px-1 pb-3 -mb-px border-b-2 border-accent text-accent-ink text-sm font-medium"
+        } else {
+            "flex items-center gap-2 px-1 pb-3 -mb-px border-b-2 border-transparent text-slate-400 hover:text-slate-200 text-sm font-medium transition-colors"
+        }
     };
 
     rsx! {

@@ -1,7 +1,7 @@
-use dioxus::prelude::*;
 use crate::engine::models::{AppData, AppView, EnvVariable, Workspace};
 use crate::engine::variables::{collection_index_for, lookup, variables_of_mut, VarSource};
 use crate::icons::*;
+use dioxus::prelude::*;
 
 /// The `{{variable}}` under the mouse in the URL bar: its name, which
 /// occurrence it is (0-based, for underlining), and where to anchor the
@@ -18,7 +18,12 @@ pub struct VarHover {
 /// highlights it. An undefined variable is added to the active environment,
 /// or to the request's collection when no environment is active, so the
 /// jump lands on an empty row ready to fill in.
-pub fn go_to_variable(mut app_data: Signal<AppData>, mut workspace: Signal<Workspace>, collection_ref: Option<(String, String)>, name: &str) {
+pub fn go_to_variable(
+    mut app_data: Signal<AppData>,
+    mut workspace: Signal<Workspace>,
+    collection_ref: Option<(String, String)>,
+    name: &str,
+) {
     let found = lookup(&app_data.read(), collection_ref.as_ref(), name).map(|info| info.source);
     let source = match found {
         Some(source) => Some(source),
@@ -29,7 +34,9 @@ pub fn go_to_variable(mut app_data: Signal<AppData>, mut workspace: Signal<Works
                 .iter()
                 .position(|e| e.is_active)
                 .map(VarSource::Environment)
-                .or_else(|| collection_index_for(&data, collection_ref.as_ref()).map(VarSource::Collection));
+                .or_else(|| {
+                    collection_index_for(&data, collection_ref.as_ref()).map(VarSource::Collection)
+                });
             drop(data);
             if let Some(target) = target {
                 if let Some(vars) = variables_of_mut(&mut app_data.write(), target) {
@@ -64,7 +71,12 @@ pub fn go_to_variable(mut app_data: Signal<AppData>, mut workspace: Signal<Works
 /// Popover under a hovered `{{variable}}`: its value (masked when secret),
 /// where it is defined, and a link to edit it.
 #[component]
-pub fn VariablePopover(hover: VarHover, collection_ref: Option<(String, String)>, popover_hovered: Signal<bool>, on_close: EventHandler<()>) -> Element {
+pub fn VariablePopover(
+    hover: VarHover,
+    collection_ref: Option<(String, String)>,
+    popover_hovered: Signal<bool>,
+    on_close: EventHandler<()>,
+) -> Element {
     let app_data = use_context::<Signal<AppData>>();
     let workspace = use_context::<Signal<Workspace>>();
     let mut reveal = use_signal(|| false);

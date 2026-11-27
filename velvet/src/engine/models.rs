@@ -1,6 +1,6 @@
+use crate::engine::resolver::extract_path_param_names;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use crate::engine::resolver::extract_path_param_names;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum HttpMethod {
@@ -62,7 +62,10 @@ pub struct AuthConfig {
 impl AuthConfig {
     /// A request auth that defers to its collection.
     pub fn inherit() -> Self {
-        Self { auth_type: AuthType::Inherit, ..Self::default() }
+        Self {
+            auth_type: AuthType::Inherit,
+            ..Self::default()
+        }
     }
 
     fn is_default(&self) -> bool {
@@ -109,27 +112,46 @@ impl Default for EnvVariable {
 
 impl EnvVariable {
     pub fn new(key: impl Into<String>, initial_value: impl Into<String>) -> Self {
-        Self { key: key.into(), initial_value: initial_value.into(), ..Self::default() }
+        Self {
+            key: key.into(),
+            initial_value: initial_value.into(),
+            ..Self::default()
+        }
     }
 
     /// The value requests use: the current value, or the initial value
     /// while no current value has been set.
     pub fn effective_value(&self) -> &str {
-        if self.current_value.is_empty() { &self.initial_value } else { &self.current_value }
+        if self.current_value.is_empty() {
+            &self.initial_value
+        } else {
+            &self.current_value
+        }
     }
 }
 
 impl Environment {
     pub fn new(name: impl Into<String>) -> Self {
-        Self { name: name.into(), variables: Vec::new(), is_active: false }
+        Self {
+            name: name.into(),
+            variables: Vec::new(),
+            is_active: false,
+        }
     }
 
     /// Builds an environment from a plain key/value map, sorted by key since
     /// a map has no meaningful order.
     pub fn from_map(name: impl Into<String>, map: HashMap<String, String>) -> Self {
-        let mut variables: Vec<EnvVariable> = map.into_iter().map(|(k, v)| EnvVariable::new(k, v)).collect();
+        let mut variables: Vec<EnvVariable> = map
+            .into_iter()
+            .map(|(k, v)| EnvVariable::new(k, v))
+            .collect();
         variables.sort_by(|a, b| a.key.cmp(&b.key));
-        Self { name: name.into(), variables, is_active: false }
+        Self {
+            name: name.into(),
+            variables,
+            is_active: false,
+        }
     }
 
     /// Effective value of the enabled variable named `key`. When the same
@@ -385,7 +407,15 @@ impl Workspace {
     /// one blank tab when nothing was saved.
     pub fn tabs_from(data: &AppData) -> (Vec<Tab>, usize, usize) {
         if data.tabs.is_empty() {
-            return (vec![Tab { id: 1, request: RequestState::new(HttpMethod::GET), collection_ref: None }], 1, 2);
+            return (
+                vec![Tab {
+                    id: 1,
+                    request: RequestState::new(HttpMethod::GET),
+                    collection_ref: None,
+                }],
+                1,
+                2,
+            );
         }
         let active_tab_id = if data.tabs.iter().any(|t| t.id == data.active_tab_id) {
             data.active_tab_id
@@ -433,7 +463,8 @@ impl Workspace {
     /// blank tab is opened in its place. If it was the active tab, focuses
     /// the neighboring tab.
     pub fn close_tab(&mut self, closed_tab_id: usize) {
-        let Some(closed_tab_index) = self.tabs.iter().position(|tab| tab.id == closed_tab_id) else {
+        let Some(closed_tab_index) = self.tabs.iter().position(|tab| tab.id == closed_tab_id)
+        else {
             return;
         };
         self.tabs.remove(closed_tab_index);
@@ -489,11 +520,13 @@ pub fn sync_path_params(url: &str, existing: &[(String, String)]) -> Vec<(String
 }
 
 pub fn strip_responses(tabs: &[Tab]) -> Vec<Tab> {
-    tabs.iter().map(|t| {
-        let mut tab = t.clone();
-        tab.request.response = None;
-        tab
-    }).collect()
+    tabs.iter()
+        .map(|t| {
+            let mut tab = t.clone();
+            tab.request.response = None;
+            tab
+        })
+        .collect()
 }
 
 pub fn switch_workspace(app_data: &mut AppData, workspace: &mut Workspace, target_id: &str) {
@@ -508,12 +541,20 @@ pub fn switch_workspace(app_data: &mut AppData, workspace: &mut Workspace, targe
         next_tab_id: workspace.next_tab_id,
         selected_env_index: workspace.selected_env_index,
     };
-    if let Some(pos) = app_data.other_workspaces.iter().position(|w| w.id == current.id) {
+    if let Some(pos) = app_data
+        .other_workspaces
+        .iter()
+        .position(|w| w.id == current.id)
+    {
         app_data.other_workspaces[pos] = current;
     } else {
         app_data.other_workspaces.push(current);
     }
-    if let Some(pos) = app_data.other_workspaces.iter().position(|w| w.id == target_id) {
+    if let Some(pos) = app_data
+        .other_workspaces
+        .iter()
+        .position(|w| w.id == target_id)
+    {
         let target = app_data.other_workspaces.remove(pos);
         app_data.active_workspace_id = target.id;
         app_data.active_workspace_name = target.name;
@@ -521,7 +562,11 @@ pub fn switch_workspace(app_data: &mut AppData, workspace: &mut Workspace, targe
         app_data.environments = target.environments;
         app_data.history = target.history;
         workspace.tabs = if target.tabs.is_empty() {
-            vec![Tab { id: 1, request: RequestState::new(HttpMethod::GET), collection_ref: None }]
+            vec![Tab {
+                id: 1,
+                request: RequestState::new(HttpMethod::GET),
+                collection_ref: None,
+            }]
         } else {
             target.tabs
         };
@@ -544,7 +589,11 @@ pub fn create_workspace(app_data: &mut AppData, workspace: &mut Workspace, name:
         next_tab_id: workspace.next_tab_id,
         selected_env_index: workspace.selected_env_index,
     };
-    if let Some(pos) = app_data.other_workspaces.iter().position(|w| w.id == current.id) {
+    if let Some(pos) = app_data
+        .other_workspaces
+        .iter()
+        .position(|w| w.id == current.id)
+    {
         app_data.other_workspaces[pos] = current;
     } else {
         app_data.other_workspaces.push(current);
@@ -554,27 +603,58 @@ pub fn create_workspace(app_data: &mut AppData, workspace: &mut Workspace, name:
     app_data.collections = vec![];
     app_data.environments = vec![];
     app_data.history = vec![];
-    workspace.tabs = vec![Tab { id: 1, request: RequestState::new(HttpMethod::GET), collection_ref: None }];
+    workspace.tabs = vec![Tab {
+        id: 1,
+        request: RequestState::new(HttpMethod::GET),
+        collection_ref: None,
+    }];
     workspace.active_tab_id = 1;
     workspace.next_tab_id = 2;
     workspace.selected_env_index = None;
     workspace.active_view = AppView::Collections;
 }
 
-pub fn add_item_to_path(items: &mut Vec<CollectionItem>, target_path: &str, current_path: &str, new_item: CollectionItem) -> bool {
-    let mut parts = target_path.strip_prefix(if current_path.is_empty() { "" } else { current_path }).unwrap_or(target_path).trim_start_matches('/').splitn(2, '/');
+pub fn add_item_to_path(
+    items: &mut Vec<CollectionItem>,
+    target_path: &str,
+    current_path: &str,
+    new_item: CollectionItem,
+) -> bool {
+    let mut parts = target_path
+        .strip_prefix(if current_path.is_empty() {
+            ""
+        } else {
+            current_path
+        })
+        .unwrap_or(target_path)
+        .trim_start_matches('/')
+        .splitn(2, '/');
     let next_folder = parts.next().unwrap_or("");
     let remaining_path = parts.next().unwrap_or("");
 
     for item in items.iter_mut() {
-        if let CollectionItem::Folder { name, items: folder_items, .. } = item {
+        if let CollectionItem::Folder {
+            name,
+            items: folder_items,
+            ..
+        } = item
+        {
             if name == next_folder {
                 if remaining_path.is_empty() {
                     folder_items.push(new_item);
                     return true;
                 } else {
-                    let next_current_path = if current_path.is_empty() { name.clone() } else { format!("{}/{}", current_path, name) };
-                    return add_item_to_path(folder_items, target_path, &next_current_path, new_item);
+                    let next_current_path = if current_path.is_empty() {
+                        name.clone()
+                    } else {
+                        format!("{}/{}", current_path, name)
+                    };
+                    return add_item_to_path(
+                        folder_items,
+                        target_path,
+                        &next_current_path,
+                        new_item,
+                    );
                 }
             }
         }
@@ -588,7 +668,8 @@ mod tests {
 
     #[test]
     fn auth_config_deserializes_legacy_json_without_client_credentials_fields() {
-        let json = r#"{"auth_type":"Bearer","bearer_token":"t","basic_username":"","basic_password":""}"#;
+        let json =
+            r#"{"auth_type":"Bearer","bearer_token":"t","basic_username":"","basic_password":""}"#;
         let auth: AuthConfig = serde_json::from_str(json).unwrap();
         assert_eq!(auth.auth_type, AuthType::Bearer);
         assert_eq!(auth.bearer_token, "t");
@@ -598,9 +679,16 @@ mod tests {
 
     #[test]
     fn environment_loads_legacy_map_variables_sorted_and_enabled() {
-        let json = r#"{"name":"Prod","variables":{"token":"t","base_url":"https://x"},"is_active":true}"#;
+        let json =
+            r#"{"name":"Prod","variables":{"token":"t","base_url":"https://x"},"is_active":true}"#;
         let env: Environment = serde_json::from_str(json).unwrap();
-        assert_eq!(env.variables.iter().map(|v| v.key.as_str()).collect::<Vec<_>>(), vec!["base_url", "token"]);
+        assert_eq!(
+            env.variables
+                .iter()
+                .map(|v| v.key.as_str())
+                .collect::<Vec<_>>(),
+            vec!["base_url", "token"]
+        );
         assert!(env.variables.iter().all(|v| v.enabled && !v.secret));
         assert_eq!(env.value_of("token"), Some("t"));
     }
@@ -640,7 +728,10 @@ mod tests {
         let result = sync_path_params("/{a}/{b}", &existing);
         assert_eq!(
             result,
-            vec![("a".to_string(), String::new()), ("b".to_string(), "2".to_string())]
+            vec![
+                ("a".to_string(), String::new()),
+                ("b".to_string(), "2".to_string())
+            ]
         );
     }
 
@@ -699,11 +790,14 @@ mod tests {
         });
 
         // Exercise the actual stripping lambda used in switch_workspace / create_workspace
-        let stripped: Vec<Tab> = vec![tab].iter().map(|t| {
-            let mut t = t.clone();
-            t.request.response = None;
-            t
-        }).collect();
+        let stripped: Vec<Tab> = vec![tab]
+            .iter()
+            .map(|t| {
+                let mut t = t.clone();
+                t.request.response = None;
+                t
+            })
+            .collect();
 
         assert!(stripped[0].request.response.is_none());
     }
@@ -735,7 +829,11 @@ mod tests {
         // tab instead of opening a duplicate one.
         workspace.add_tab(RequestState::new(HttpMethod::GET), collection_ref);
 
-        assert_eq!(workspace.tabs.len(), 1, "expected no duplicate tab to be created");
+        assert_eq!(
+            workspace.tabs.len(),
+            1,
+            "expected no duplicate tab to be created"
+        );
         assert_eq!(workspace.active_tab_id, first_tab_id);
     }
 
@@ -746,7 +844,11 @@ mod tests {
         workspace.add_tab(RequestState::new(HttpMethod::GET), None);
         workspace.add_tab(RequestState::new(HttpMethod::GET), None);
 
-        assert_eq!(workspace.tabs.len(), 2, "ad-hoc requests should not be deduplicated");
+        assert_eq!(
+            workspace.tabs.len(),
+            2,
+            "ad-hoc requests should not be deduplicated"
+        );
     }
 
     #[test]
@@ -764,7 +866,6 @@ mod tests {
 
         assert_eq!(workspace.tabs.len(), 2);
     }
-
 }
 
 pub fn split_url(url: &str) -> (String, Vec<(String, String)>) {
@@ -792,19 +893,44 @@ pub fn build_url_with_params(base: &str, params: &[(String, String)]) -> String 
     }
     let query = non_empty
         .iter()
-        .map(|(k, v)| if v.is_empty() { k.clone() } else { format!("{}={}", k, v) })
+        .map(|(k, v)| {
+            if v.is_empty() {
+                k.clone()
+            } else {
+                format!("{}={}", k, v)
+            }
+        })
         .collect::<Vec<_>>()
         .join("&");
     format!("{}?{}", base, query)
 }
 
-pub fn update_request_name_at_path(items: &mut Vec<CollectionItem>, folder_path: &str, current_path: &str, old_req_name: &str, new_req_name: &str) -> bool {
-    let mut parts = folder_path.strip_prefix(if current_path.is_empty() { "" } else { current_path }).unwrap_or(folder_path).trim_start_matches('/').splitn(2, '/');
+pub fn update_request_name_at_path(
+    items: &mut Vec<CollectionItem>,
+    folder_path: &str,
+    current_path: &str,
+    old_req_name: &str,
+    new_req_name: &str,
+) -> bool {
+    let mut parts = folder_path
+        .strip_prefix(if current_path.is_empty() {
+            ""
+        } else {
+            current_path
+        })
+        .unwrap_or(folder_path)
+        .trim_start_matches('/')
+        .splitn(2, '/');
     let next_folder = parts.next().unwrap_or("");
     let remaining_path = parts.next().unwrap_or("");
 
     for item in items.iter_mut() {
-        if let CollectionItem::Folder { name, items: folder_items, .. } = item {
+        if let CollectionItem::Folder {
+            name,
+            items: folder_items,
+            ..
+        } = item
+        {
             if name == next_folder {
                 if remaining_path.is_empty() {
                     for child in folder_items.iter_mut() {
@@ -817,8 +943,18 @@ pub fn update_request_name_at_path(items: &mut Vec<CollectionItem>, folder_path:
                         }
                     }
                 } else {
-                    let next_current_path = if current_path.is_empty() { name.clone() } else { format!("{}/{}", current_path, name) };
-                    return update_request_name_at_path(folder_items, folder_path, &next_current_path, old_req_name, new_req_name);
+                    let next_current_path = if current_path.is_empty() {
+                        name.clone()
+                    } else {
+                        format!("{}/{}", current_path, name)
+                    };
+                    return update_request_name_at_path(
+                        folder_items,
+                        folder_path,
+                        &next_current_path,
+                        old_req_name,
+                        new_req_name,
+                    );
                 }
             }
         }
