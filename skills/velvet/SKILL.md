@@ -87,8 +87,8 @@ Add `--json` to any command for machine-readable output. Errors go to stderr
 | `show <path>` | A saved request as JSON |
 | `collection create <name>` / `folder create <path>` | Make folders (parents included) |
 | `collection show / set / unset <name> ...` | Collection variables and auth |
-| `collection auth <name> --bearer T / --basic u:p / --none` | Auth its requests inherit |
-| `request auth <path> --inherit / --bearer T / --basic u:p / --none` | One request's auth |
+| `collection auth <name> --bearer T / --basic u:p / --api-key name=v [--api-key-in-query] / --none` | Auth its requests inherit |
+| `request auth <path> --inherit / --bearer T / --basic u:p / --api-key name=v [--api-key-in-query] / --none` | One request's auth |
 | `request add <path> --url ... [--force]` | Save without sending |
 | `send --url ... [--save-as <path>] [--force]` | Send now, optionally save |
 | `run <path> [-q k=v] [--path-param k=v]` | Send a saved request |
@@ -100,8 +100,9 @@ Request flags (for `send` and `request add`): `-X METHOD`, `--url`,
 `-H 'Name: value'`, `-q key=value`, `--path-param name=value`, one body of
 `--json-body`, `--body`, `--body-file`, `--form key=value` or
 `--multipart key=value` / `key=@file`, and `--bearer TOKEN`,
-`--basic user:pass` or `--no-auth` (by default a request uses its
-collection's auth).
+`--basic user:pass`, `--api-key name=value` (a header; add
+`--api-key-in-query` to send it as a query parameter) or `--no-auth` (by
+default a request uses its collection's auth).
 
 Send flags (for `send` and `run`): `--env NAME`, `--var key=value`,
 `--save-response`, `--fail`. Global flags: `--json`, `--workspace NAME`,
