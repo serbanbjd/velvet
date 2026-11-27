@@ -17,8 +17,10 @@ Macros: Use the new rsx! syntax (no commas between attributes).
 
 State: Prefer use_signal over any older hooks. Use .read() and .write() for signal access.
 
-2. UI & Design (Stitch Integration)
-   All UI components must be derived from the Stitch MCP layout.
+2. UI & Design
+   Follow the Velvet design system: the color tokens in `velvet/tailwind.css` (both
+   themes) and the existing components. New screens should look like they belong next to
+   the workbench and the environments page.
 
 Tailwind CSS: Use the built-in Dioxus 0.7 Tailwind support. Avoid external CSS files unless strictly necessary for custom animations.
 
@@ -34,7 +36,12 @@ Async Patterns: Use spawn or use_resource for network calls. Never block the UI 
 Variable Resolver: Before any network call, strings must pass through the Resolver service to interpolate {{env_vars}}.
 
 4. Data Persistence
-   Collections: Save as collections.json in the user's local data directory (use directories crate).
+   Everything (collections, environments, history, open tabs, window state) is saved in one
+   `app_data.json`, in a data folder the user can choose (default: the platform data
+   directory from the `directories` crate). All file handling lives in
+   `velvet/src/engine/persistence.rs`: where the folder is, backups on launch, setting an
+   unreadable file aside, and atomic writes. velvet-cli uses the same module, and talks to
+   a running app through `velvet/src/engine/control.rs`.
 
 Schema: Use the recursive CollectionItem enum for infinite folder nesting.
 
