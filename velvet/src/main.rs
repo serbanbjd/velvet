@@ -8,6 +8,7 @@ mod links;
 mod engine;
 mod components;
 mod live_control;
+mod cli_install;
 
 use crate::engine::models::*;
 use crate::engine::persistence::*;
@@ -25,6 +26,8 @@ use crate::components::top_bar::TopBar;
 const CLOSE_TAB_MENU_ID: &str = "velvet-close-tab";
 /// Id of the "Save Request" menu item (Cmd/Ctrl+S).
 const SAVE_REQUEST_MENU_ID: &str = "velvet-save-request";
+/// Id of the "Install Command Line Tool…" menu item.
+const INSTALL_CLI_MENU_ID: &str = "velvet-install-cli";
 
 /// Mirrors dioxus' default desktop menu bar, but swaps the built-in
 /// "Close Window" item (which natively binds Cmd/Ctrl+W to closing the
@@ -49,6 +52,8 @@ fn build_menu_bar() -> Menu {
                 true,
                 Some(Accelerator::new(Some(CMD_OR_CTRL), Code::KeyW)),
             ),
+            &PredefinedMenuItem::separator(),
+            &MenuItem::with_id(INSTALL_CLI_MENU_ID, "Install Command Line Tool…", true, None),
             &PredefinedMenuItem::separator(),
             &PredefinedMenuItem::quit(None),
         ])
@@ -178,6 +183,25 @@ fn App() -> Element {
             workspace.write().close_tab(active_tab_id);
         } else if event.id().0 == SAVE_REQUEST_MENU_ID {
             workspace.write().save_requests += 1;
+        } else if event.id().0 == INSTALL_CLI_MENU_ID {
+            // The administrator prompt blocks, so install off the UI thread.
+            let (done, result) = tokio::sync::oneshot::channel();
+            std::thread::spawn(move || {
+                let _ = done.send(cli_install::install());
+            });
+            spawn(async move {
+                let Ok(result) = result.await else { return };
+                let (level, text) = match result {
+                    Ok(text) => (rfd::MessageLevel::Info, text),
+                    Err(text) => (rfd::MessageLevel::Warning, text),
+                };
+                rfd::AsyncMessageDialog::new()
+                    .set_title("Command Line Tool")
+                    .set_level(level)
+                    .set_description(text)
+                    .show()
+                    .await;
+            });
         }
     });
 

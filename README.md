@@ -24,6 +24,8 @@ desktop app uses, so LLM agents and scripts can save the APIs they explore
 and anyone can open them in Velvet later. Every command takes `--json`.
 
 ```bash
+# macOS: the app ships it; pick Velvet > Install Command Line Tool… once.
+# Elsewhere, or to build from source:
 cargo install --path velvet-cli
 velvet-cli env create Local && velvet-cli env set Local base_url https://httpbin.org && velvet-cli env use Local
 velvet-cli send --url '{{base_url}}/get' --save-as 'httpbin/Get' --save-response
