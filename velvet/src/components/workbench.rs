@@ -140,9 +140,13 @@ pub fn Workbench() -> Element {
                 // History entries have no collection, so they keep the resolved auth.
                 req.auth = request_auth(&app_data.read(), collection_ref.as_ref(), &req.auth);
                 let req_clone = req.clone();
-                let response = send_request(client, req, active_env).await;
+                let response = match send_request(client, req, active_env).await {
+                    Ok(response) => response,
+                    // Shown in the response pane as an "Error" response.
+                    Err(err) => err.to_response(),
+                };
 
-                if response.status >= 200 && response.status < 300 {
+                if (200..300).contains(&response.status) {
                     let mut history_req = req_clone.clone();
                     history_req.response = Some(response.clone());
                     let mut data = app_data.write();

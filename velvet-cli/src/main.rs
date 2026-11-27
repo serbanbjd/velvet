@@ -815,7 +815,11 @@ fn execute(request: RequestState, env: Option<Environment>) -> Result<ResponseDa
         .enable_all()
         .build()?;
     let client = reqwest::Client::new();
-    Ok(runtime.block_on(engine::networking::send_request(client, request, env)))
+    // A failed send is reported like a response with status 0, which the
+    // text and --json output already handle.
+    Ok(runtime
+        .block_on(engine::networking::send_request(client, request, env))
+        .unwrap_or_else(|err| err.to_response()))
 }
 
 /// Adds a successful send to the workspace history like the app does, and
