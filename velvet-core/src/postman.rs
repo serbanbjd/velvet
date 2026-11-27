@@ -1,7 +1,7 @@
 use crate::format::parse_json_or_yaml;
 use crate::models::{
-    AuthConfig, AuthType, BodyType, ClientAuthMethod, CollectionItem, EnvVariable, HttpMethod,
-    MultipartField, RequestBody, RequestState,
+    ApiKeyLocation, AuthConfig, AuthType, BodyType, ClientAuthMethod, CollectionItem, EnvVariable,
+    HttpMethod, MultipartField, RequestBody, RequestState,
 };
 use serde_json::Value;
 
@@ -79,6 +79,14 @@ fn parse_auth(auth_val: &Value) -> Option<AuthConfig> {
             auth.auth_type = AuthType::Basic;
             auth.basic_username = field("username");
             auth.basic_password = field("password");
+        }
+        "apikey" => {
+            auth.auth_type = AuthType::ApiKey;
+            auth.api_key_name = field("key");
+            auth.api_key_value = field("value");
+            if field("in") == "query" {
+                auth.api_key_in = ApiKeyLocation::Query;
+            }
         }
         "oauth2" if field("grant_type") == "client_credentials" => {
             auth.auth_type = AuthType::ClientCredentials;
@@ -382,6 +390,26 @@ mod tests {
             }
             other => panic!("expected folder, got {:?}", other),
         }
+    }
+
+    #[test]
+    fn test_api_key_auth() {
+        let json = r#"{
+            "info": {"name": "API", "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"},
+            "auth": {"type": "apikey", "apikey": [
+                {"key": "key", "value": "api_key"},
+                {"key": "value", "value": "{{key}}"},
+                {"key": "in", "value": "query"}
+            ]},
+            "item": []
+        }"#;
+        let CollectionItem::Folder { auth, .. } = parse_postman(json).unwrap() else {
+            panic!("expected folder")
+        };
+        assert_eq!(auth.auth_type, AuthType::ApiKey);
+        assert_eq!(auth.api_key_name, "api_key");
+        assert_eq!(auth.api_key_value, "{{key}}");
+        assert_eq!(auth.api_key_in, ApiKeyLocation::Query);
     }
 
     #[test]

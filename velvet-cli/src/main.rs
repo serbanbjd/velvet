@@ -23,7 +23,8 @@ use anyhow::{anyhow, bail, Context, Result};
 use clap::{Parser, Subcommand};
 use engine::collections;
 use engine::models::{
-    AuthConfig, AuthType, CollectionItem, EnvVariable, Environment, RequestState, ResponseData,
+    ApiKeyLocation, AuthConfig, AuthType, CollectionItem, EnvVariable, Environment, RequestState,
+    ResponseData,
 };
 use request_spec::RequestArgs;
 use serde_json::{json, Value};
@@ -157,6 +158,12 @@ struct AuthArgs {
     /// Basic auth as user:password (may contain {{variables}})
     #[arg(long)]
     basic: Option<String>,
+    /// API key as name=value, sent as a header (may contain {{variables}})
+    #[arg(long, value_name = "NAME=VALUE")]
+    api_key: Option<String>,
+    /// Send the --api-key as a query parameter instead of a header
+    #[arg(long, requires = "api_key")]
+    api_key_in_query: bool,
     /// No auth
     #[arg(long)]
     none: bool,
@@ -178,6 +185,8 @@ impl AuthArgs {
             auth.auth_type = AuthType::Basic;
             auth.basic_username = user.to_string();
             auth.basic_password = pass.to_string();
+        } else if let Some(spec) = &self.api_key {
+            auth = request_spec::api_key_auth(spec, self.api_key_in_query)?;
         } else if self.inherit {
             auth = AuthConfig::inherit();
         }
@@ -416,7 +425,9 @@ fn run(cli: Cli) -> Result<i32> {
         }
         Command::Collection(CollectionCommand::Auth { name, auth }) => {
             if auth.inherit {
-                bail!("a collection has nothing to inherit from; use --bearer, --basic or --none");
+                bail!(
+                    "a collection has nothing to inherit from; use --bearer, --basic, --api-key or --none"
+                );
             }
             let auth = auth.build()?;
             let ws = store.workspace(ws_name.as_deref())?;
@@ -867,6 +878,15 @@ fn describe_auth(auth: &AuthConfig, reveal: bool) -> String {
             secret(&auth.basic_password)
         ),
         AuthType::ClientCredentials => format!("oauth2 client credentials ({})", auth.cc_token_url),
+        AuthType::ApiKey => format!(
+            "api key {}={} ({})",
+            auth.api_key_name,
+            secret(&auth.api_key_value),
+            match auth.api_key_in {
+                ApiKeyLocation::Header => "header",
+                ApiKeyLocation::Query => "query",
+            }
+        ),
     }
 }
 

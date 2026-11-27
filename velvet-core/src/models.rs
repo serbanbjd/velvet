@@ -91,6 +91,16 @@ pub enum AuthType {
     /// OAuth 2.0 Client Credentials grant (RFC 6749 §4.4): an access token is
     /// fetched from `token_url` and sent as a Bearer token.
     ClientCredentials,
+    /// A named key sent as a header or a query parameter.
+    ApiKey,
+}
+
+/// Where an API key is sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum ApiKeyLocation {
+    #[default]
+    Header,
+    Query,
 }
 
 /// How the client id/secret are presented to the token endpoint.
@@ -116,6 +126,17 @@ pub struct AuthConfig {
     pub cc_scope: String,
     pub cc_audience: String,
     pub cc_client_auth: ClientAuthMethod,
+    /// Header or query parameter name for [`AuthType::ApiKey`], e.g. `X-API-Key`.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub api_key_name: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub api_key_value: String,
+    #[serde(skip_serializing_if = "is_header")]
+    pub api_key_in: ApiKeyLocation,
+}
+
+fn is_header(location: &ApiKeyLocation) -> bool {
+    *location == ApiKeyLocation::Header
 }
 
 impl AuthConfig {
@@ -129,6 +150,24 @@ impl AuthConfig {
 
     fn is_default(&self) -> bool {
         *self == Self::default()
+    }
+
+    /// Whether this auth sets the header `name`, so a header of that name
+    /// in the request's own list is not sent. Bearer, Basic and OAuth set
+    /// `Authorization`; an API key in a header sets its own name.
+    pub fn overrides_header(&self, name: &str) -> bool {
+        match self.auth_type {
+            AuthType::Bearer | AuthType::Basic | AuthType::ClientCredentials => {
+                name.eq_ignore_ascii_case("authorization")
+                    || name.eq_ignore_ascii_case("authentication")
+            }
+            AuthType::ApiKey => {
+                self.api_key_in == ApiKeyLocation::Header
+                    && !self.api_key_name.trim().is_empty()
+                    && name.trim().eq_ignore_ascii_case(self.api_key_name.trim())
+            }
+            AuthType::None | AuthType::Inherit => false,
+        }
     }
 }
 

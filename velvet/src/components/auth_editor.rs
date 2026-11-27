@@ -1,4 +1,4 @@
-use crate::engine::models::{AuthConfig, AuthType, ClientAuthMethod};
+use crate::engine::models::{ApiKeyLocation, AuthConfig, AuthType, ClientAuthMethod};
 use crate::icons::*;
 use crate::theme;
 use dioxus::prelude::*;
@@ -13,6 +13,7 @@ pub fn auth_type_label(auth_type: &AuthType) -> &'static str {
         AuthType::Inherit => "Inherit from collection",
         AuthType::Bearer => "Bearer Token",
         AuthType::Basic => "Basic Auth",
+        AuthType::ApiKey => "API Key",
         AuthType::ClientCredentials => "OAuth 2.0 Client Credentials",
     }
 }
@@ -41,6 +42,7 @@ pub fn AuthEditor(
                         AuthType::Inherit => "Inherit",
                         AuthType::Bearer => "Bearer",
                         AuthType::Basic => "Basic",
+                        AuthType::ApiKey => "ApiKey",
                         AuthType::ClientCredentials => "ClientCredentials",
                     },
                     onchange: move |evt| edit(
@@ -49,6 +51,7 @@ pub fn AuthEditor(
                                 "Inherit" => AuthType::Inherit,
                                 "Bearer" => AuthType::Bearer,
                                 "Basic" => AuthType::Basic,
+                                "ApiKey" => AuthType::ApiKey,
                                 "ClientCredentials" => AuthType::ClientCredentials,
                                 _ => AuthType::None,
                             }
@@ -61,6 +64,7 @@ pub fn AuthEditor(
                     option { value: "None", {auth_type_label(&AuthType::None)} }
                     option { value: "Bearer", {auth_type_label(&AuthType::Bearer)} }
                     option { value: "Basic", {auth_type_label(&AuthType::Basic)} }
+                    option { value: "ApiKey", {auth_type_label(&AuthType::ApiKey)} }
                     option { value: "ClientCredentials", {auth_type_label(&AuthType::ClientCredentials)} }
                 }
                 ChevronDown { size: 14, class: "absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none text-slate-400" }
@@ -105,6 +109,51 @@ pub fn AuthEditor(
                         class: theme::INPUT_MONO,
                         value: "{auth.basic_password}",
                         oninput: move |evt| edit(|a, v| a.basic_password = v, evt.value()),
+                    }
+                },
+                AuthType::ApiKey => rsx! {
+                    span { class: "text-slate-300 font-medium", "Key" }
+                    input {
+                        autocorrect: "off",
+                        autocapitalize: "off",
+                        spellcheck: false,
+                        class: theme::INPUT_MONO,
+                        placeholder: "X-API-Key",
+                        value: "{auth.api_key_name}",
+                        oninput: move |evt| edit(|a, v| a.api_key_name = v, evt.value()),
+                    }
+                    span { class: "text-slate-300 font-medium", "Value" }
+                    input {
+                        autocorrect: "off",
+                        autocapitalize: "off",
+                        spellcheck: false,
+                        r#type: "password",
+                        class: theme::INPUT_MONO,
+                        placeholder: "{{{{api_key}}}}",
+                        value: "{auth.api_key_value}",
+                        oninput: move |evt| edit(|a, v| a.api_key_value = v, evt.value()),
+                    }
+                    span { class: "text-slate-300 font-medium", "Add to" }
+                    div { class: "relative max-w-xs",
+                        select {
+                            class: theme::SELECT,
+                            value: match auth.api_key_in {
+                                ApiKeyLocation::Header => "Header",
+                                ApiKeyLocation::Query => "Query",
+                            },
+                            onchange: move |evt| edit(
+                                |a, v| {
+                                    a.api_key_in = match v.as_str() {
+                                        "Query" => ApiKeyLocation::Query,
+                                        _ => ApiKeyLocation::Header,
+                                    }
+                                },
+                                evt.value(),
+                            ),
+                            option { value: "Header", "Header" }
+                            option { value: "Query", "Query parameter" }
+                        }
+                        ChevronDown { size: 14, class: "absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none text-slate-400" }
                     }
                 },
                 AuthType::ClientCredentials => rsx! {
