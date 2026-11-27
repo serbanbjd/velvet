@@ -88,10 +88,25 @@ pub fn run_captures(captures: &[ResponseCapture], response: &ResponseData) -> Ve
             };
             CaptureResult {
                 variable: c.variable.trim().to_string(),
-                value,
+                value: value.and_then(check_storable),
             }
         })
         .collect()
+}
+
+/// Refuses values that can't be stored as they are. Variable values are
+/// themselves resolved, so a value containing `{{` would let the server
+/// pull the user's other variables (secrets included) into a later request.
+/// An empty current value falls back to the initial one, so storing "" would
+/// silently send the old value.
+fn check_storable(value: String) -> Result<String, String> {
+    if value.contains("{{") {
+        Err("Not stored: the value contains {{, which would be read as a variable".to_string())
+    } else if value.is_empty() {
+        Err("Not stored: the value is empty".to_string())
+    } else {
+        Ok(value)
+    }
 }
 
 /// Stores a captured value as the current value of the variable `name`
@@ -215,6 +230,32 @@ mod tests {
             Err("The response isn't JSON".to_string())
         );
         assert!(run_captures(&captures, &ResponseData::default()).is_empty());
+    }
+
+    #[test]
+    fn values_with_variables_or_nothing_in_them_are_not_stored() {
+        let mut env = Environment::new("dev");
+        env.is_active = true;
+        env.variables.push(EnvVariable::new("user_id", "1"));
+        env.variables.push(EnvVariable::new("cursor", "start"));
+        let mut app = AppData {
+            environments: vec![env],
+            ..AppData::default()
+        };
+        let captures = vec![
+            capture("user_id", CaptureSource::Body, "id"),
+            capture("cursor", CaptureSource::Body, "next"),
+        ];
+        let results = apply_captures(
+            &mut app,
+            None,
+            &captures,
+            &response(r#"{"id":"{{prod_api_key}}","next":""}"#),
+        );
+        assert!(results.iter().all(|r| r.value.is_err()), "{results:?}");
+        let vars = &app.environments[0].variables;
+        assert_eq!(vars[0].current_value, "");
+        assert_eq!(vars[1].current_value, "");
     }
 
     #[test]
