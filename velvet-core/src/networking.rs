@@ -1,6 +1,6 @@
 use crate::models::{
-    split_url, AuthConfig, AuthType, BodyType, ClientAuthMethod, Environment, HttpMethod,
-    RequestBody, RequestState, ResponseData,
+    is_text_body, media_type, split_url, AuthConfig, AuthType, BodyType, ClientAuthMethod,
+    Environment, HttpMethod, RequestBody, RequestState, ResponseData,
 };
 use crate::resolver::{resolve_path_params, resolve_variables};
 use once_cell::sync::Lazy;
@@ -82,7 +82,7 @@ impl SendError {
             status_text: "Error".to_string(),
             body: self.to_string(),
             time_ms: self.time_ms(),
-            size_bytes: 0,
+            ..ResponseData::default()
         }
     }
 }
@@ -276,22 +276,62 @@ pub async fn send_request(
                 .unwrap_or("Unknown")
                 .to_string();
 
-            // Note: res.text() consumes the response body
-            let body = res.text().await.unwrap_or_else(|_| "".to_string());
-            let size_bytes = body.len();
-
-            Ok(ResponseData {
+            let content_type = res
+                .headers()
+                .get(reqwest::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .to_string();
+            let bytes = res.bytes().await.map(|b| b.to_vec()).unwrap_or_default();
+            Ok(response_from_bytes(
                 status,
                 status_text,
-                body,
+                content_type,
+                bytes,
                 time_ms,
-                size_bytes,
-            })
+            ))
         }
         Err(err) => Err(SendError::Network {
             message: err.to_string(),
             time_ms,
         }),
+    }
+}
+
+/// Builds the response for a body: text bodies are decoded (invalid UTF-8
+/// is replaced), binary ones keep their bytes and get a short description.
+fn response_from_bytes(
+    status: u16,
+    status_text: String,
+    content_type: String,
+    bytes: Vec<u8>,
+    time_ms: u64,
+) -> ResponseData {
+    let size_bytes = bytes.len();
+    if is_text_body(&content_type, &bytes) {
+        return ResponseData {
+            status,
+            status_text,
+            body: String::from_utf8_lossy(&bytes).into_owned(),
+            time_ms,
+            size_bytes,
+            content_type,
+            binary: None,
+        };
+    }
+    let kind = if content_type.is_empty() {
+        "binary data".to_string()
+    } else {
+        media_type(&content_type)
+    };
+    ResponseData {
+        status,
+        status_text,
+        body: format!("Binary response ({kind}, {size_bytes} bytes), not shown as text."),
+        time_ms,
+        size_bytes,
+        content_type,
+        binary: Some(std::sync::Arc::new(bytes)),
     }
 }
 
@@ -713,5 +753,33 @@ mod tests {
             err,
             SendError::MissingVariables(vec!["x".into(), "y".into()])
         );
+    }
+
+    #[test]
+    fn response_from_bytes_decodes_text_and_keeps_binary() {
+        let text = response_from_bytes(
+            200,
+            "OK".into(),
+            "application/json; charset=utf-8".into(),
+            br#"{"a":1}"#.to_vec(),
+            5,
+        );
+        assert_eq!(text.body, r#"{"a":1}"#);
+        assert_eq!(text.size_bytes, 7);
+        assert!(text.binary.is_none());
+
+        let png = vec![0x89, b'P', b'N', b'G', 0, 0xff];
+        let image = response_from_bytes(200, "OK".into(), "image/png".into(), png.clone(), 5);
+        assert_eq!(image.binary.as_deref(), Some(&png));
+        assert_eq!(image.size_bytes, 6);
+        assert!(image.is_image());
+        assert_eq!(
+            image.body,
+            "Binary response (image/png, 6 bytes), not shown as text."
+        );
+
+        let untyped = response_from_bytes(200, "OK".into(), String::new(), vec![0xff, 0xfe], 5);
+        assert!(untyped.binary.is_some());
+        assert!(!untyped.is_image());
     }
 }

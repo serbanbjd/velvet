@@ -341,7 +341,7 @@ mod tests {
                 status_text: "OK".to_string(),
                 body,
                 time_ms: 1,
-                size_bytes: 0,
+                ..ResponseData::default()
             });
             req
         };

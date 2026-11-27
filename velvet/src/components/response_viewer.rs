@@ -1,4 +1,4 @@
-use crate::engine::models::Workspace;
+use crate::engine::models::{media_type, Workspace};
 use crate::icons::*;
 use crate::theme;
 use dioxus::document::eval;
@@ -49,6 +49,16 @@ pub fn ResponseViewer(on_resize: EventHandler<MouseEvent>) -> Element {
     let response = selected_tab
         .as_ref()
         .and_then(|t| t.request.response.clone());
+    // Images are shown as images in Pretty and Preview; Raw keeps the text.
+    let image_src = response.as_ref().and_then(|res| {
+        use base64::Engine as _;
+        let bytes = res.binary.as_ref().filter(|_| res.is_image())?;
+        Some(format!(
+            "data:{};base64,{}",
+            media_type(&res.content_type),
+            base64::engine::general_purpose::STANDARD.encode(bytes.as_slice())
+        ))
+    });
     let is_loading = selected_tab
         .as_ref()
         .map(|t| t.request.is_loading)
@@ -160,6 +170,10 @@ pub fn ResponseViewer(on_resize: EventHandler<MouseEvent>) -> Element {
                     div { class: "h-full flex items-center justify-center gap-3 font-sans text-sm text-slate-400",
                         span { class: "size-5 rounded-full border-2 border-accent/30 border-t-accent animate-spin" }
                         "Sending request…"
+                    }
+                } else if let (Some(src), false) = (&image_src, *active_mode.read() == "Raw") {
+                    div { class: "h-full flex items-center justify-center p-4 bg-canvas",
+                        img { class: "max-w-full max-h-full object-contain", src: "{src}", alt: "Response image" }
                     }
                 } else if let Some(res) = &response {
                     match *active_mode.read() {
