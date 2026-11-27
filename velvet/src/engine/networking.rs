@@ -1,6 +1,6 @@
 use crate::engine::models::{
     split_url, AuthConfig, AuthType, BodyType, ClientAuthMethod, Environment, HttpMethod,
-    RequestState, ResponseData,
+    RequestBody, RequestState, ResponseData,
 };
 use crate::engine::resolver::{resolve_path_params, resolve_variables};
 use once_cell::sync::Lazy;
@@ -209,392 +209,10 @@ pub async fn send_request(
     req: RequestState,
     active_env: Option<Environment>,
 ) -> ResponseData {
-    let resolved_url = match resolve_request_url(&req.url, &req.path_params, active_env.as_ref()) {
-        Ok(url) => url,
+    let request_builder = match build_request(&client, &req, active_env.as_ref()).await {
+        Ok(builder) => builder,
         Err(response) => return response,
     };
-
-    let method = match req.method {
-        HttpMethod::GET => reqwest::Method::GET,
-        HttpMethod::POST => reqwest::Method::POST,
-        HttpMethod::PUT => reqwest::Method::PUT,
-        HttpMethod::DELETE => reqwest::Method::DELETE,
-        HttpMethod::PATCH => reqwest::Method::PATCH,
-    };
-
-    // Strip the query string from the URL; params are the source of truth.
-    // For backward compat, merge: req.params non-empty value wins, URL query fills in empty values,
-    // and URL-only params are appended so old saved requests keep working.
-    let (base_url, url_params) = split_url(&resolved_url);
-    let mut request_builder = client.request(method, &base_url);
-
-    let mut query_params: Vec<(String, String)> = Vec::new();
-    let mut seen_keys: Vec<String> = Vec::new();
-
-    for (k, v) in &req.params {
-        if k.is_empty() {
-            continue;
-        }
-        let resolved_k = match resolve_variables(k, active_env.as_ref()) {
-            Ok(val) => val,
-            Err(missing) => {
-                return ResponseData {
-                    status: 0,
-                    status_text: "Error".to_string(),
-                    body: format!(
-                        "Request failed: the following variables are not defined: {}",
-                        missing.join(", ")
-                    ),
-                    time_ms: 0,
-                    size_bytes: 0,
-                };
-            }
-        };
-        // When params tab has an empty value, fall back to the value in the URL query string.
-        let effective_v = if v.is_empty() {
-            url_params
-                .iter()
-                .find(|(uk, _)| uk == k)
-                .map(|(_, uv)| uv.as_str())
-                .unwrap_or("")
-                .to_string()
-        } else {
-            v.clone()
-        };
-        let resolved_v = match resolve_variables(&effective_v, active_env.as_ref()) {
-            Ok(val) => val,
-            Err(missing) => {
-                return ResponseData {
-                    status: 0,
-                    status_text: "Error".to_string(),
-                    body: format!(
-                        "Request failed: the following variables are not defined: {}",
-                        missing.join(", ")
-                    ),
-                    time_ms: 0,
-                    size_bytes: 0,
-                };
-            }
-        };
-        seen_keys.push(resolved_k.clone());
-        query_params.push((resolved_k, resolved_v));
-    }
-
-    // Include URL-only params not already handled via req.params (backward compat for old saves).
-    for (k, v) in &url_params {
-        if k.is_empty() || seen_keys.iter().any(|sk| sk == k) {
-            continue;
-        }
-        let resolved_k = match resolve_variables(k, active_env.as_ref()) {
-            Ok(val) => val,
-            Err(missing) => {
-                return ResponseData {
-                    status: 0,
-                    status_text: "Error".to_string(),
-                    body: format!(
-                        "Request failed: the following variables are not defined: {}",
-                        missing.join(", ")
-                    ),
-                    time_ms: 0,
-                    size_bytes: 0,
-                };
-            }
-        };
-        let resolved_v = match resolve_variables(v, active_env.as_ref()) {
-            Ok(val) => val,
-            Err(missing) => {
-                return ResponseData {
-                    status: 0,
-                    status_text: "Error".to_string(),
-                    body: format!(
-                        "Request failed: the following variables are not defined: {}",
-                        missing.join(", ")
-                    ),
-                    time_ms: 0,
-                    size_bytes: 0,
-                };
-            }
-        };
-        query_params.push((resolved_k, resolved_v));
-    }
-
-    if !query_params.is_empty() {
-        request_builder = request_builder.query(&query_params);
-    }
-
-    for (k, v) in &req.headers {
-        if (req.body.body_type == BodyType::Multipart || req.body.body_type == BodyType::UrlEncoded)
-            && k.to_lowercase() == "content-type"
-        {
-            continue;
-        }
-
-        // Skip common authentication headers if a dedicated Auth type is active to avoid conflicts
-        if !matches!(req.auth.auth_type, AuthType::None | AuthType::Inherit) {
-            let k_lower = k.to_lowercase();
-            if k_lower == "authorization" || k_lower == "authentication" {
-                continue;
-            }
-        }
-
-        let resolved_k = match resolve_variables(k, active_env.as_ref()) {
-            Ok(val) => val,
-            Err(missing) => {
-                return ResponseData {
-                    status: 0,
-                    status_text: "Error".to_string(),
-                    body: format!(
-                        "Request failed: the following variables are not defined: {}",
-                        missing.join(", ")
-                    ),
-                    time_ms: 0,
-                    size_bytes: 0,
-                };
-            }
-        };
-        let resolved_v = match resolve_variables(v, active_env.as_ref()) {
-            Ok(val) => val,
-            Err(missing) => {
-                return ResponseData {
-                    status: 0,
-                    status_text: "Error".to_string(),
-                    body: format!(
-                        "Request failed: the following variables are not defined: {}",
-                        missing.join(", ")
-                    ),
-                    time_ms: 0,
-                    size_bytes: 0,
-                };
-            }
-        };
-        request_builder = request_builder.header(resolved_k, resolved_v);
-    }
-
-    match req.auth.auth_type {
-        AuthType::Bearer => {
-            let token = match resolve_variables(&req.auth.bearer_token, active_env.as_ref()) {
-                Ok(val) => val,
-                Err(missing) => {
-                    return ResponseData {
-                        status: 0,
-                        status_text: "Error".to_string(),
-                        body: format!(
-                            "Request failed: the following variables are not defined: {}",
-                            missing.join(", ")
-                        ),
-                        time_ms: 0,
-                        size_bytes: 0,
-                    };
-                }
-            };
-            request_builder = request_builder.bearer_auth(token);
-        }
-        AuthType::Basic => {
-            let user = match resolve_variables(&req.auth.basic_username, active_env.as_ref()) {
-                Ok(val) => val,
-                Err(missing) => {
-                    return ResponseData {
-                        status: 0,
-                        status_text: "Error".to_string(),
-                        body: format!(
-                            "Request failed: the following variables are not defined: {}",
-                            missing.join(", ")
-                        ),
-                        time_ms: 0,
-                        size_bytes: 0,
-                    };
-                }
-            };
-            let pass = match resolve_variables(&req.auth.basic_password, active_env.as_ref()) {
-                Ok(val) => val,
-                Err(missing) => {
-                    return ResponseData {
-                        status: 0,
-                        status_text: "Error".to_string(),
-                        body: format!(
-                            "Request failed: the following variables are not defined: {}",
-                            missing.join(", ")
-                        ),
-                        time_ms: 0,
-                        size_bytes: 0,
-                    };
-                }
-            };
-            request_builder = request_builder.basic_auth(user, Some(pass));
-        }
-        AuthType::ClientCredentials => {
-            match fetch_client_credentials_token(&client, &req.auth, active_env.as_ref()).await {
-                Ok(token) => request_builder = request_builder.bearer_auth(token),
-                Err(response) => return response,
-            }
-        }
-        // Callers resolve Inherit to the collection's auth (see
-        // `variables::request_auth`); one left over sends nothing.
-        AuthType::None | AuthType::Inherit => {}
-    }
-
-    match &req.body.body_type {
-        BodyType::Multipart => {
-            let mut form = reqwest::multipart::Form::new();
-            for field in &req.body.multipart_fields {
-                let resolved_k = match resolve_variables(&field.key, active_env.as_ref()) {
-                    Ok(val) => val,
-                    Err(missing) => {
-                        return ResponseData {
-                            status: 0,
-                            status_text: "Error".to_string(),
-                            body: format!(
-                                "Request failed: the following variables are not defined: {}",
-                                missing.join(", ")
-                            ),
-                            time_ms: 0,
-                            size_bytes: 0,
-                        };
-                    }
-                };
-                let resolved_v = match resolve_variables(&field.value, active_env.as_ref()) {
-                    Ok(val) => val,
-                    Err(missing) => {
-                        return ResponseData {
-                            status: 0,
-                            status_text: "Error".to_string(),
-                            body: format!(
-                                "Request failed: the following variables are not defined: {}",
-                                missing.join(", ")
-                            ),
-                            time_ms: 0,
-                            size_bytes: 0,
-                        };
-                    }
-                };
-
-                if field.is_file {
-                    match std::fs::read(&resolved_v) {
-                        Ok(bytes) => {
-                            let filename = std::path::Path::new(&resolved_v)
-                                .file_name()
-                                .and_then(|n| n.to_str())
-                                .unwrap_or("file")
-                                .to_string();
-                            form = form.part(
-                                resolved_k,
-                                reqwest::multipart::Part::bytes(bytes).file_name(filename),
-                            );
-                        }
-                        Err(e) => {
-                            return ResponseData {
-                                status: 0,
-                                status_text: "Error".to_string(),
-                                body: format!(
-                                    "Request failed: failed to read file '{}': {}",
-                                    resolved_v, e
-                                ),
-                                time_ms: 0,
-                                size_bytes: 0,
-                            };
-                        }
-                    }
-                } else {
-                    form = form.text(resolved_k, resolved_v);
-                }
-            }
-            request_builder = request_builder.multipart(form);
-        }
-        BodyType::UrlEncoded => {
-            let mut fields = Vec::new();
-            for (k, v) in &req.body.url_encoded_fields {
-                let resolved_k = match resolve_variables(k, active_env.as_ref()) {
-                    Ok(val) => val,
-                    Err(missing) => {
-                        return ResponseData {
-                            status: 0,
-                            status_text: "Error".to_string(),
-                            body: format!(
-                                "Request failed: the following variables are not defined: {}",
-                                missing.join(", ")
-                            ),
-                            time_ms: 0,
-                            size_bytes: 0,
-                        };
-                    }
-                };
-                let resolved_v = match resolve_variables(v, active_env.as_ref()) {
-                    Ok(val) => val,
-                    Err(missing) => {
-                        return ResponseData {
-                            status: 0,
-                            status_text: "Error".to_string(),
-                            body: format!(
-                                "Request failed: the following variables are not defined: {}",
-                                missing.join(", ")
-                            ),
-                            time_ms: 0,
-                            size_bytes: 0,
-                        };
-                    }
-                };
-                fields.push((resolved_k, resolved_v));
-            }
-            request_builder = request_builder.form(&fields);
-        }
-        BodyType::Binary => {
-            let resolved_path =
-                match resolve_variables(&req.body.binary_file_path, active_env.as_ref()) {
-                    Ok(val) => val,
-                    Err(missing) => {
-                        return ResponseData {
-                            status: 0,
-                            status_text: "Error".to_string(),
-                            body: format!(
-                                "Request failed: the following variables are not defined: {}",
-                                missing.join(", ")
-                            ),
-                            time_ms: 0,
-                            size_bytes: 0,
-                        };
-                    }
-                };
-            if !resolved_path.is_empty() {
-                match std::fs::read(&resolved_path) {
-                    Ok(bytes) => {
-                        request_builder = request_builder.body(bytes);
-                    }
-                    Err(e) => {
-                        return ResponseData {
-                            status: 0,
-                            status_text: "Error".to_string(),
-                            body: format!(
-                                "Request failed: failed to read file '{}': {}",
-                                resolved_path, e
-                            ),
-                            time_ms: 0,
-                            size_bytes: 0,
-                        };
-                    }
-                }
-            }
-        }
-        BodyType::Raw => {
-            let resolved_body = match resolve_variables(&req.body.raw_content, active_env.as_ref())
-            {
-                Ok(val) => val,
-                Err(missing) => {
-                    return ResponseData {
-                        status: 0,
-                        status_text: "Error".to_string(),
-                        body: format!(
-                            "Request failed: the following variables are not defined: {}",
-                            missing.join(", ")
-                        ),
-                        time_ms: 0,
-                        size_bytes: 0,
-                    };
-                }
-            };
-            request_builder = request_builder.body(resolved_body);
-        }
-        BodyType::None => {}
-    }
 
     let start_time = web_time::Instant::now();
     let response = request_builder.send().await;
@@ -629,6 +247,198 @@ pub async fn send_request(
             size_bytes: 0,
         },
     }
+}
+
+fn reqwest_method(method: &HttpMethod) -> reqwest::Method {
+    match method {
+        HttpMethod::GET => reqwest::Method::GET,
+        HttpMethod::POST => reqwest::Method::POST,
+        HttpMethod::PUT => reqwest::Method::PUT,
+        HttpMethod::DELETE => reqwest::Method::DELETE,
+        HttpMethod::PATCH => reqwest::Method::PATCH,
+    }
+}
+
+/// Resolves a key/value pair, failing on the first undefined variable.
+fn resolve_pair(
+    key: &str,
+    value: &str,
+    active_env: Option<&Environment>,
+) -> Result<(String, String), ResponseData> {
+    Ok((
+        resolve_or_error(key, active_env)?,
+        resolve_or_error(value, active_env)?,
+    ))
+}
+
+/// Everything needed to send `req`, with variables resolved and files read.
+async fn build_request(
+    client: &reqwest::Client,
+    req: &RequestState,
+    active_env: Option<&Environment>,
+) -> Result<reqwest::RequestBuilder, ResponseData> {
+    let resolved_url = resolve_request_url(&req.url, &req.path_params, active_env)?;
+
+    // Strip the query string from the URL; params are the source of truth.
+    let (base_url, url_params) = split_url(&resolved_url);
+    let mut builder = client.request(reqwest_method(&req.method), &base_url);
+
+    let query = query_params(&req.params, &url_params, active_env)?;
+    if !query.is_empty() {
+        builder = builder.query(&query);
+    }
+    for (key, value) in header_pairs(req, active_env)? {
+        builder = builder.header(key, value);
+    }
+    builder = apply_auth(builder, client, &req.auth, active_env).await?;
+    apply_body(builder, &req.body, active_env).await
+}
+
+/// The query string to send. For backward compatibility the params table is
+/// merged with the URL's own query: a non-empty table value wins, an empty
+/// one falls back to the URL's value, and URL-only params are appended so
+/// old saved requests keep working.
+fn query_params(
+    params: &[(String, String)],
+    url_params: &[(String, String)],
+    active_env: Option<&Environment>,
+) -> Result<Vec<(String, String)>, ResponseData> {
+    let mut query = Vec::new();
+    let mut seen_keys: Vec<String> = Vec::new();
+
+    for (k, v) in params {
+        if k.is_empty() {
+            continue;
+        }
+        let effective_v = if v.is_empty() {
+            url_params
+                .iter()
+                .find(|(uk, _)| uk == k)
+                .map(|(_, uv)| uv.as_str())
+                .unwrap_or("")
+        } else {
+            v.as_str()
+        };
+        let pair = resolve_pair(k, effective_v, active_env)?;
+        seen_keys.push(pair.0.clone());
+        query.push(pair);
+    }
+
+    for (k, v) in url_params {
+        if k.is_empty() || seen_keys.iter().any(|sk| sk == k) {
+            continue;
+        }
+        query.push(resolve_pair(k, v, active_env)?);
+    }
+    Ok(query)
+}
+
+/// The request's own headers, minus the ones a body type or auth sets.
+fn header_pairs(
+    req: &RequestState,
+    active_env: Option<&Environment>,
+) -> Result<Vec<(String, String)>, ResponseData> {
+    let form_body = matches!(
+        req.body.body_type,
+        BodyType::Multipart | BodyType::UrlEncoded
+    );
+    let auth_sets_header = !matches!(req.auth.auth_type, AuthType::None | AuthType::Inherit);
+
+    let mut headers = Vec::new();
+    for (k, v) in &req.headers {
+        let k_lower = k.to_lowercase();
+        // reqwest sets the multipart boundary / form content type itself.
+        if form_body && k_lower == "content-type" {
+            continue;
+        }
+        // Skip common authentication headers if a dedicated auth type is
+        // active, to avoid sending two.
+        if auth_sets_header && (k_lower == "authorization" || k_lower == "authentication") {
+            continue;
+        }
+        headers.push(resolve_pair(k, v, active_env)?);
+    }
+    Ok(headers)
+}
+
+async fn apply_auth(
+    builder: reqwest::RequestBuilder,
+    client: &reqwest::Client,
+    auth: &AuthConfig,
+    active_env: Option<&Environment>,
+) -> Result<reqwest::RequestBuilder, ResponseData> {
+    Ok(match auth.auth_type {
+        AuthType::Bearer => builder.bearer_auth(resolve_or_error(&auth.bearer_token, active_env)?),
+        AuthType::Basic => {
+            let user = resolve_or_error(&auth.basic_username, active_env)?;
+            let pass = resolve_or_error(&auth.basic_password, active_env)?;
+            builder.basic_auth(user, Some(pass))
+        }
+        AuthType::ClientCredentials => {
+            builder.bearer_auth(fetch_client_credentials_token(client, auth, active_env).await?)
+        }
+        // Callers resolve Inherit to the collection's auth (see
+        // `variables::request_auth`); one left over sends nothing.
+        AuthType::None | AuthType::Inherit => builder,
+    })
+}
+
+/// Reads a file for the request body without blocking the UI's executor.
+async fn read_body_file(path: &str) -> Result<Vec<u8>, ResponseData> {
+    tokio::fs::read(path).await.map_err(|e| {
+        error_response(format!(
+            "Request failed: failed to read file '{}': {}",
+            path, e
+        ))
+    })
+}
+
+async fn apply_body(
+    builder: reqwest::RequestBuilder,
+    body: &RequestBody,
+    active_env: Option<&Environment>,
+) -> Result<reqwest::RequestBuilder, ResponseData> {
+    Ok(match body.body_type {
+        BodyType::Multipart => {
+            let mut form = reqwest::multipart::Form::new();
+            for field in &body.multipart_fields {
+                let (key, value) = resolve_pair(&field.key, &field.value, active_env)?;
+                if field.is_file {
+                    let bytes = read_body_file(&value).await?;
+                    let filename = std::path::Path::new(&value)
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("file")
+                        .to_string();
+                    form = form.part(
+                        key,
+                        reqwest::multipart::Part::bytes(bytes).file_name(filename),
+                    );
+                } else {
+                    form = form.text(key, value);
+                }
+            }
+            builder.multipart(form)
+        }
+        BodyType::UrlEncoded => {
+            let fields = body
+                .url_encoded_fields
+                .iter()
+                .map(|(k, v)| resolve_pair(k, v, active_env))
+                .collect::<Result<Vec<_>, _>>()?;
+            builder.form(&fields)
+        }
+        BodyType::Binary => {
+            let path = resolve_or_error(&body.binary_file_path, active_env)?;
+            if path.is_empty() {
+                builder
+            } else {
+                builder.body(read_body_file(&path).await?)
+            }
+        }
+        BodyType::Raw => builder.body(resolve_or_error(&body.raw_content, active_env)?),
+        BodyType::None => builder,
+    })
 }
 
 #[cfg(test)]
@@ -782,5 +592,57 @@ mod tests {
         assert!(parse_token_response("not json")
             .unwrap_err()
             .contains("not valid JSON"));
+    }
+
+    fn pairs(items: &[(&str, &str)]) -> Vec<(String, String)> {
+        items
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn query_params_merge_table_and_url_query() {
+        let env = env_with(&[("id", "42")]);
+        let params = pairs(&[("id", "{{id}}"), ("page", ""), ("", "ignored")]);
+        let url_params = pairs(&[("page", "2"), ("sort", "asc"), ("id", "1")]);
+        let query = query_params(&params, &url_params, Some(&env)).unwrap();
+        assert_eq!(
+            query,
+            pairs(&[("id", "42"), ("page", "2"), ("sort", "asc")])
+        );
+    }
+
+    #[test]
+    fn query_params_error_names_the_missing_variable() {
+        let params = pairs(&[("id", "{{nope}}")]);
+        let err = query_params(&params, &[], None).unwrap_err();
+        assert_eq!(
+            err.body,
+            "Request failed: the following variables are not defined: nope"
+        );
+    }
+
+    #[test]
+    fn header_pairs_drop_headers_that_auth_and_form_bodies_set() {
+        let mut req = RequestState::new(HttpMethod::POST);
+        req.headers = pairs(&[
+            ("Authorization", "Bearer old"),
+            ("Content-Type", "text/plain"),
+            ("X-Trace", "{{trace}}"),
+        ]);
+        req.auth.auth_type = AuthType::Bearer;
+        req.body.body_type = BodyType::UrlEncoded;
+        let env = env_with(&[("trace", "abc")]);
+        let headers = header_pairs(&req, Some(&env)).unwrap();
+        assert_eq!(headers, pairs(&[("X-Trace", "abc")]));
+    }
+
+    #[test]
+    fn header_pairs_keep_authorization_without_auth_type() {
+        let mut req = RequestState::new(HttpMethod::GET);
+        req.auth.auth_type = AuthType::None;
+        req.headers = pairs(&[("Authorization", "Bearer mine")]);
+        assert_eq!(header_pairs(&req, None).unwrap(), req.headers);
     }
 }
