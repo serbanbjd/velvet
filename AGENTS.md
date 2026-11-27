@@ -39,9 +39,9 @@ Variable Resolver: Before any network call, strings must pass through the Resolv
    Everything (collections, environments, history, open tabs, window state) is saved in one
    `app_data.json`, in a data folder the user can choose (default: the platform data
    directory from the `directories` crate). All file handling lives in
-   `velvet/src/engine/persistence.rs`: where the folder is, backups on launch, setting an
+   `velvet-core/src/persistence.rs`: where the folder is, backups on launch, setting an
    unreadable file aside, and atomic writes. velvet-cli uses the same module, and talks to
-   a running app through `velvet/src/engine/control.rs`.
+   a running app through `velvet-core/src/control.rs`.
 
 Schema: Use the recursive CollectionItem enum for infinite folder nesting.
 
@@ -50,7 +50,9 @@ Atomic Saves: Use serde_json and ensure file writes are atomic to prevent corrup
 5. Coding Style
    Component Structure: One component per file in src/components/.
 
-Logic Separation: Keep networking logic in src/engine/ and UI in src/components/.
+Logic Separation: Keep networking, data and file logic in the `velvet-core` crate (imported
+as `engine` in the app and the CLI) and UI in `velvet/src/components/`. `velvet-core` must
+not depend on Dioxus or rfd, so the CLI and its tests build without the desktop libraries.
 
 Error Handling: Use Result and anyhow. Never unwrap() on network calls; display errors in the UI response pane.
 
@@ -65,7 +67,7 @@ manual review too, and update it when a kind of finding keeps getting rejected.
 Every PR must also pass the `Rust checks` workflow: `cargo fmt --all --check`,
 `cargo clippy --workspace --all-targets --locked -- -D warnings` and
 `cargo test --workspace --locked`. It is the only check that compiles `velvet-cli`, which
-shares `velvet/src/engine`, so run all three locally before pushing. Code inside `rsx!`
+depends on `velvet-core`, so run all three locally before pushing. Code inside `rsx!`
 is not touched by `cargo fmt`; `dx fmt` formats it if you want.
 
 # Stacked pull requests
@@ -82,7 +84,7 @@ the stack merges bottom-up.
 - Do not stack a small fix. One focused PR is still the default for small work.
 - Typical layers for a Velvet feature, bottom to top:
   1. refactor or preparation with no behaviour change,
-  2. `velvet/src/engine` (models, persistence, networking) with its unit tests,
+  2. `velvet-core` (models, persistence, networking) with its unit tests,
   3. `velvet-cli` support, if any,
   4. UI in `velvet/src/components`,
   5. docs, skills and website.

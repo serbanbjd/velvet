@@ -1,4 +1,4 @@
-use crate::engine::models::Environment;
+use crate::models::Environment;
 
 /// How deep a variable may reference other variables before resolution
 /// gives up; also what stops `a = {{b}}`, `b = {{a}}` from looping forever.
@@ -139,7 +139,7 @@ pub fn resolve_path_params(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::engine::models::EnvVariable;
+    use crate::models::EnvVariable;
 
     fn env(vars: &[(&str, &str)]) -> Environment {
         let mut env = Environment::new("test");

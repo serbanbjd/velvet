@@ -5,9 +5,7 @@
 //! (Postman's precedence), so environments can still switch e.g. prod and
 //! staging. Drafts only see the active environment.
 
-use crate::engine::models::{
-    AppData, AuthConfig, AuthType, CollectionItem, EnvVariable, Environment,
-};
+use crate::models::{AppData, AuthConfig, AuthType, CollectionItem, EnvVariable, Environment};
 
 /// Where a variable is defined: an environment or a collection, by index
 /// into `AppData::environments` / `AppData::collections`.

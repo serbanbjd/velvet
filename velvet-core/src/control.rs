@@ -20,7 +20,7 @@
 //! needed. On other platforms there is no live mode and the CLI writes the
 //! data file directly.
 
-use crate::engine::models::{AppData, CollectionItem, Environment, RequestState, WorkspaceEntry};
+use crate::models::{AppData, CollectionItem, Environment, RequestState, WorkspaceEntry};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::PathBuf;
@@ -200,7 +200,7 @@ pub fn serve_request(
         return (response, None);
     }
     if let Some(path) = &data_file {
-        crate::engine::persistence::save_app_data_to(path, &mirror.data);
+        crate::persistence::save_app_data_to(path, &mirror.data);
     }
     mirror.puts += 1;
     let event = WindowEvent::Apply {
@@ -371,7 +371,7 @@ mod unix {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::engine::models::Environment;
+    use crate::models::Environment;
 
     #[test]
     fn put_applies_only_at_the_current_revision() {

@@ -1,8 +1,8 @@
-use crate::engine::models::{
+use crate::models::{
     split_url, AuthConfig, AuthType, BodyType, ClientAuthMethod, Environment, HttpMethod,
     RequestBody, RequestState, ResponseData,
 };
-use crate::engine::resolver::{resolve_path_params, resolve_variables};
+use crate::resolver::{resolve_path_params, resolve_variables};
 use once_cell::sync::Lazy;
 use std::collections::HashMap;
 use std::sync::Mutex;

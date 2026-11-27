@@ -1,4 +1,4 @@
-use crate::engine::models::{
+use crate::models::{
     AuthConfig, AuthType, BodyType, CollectionItem, EnvVariable, HttpMethod, MultipartField,
     RequestBody, RequestState,
 };
@@ -748,7 +748,7 @@ fn repair_json(input: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::engine::models::{BodyType, CollectionItem};
+    use crate::models::{BodyType, CollectionItem};
 
     #[test]
     fn test_parse_multipart_openapi() {

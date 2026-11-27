@@ -4,7 +4,8 @@ use dioxus::prelude::*;
 
 mod cli_install;
 mod components;
-mod engine;
+// The engine lives in its own crate; `crate::engine::...` paths resolve here.
+use velvet_core as engine;
 mod icons;
 mod links;
 mod live_control;

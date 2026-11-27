@@ -7,7 +7,7 @@
 //! `backups/`, and a file that fails to parse is set aside instead of being
 //! overwritten.
 
-use crate::engine::models::AppData;
+use crate::models::AppData;
 use once_cell::sync::Lazy;
 use std::path::{Path, PathBuf};
 use std::sync::RwLock;
@@ -333,7 +333,7 @@ mod tests {
 
     #[test]
     fn app_data_json_cuts_long_history_bodies_only() {
-        use crate::engine::models::{HttpMethod, RequestState, ResponseData, WorkspaceEntry};
+        use crate::models::{HttpMethod, RequestState, ResponseData, WorkspaceEntry};
         let entry = |body: String| {
             let mut req = RequestState::new(HttpMethod::GET);
             req.response = Some(ResponseData {
