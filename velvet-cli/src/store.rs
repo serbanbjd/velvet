@@ -122,7 +122,7 @@ impl Store {
             std::fs::create_dir_all(parent)
                 .with_context(|| format!("could not create {}", parent.display()))?;
         }
-        let json = serde_json::to_string_pretty(&self.data)?;
+        let json = persistence::app_data_json(&self.data)?;
         persistence::write_atomically(&self.path, json.as_bytes())
             .with_context(|| format!("could not write {}", self.path.display()))
     }

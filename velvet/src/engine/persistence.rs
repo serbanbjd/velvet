@@ -85,10 +85,7 @@ pub fn set_data_dir(dir: &Path, data: Option<&AppData>) -> anyhow::Result<()> {
         if has_app_data(dir) {
             snapshot(&dir.join(DATA_FILE_NAME))?;
         }
-        write_atomically(
-            &dir.join(DATA_FILE_NAME),
-            serde_json::to_string_pretty(data)?.as_bytes(),
-        )?;
+        write_atomically(&dir.join(DATA_FILE_NAME), app_data_json(data)?.as_bytes())?;
     }
     let settings_path = settings_file_path()
         .ok_or_else(|| anyhow::anyhow!("No config directory on this system"))?;
@@ -191,10 +188,66 @@ pub fn load_app_data() -> AppData {
     }
 }
 
+/// History responses longer than this are cut when saved, so a few large
+/// responses don't make every save of the data file slow.
+pub const HISTORY_BODY_SAVE_LIMIT: usize = 64 * 1024;
+
+const TRUNCATED_NOTE: &str = "\n\n[Velvet saved only the first 64 KB of this response]";
+
+/// Cuts `body` to [`HISTORY_BODY_SAVE_LIMIT`] bytes (at a character
+/// boundary) and notes that it was cut. Returns whether it changed.
+fn truncate_history_body(body: &mut String) -> bool {
+    if body.len() <= HISTORY_BODY_SAVE_LIMIT {
+        return false;
+    }
+    let mut end = HISTORY_BODY_SAVE_LIMIT;
+    while !body.is_char_boundary(end) {
+        end -= 1;
+    }
+    body.truncate(end);
+    body.push_str(TRUNCATED_NOTE);
+    true
+}
+
+/// The data file's contents for `data`: pretty JSON, with long history
+/// responses cut (see [`HISTORY_BODY_SAVE_LIMIT`]). The data in memory keeps
+/// the full responses until the app quits.
+pub fn app_data_json(data: &AppData) -> serde_json::Result<String> {
+    let mut value = serde_json::to_value(data)?;
+    trim_history(value.get_mut("history"));
+    // Other workspaces are stored whole, each with its own history.
+    if let Some(others) = value
+        .get_mut("other_workspaces")
+        .and_then(|w| w.as_array_mut())
+    {
+        for workspace in others {
+            trim_history(workspace.get_mut("history"));
+        }
+    }
+    serde_json::to_string_pretty(&value)
+}
+
+fn trim_history(history: Option<&mut serde_json::Value>) {
+    let Some(entries) = history.and_then(|h| h.as_array_mut()) else {
+        return;
+    };
+    for entry in entries {
+        let Some(body) = entry.get_mut("response").and_then(|r| r.get_mut("body")) else {
+            continue;
+        };
+        if let Some(text) = body.as_str() {
+            let mut text = text.to_string();
+            if truncate_history_body(&mut text) {
+                *body = serde_json::Value::String(text);
+            }
+        }
+    }
+}
+
 /// Saves to a path captured earlier, so a save queued before the data
 /// folder changed doesn't land in the new folder.
 pub fn save_app_data_to(path: &Path, data: &AppData) {
-    if let Ok(json) = serde_json::to_string_pretty(data) {
+    if let Ok(json) = app_data_json(data) {
         let _ = write_atomically(path, json.as_bytes());
     }
 }
@@ -276,5 +329,48 @@ mod tests {
             ]
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn app_data_json_cuts_long_history_bodies_only() {
+        use crate::engine::models::{HttpMethod, RequestState, ResponseData, WorkspaceEntry};
+        let entry = |body: String| {
+            let mut req = RequestState::new(HttpMethod::GET);
+            req.response = Some(ResponseData {
+                status: 200,
+                status_text: "OK".to_string(),
+                body,
+                time_ms: 1,
+                size_bytes: 0,
+            });
+            req
+        };
+        // 'é' is two bytes, so the limit falls inside a character.
+        let long = format!("a{}", "é".repeat(HISTORY_BODY_SAVE_LIMIT));
+        let data = AppData {
+            history: vec![entry(long.clone()), entry("short".to_string())],
+            other_workspaces: vec![WorkspaceEntry {
+                id: "w2".to_string(),
+                name: "Other".to_string(),
+                collections: vec![],
+                environments: vec![],
+                history: vec![entry(long)],
+                tabs: vec![],
+                active_tab_id: 0,
+                next_tab_id: 1,
+                selected_env_index: None,
+            }],
+            ..AppData::default()
+        };
+
+        let saved: AppData = serde_json::from_str(&app_data_json(&data).unwrap()).unwrap();
+        let body = |r: &RequestState| r.response.as_ref().unwrap().body.clone();
+        let cut = body(&saved.history[0]);
+        assert!(cut.ends_with(TRUNCATED_NOTE));
+        assert!(cut.len() <= HISTORY_BODY_SAVE_LIMIT + TRUNCATED_NOTE.len());
+        assert_eq!(body(&saved.history[1]), "short");
+        assert!(body(&saved.other_workspaces[0].history[0]).ends_with(TRUNCATED_NOTE));
+        // The data in memory is untouched.
+        assert!(body(&data.history[0]).len() > HISTORY_BODY_SAVE_LIMIT);
     }
 }
