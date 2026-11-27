@@ -28,8 +28,10 @@ pub struct ResponseData {
     /// for responses saved by older versions.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub content_type: String,
-    /// Response headers, in the order received (lower-case names).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    /// Response headers, in the order received (lower-case names). Kept in
+    /// memory only, like `binary`: they can hold `Set-Cookie` session tokens,
+    /// which must not reach app_data.json.
+    #[serde(skip)]
     pub headers: Vec<(String, String)>,
     /// The raw bytes of a binary response, for previews and saving. Kept in
     /// memory only: saved tabs and history keep just the description.
@@ -1085,6 +1087,17 @@ mod tests {
         assert!(!is_text_body("image/png", b"plain"));
         assert!(!is_text_body("application/pdf", b"%PDF"));
         assert_eq!(media_type("Text/HTML; charset=utf-8"), "text/html");
+    }
+
+    #[test]
+    fn response_headers_are_not_saved() {
+        let response = ResponseData {
+            status: 200,
+            headers: vec![("set-cookie".into(), "session=abc123".into())],
+            ..ResponseData::default()
+        };
+        let json = serde_json::to_string(&response).unwrap();
+        assert!(!json.contains("abc123"), "{json}");
     }
 
     #[test]
