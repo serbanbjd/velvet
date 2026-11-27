@@ -4,7 +4,7 @@ use dioxus::prelude::*;
 
 #[component]
 pub fn EnvironmentModal(on_close: EventHandler<()>, on_create: EventHandler<String>) -> Element {
-    let mut name = use_signal(|| String::new());
+    let mut name = use_signal(String::new);
 
     let handle_submit = move |_: MouseEvent| {
         let trimmed_name = name.read().trim().to_string();

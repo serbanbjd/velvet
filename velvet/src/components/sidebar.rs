@@ -25,10 +25,10 @@ pub fn Sidebar(on_resize: EventHandler<MouseEvent>) -> Element {
     let mut workspace = use_context::<Signal<Workspace>>();
     let mut ws_dropdown_open = use_signal(|| false);
     let mut is_creating_workspace = use_signal(|| false);
-    let mut new_workspace_name = use_signal(|| String::new());
+    let mut new_workspace_name = use_signal(String::new);
     let mut is_creating_env = use_signal(|| false);
     let mut expanded_collections: Signal<std::collections::HashSet<String>> =
-        use_signal(|| std::collections::HashSet::new());
+        use_signal(std::collections::HashSet::new);
     let mut is_creating_collection = use_signal(|| false);
     let mut is_collection_menu_open = use_signal(|| false);
     let mut is_importing_collection = use_signal(|| false);
@@ -38,7 +38,7 @@ pub fn Sidebar(on_resize: EventHandler<MouseEvent>) -> Element {
     let mut item_to_delete = use_signal(|| Option::<Vec<usize>>::None);
     let mut renaming_item = use_signal(|| Option::<Vec<usize>>::None);
     let mut move_target = use_signal(|| Option::<Vec<usize>>::None);
-    let rename_value = use_signal(|| String::new());
+    let rename_value = use_signal(String::new);
     let is_updating_collection = use_signal(|| Option::<usize>::None);
     let mut update_error = use_signal(|| Option::<String>::None);
     let mut is_creating_nested_folder = use_signal(|| Option::<(String, String)>::None);
@@ -293,7 +293,7 @@ pub fn Sidebar(on_resize: EventHandler<MouseEvent>) -> Element {
                                                 {
                                                     let mut ad = app_data.write();
                                                     let mut ws = workspace.write();
-                                                    switch_workspace(&mut *ad, &mut *ws, &entry_id);
+                                                    switch_workspace(&mut ad, &mut ws, &entry_id);
                                                 }
                                                 ws_dropdown_open.set(false);
                                             },
@@ -322,7 +322,7 @@ pub fn Sidebar(on_resize: EventHandler<MouseEvent>) -> Element {
                                                     {
                                                         let mut ad = app_data.write();
                                                         let mut ws = workspace.write();
-                                                        create_workspace(&mut *ad, &mut *ws, name);
+                                                        create_workspace(&mut ad, &mut ws, name);
                                                     }
                                                     ws_dropdown_open.set(false);
                                                     is_creating_workspace.set(false);

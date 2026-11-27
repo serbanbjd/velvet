@@ -210,7 +210,7 @@ pub fn append_to_folder(
 
 /// Replaces the saved request at `index_path`, keeping its name.
 pub fn replace_request(
-    items: &mut Vec<CollectionItem>,
+    items: &mut [CollectionItem],
     index_path: &[usize],
     request: crate::engine::models::RequestState,
 ) -> bool {

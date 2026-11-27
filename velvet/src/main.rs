@@ -137,10 +137,10 @@ enum ResizingState {
 
 #[component]
 fn App() -> Element {
-    let client = use_hook(|| reqwest::Client::new());
+    let client = use_hook(reqwest::Client::new);
     use_context_provider(|| client.clone());
 
-    let mut app_data = use_signal(|| load_app_data());
+    let mut app_data = use_signal(load_app_data);
     use_context_provider(|| app_data);
     let live_control = live_control::use_live_control(app_data);
 
@@ -305,10 +305,10 @@ fn App() -> Element {
             onmousemove: move |e| {
                 match *resizing_state.read() {
                     ResizingState::Sidebar => {
-                        workspace.write().sidebar_width = (e.client_coordinates().x as f64).clamp(200.0, 600.0);
+                        workspace.write().sidebar_width = e.client_coordinates().x.clamp(200.0, 600.0);
                     },
                     ResizingState::Response { initial_y, initial_height } => {
-                        let delta_y = e.client_coordinates().y as f64 - initial_y;
+                        let delta_y = e.client_coordinates().y - initial_y;
                         workspace.write().response_height = (initial_height - delta_y).clamp(120.0, 800.0);
                     },
                     ResizingState::None => {}
@@ -333,7 +333,7 @@ fn App() -> Element {
                         on_resize: move |e: MouseEvent| {
                             let h = workspace.read().response_height;
                             resizing_state.set(ResizingState::Response {
-                                initial_y: e.client_coordinates().y as f64,
+                                initial_y: e.client_coordinates().y,
                                 initial_height: h
                             });
                         }

@@ -193,6 +193,8 @@ enum FolderCommand {
     Create { path: String },
 }
 
+// `Add` carries a whole request; commands are parsed once per run.
+#[allow(clippy::large_enum_variant)]
 #[derive(Subcommand)]
 enum RequestCommand {
     /// Save a request at <Collection>/[Folder/...]/<Request>

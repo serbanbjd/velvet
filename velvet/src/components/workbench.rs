@@ -41,10 +41,8 @@ fn update_active(mut workspace: Signal<Workspace>, f: impl FnOnce(&mut Tab)) {
 
 /// Replaces smart quotes that macOS text substitution inserts while typing.
 fn straighten_quotes(raw: &str) -> String {
-    raw.replace('\u{201C}', "\"")
-        .replace('\u{201D}', "\"")
-        .replace('\u{2018}', "'")
-        .replace('\u{2019}', "'")
+    raw.replace(['\u{201C}', '\u{201D}'], "\"")
+        .replace(['\u{2018}', '\u{2019}'], "'")
 }
 
 /// Keeps the highlighted overlay behind the URL input scrolled with it.

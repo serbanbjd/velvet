@@ -43,7 +43,7 @@ pub fn ResponseViewer(on_resize: EventHandler<MouseEvent>) -> Element {
         .cloned();
     drop(ws_read);
     let mut active_mode = use_signal(|| "Pretty");
-    let mut search_query = use_signal(|| String::new());
+    let mut search_query = use_signal(String::new);
     let mut is_copied = use_signal(|| false);
 
     let response = selected_tab

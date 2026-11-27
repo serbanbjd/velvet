@@ -18,8 +18,8 @@ enum ImportMode {
 #[component]
 pub fn ImportModal(on_close: EventHandler<()>) -> Element {
     let mut app_data = use_context::<Signal<AppData>>();
-    let mut import_url = use_signal(|| String::new());
-    let mut import_content = use_signal(|| String::new());
+    let mut import_url = use_signal(String::new);
+    let mut import_content = use_signal(String::new);
     let mut error_message = use_signal(|| Option::<String>::None);
     let mut is_loading = use_signal(|| false);
     let mut hovered = use_signal(|| false);

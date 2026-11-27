@@ -9,7 +9,7 @@ pub fn CollectionModal(
     #[props(default = "New Collection".to_string())] title: String,
     #[props(default = "Create Collection".to_string())] button_label: String,
 ) -> Element {
-    let mut name = use_signal(|| String::new());
+    let mut name = use_signal(String::new);
 
     let handle_submit = move |_: MouseEvent| {
         let trimmed_name = name.read().trim().to_string();

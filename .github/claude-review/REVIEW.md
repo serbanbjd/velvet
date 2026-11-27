@@ -37,8 +37,8 @@ If you cannot write a concrete failure scenario, it is not a finding.
 
 ### Not findings
 
-- Formatting, naming, import order, or clippy-style lints. (`cargo fmt` and `clippy` are
-  not enforced on this repo yet, so do not report style they would catch either.)
+- Formatting, naming, import order, or clippy-style lints. (`cargo fmt --check` and
+  `clippy -D warnings` already fail the `Rust checks` workflow.)
 - Taste: "consider extracting", "could be simpler", alternative designs.
 - Speculation: "might be a problem if...", without showing the code path that gets there.
 - Problems in code the PR does not touch and does not newly depend on. (A changed caller

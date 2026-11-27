@@ -408,8 +408,10 @@ mod tests {
 
     #[test]
     fn library_leaves_tabs_and_window_alone() {
-        let mut data = AppData::default();
-        data.active_tab_id = 7;
+        let mut data = AppData {
+            active_tab_id: 7,
+            ..AppData::default()
+        };
         let mut library = Library::of(&data);
         library.collections.clear();
         library.apply_to(&mut data);

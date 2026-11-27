@@ -2,6 +2,9 @@ use crate::engine::resolver::extract_path_param_names;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
+/// Variant names are the method names as saved in `app_data.json`, so they
+/// stay upper case.
+#[allow(clippy::upper_case_acronyms)]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum HttpMethod {
     GET,
@@ -354,6 +357,9 @@ pub struct WorkspaceEntry {
     pub selected_env_index: Option<usize>,
 }
 
+// Boxing the request would change every pattern match for little gain:
+// collections hold at most a few thousand items.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum CollectionItem {
     Folder {
@@ -615,7 +621,7 @@ pub fn create_workspace(app_data: &mut AppData, workspace: &mut Workspace, name:
 }
 
 pub fn add_item_to_path(
-    items: &mut Vec<CollectionItem>,
+    items: &mut [CollectionItem],
     target_path: &str,
     current_path: &str,
     new_item: CollectionItem,
@@ -654,6 +660,100 @@ pub fn add_item_to_path(
                         target_path,
                         &next_current_path,
                         new_item,
+                    );
+                }
+            }
+        }
+    }
+    false
+}
+
+pub fn split_url(url: &str) -> (String, Vec<(String, String)>) {
+    if let Some(q_pos) = url.find('?') {
+        let base = url[..q_pos].to_string();
+        let query = &url[q_pos + 1..];
+        let params = query
+            .split('&')
+            .filter(|s| !s.is_empty())
+            .map(|segment| match segment.find('=') {
+                Some(eq) => (segment[..eq].to_string(), segment[eq + 1..].to_string()),
+                None => (segment.to_string(), String::new()),
+            })
+            .collect();
+        (base, params)
+    } else {
+        (url.to_string(), Vec::new())
+    }
+}
+
+pub fn build_url_with_params(base: &str, params: &[(String, String)]) -> String {
+    let non_empty: Vec<_> = params.iter().filter(|(k, _)| !k.is_empty()).collect();
+    if non_empty.is_empty() {
+        return base.to_string();
+    }
+    let query = non_empty
+        .iter()
+        .map(|(k, v)| {
+            if v.is_empty() {
+                k.clone()
+            } else {
+                format!("{}={}", k, v)
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("&");
+    format!("{}?{}", base, query)
+}
+
+pub fn update_request_name_at_path(
+    items: &mut [CollectionItem],
+    folder_path: &str,
+    current_path: &str,
+    old_req_name: &str,
+    new_req_name: &str,
+) -> bool {
+    let mut parts = folder_path
+        .strip_prefix(if current_path.is_empty() {
+            ""
+        } else {
+            current_path
+        })
+        .unwrap_or(folder_path)
+        .trim_start_matches('/')
+        .splitn(2, '/');
+    let next_folder = parts.next().unwrap_or("");
+    let remaining_path = parts.next().unwrap_or("");
+
+    for item in items.iter_mut() {
+        if let CollectionItem::Folder {
+            name,
+            items: folder_items,
+            ..
+        } = item
+        {
+            if name == next_folder {
+                if remaining_path.is_empty() {
+                    for child in folder_items.iter_mut() {
+                        if let CollectionItem::Request(n, r) = child {
+                            if *n == old_req_name {
+                                *n = new_req_name.to_string();
+                                r.name = new_req_name.to_string();
+                                return true;
+                            }
+                        }
+                    }
+                } else {
+                    let next_current_path = if current_path.is_empty() {
+                        name.clone()
+                    } else {
+                        format!("{}/{}", current_path, name)
+                    };
+                    return update_request_name_at_path(
+                        folder_items,
+                        folder_path,
+                        &next_current_path,
+                        old_req_name,
+                        new_req_name,
                     );
                 }
             }
@@ -737,14 +837,16 @@ mod tests {
 
     #[test]
     fn app_data_tab_fields_roundtrip() {
-        let mut data = AppData::default();
-        data.tabs = vec![Tab {
-            id: 3,
-            collection_ref: None,
-            request: RequestState::new(HttpMethod::POST),
-        }];
-        data.active_tab_id = 3;
-        data.next_tab_id = 4;
+        let data = AppData {
+            tabs: vec![Tab {
+                id: 3,
+                collection_ref: None,
+                request: RequestState::new(HttpMethod::POST),
+            }],
+            active_tab_id: 3,
+            next_tab_id: 4,
+            ..AppData::default()
+        };
 
         let json = serde_json::to_string(&data).unwrap();
         let loaded: AppData = serde_json::from_str(&json).unwrap();
@@ -790,7 +892,7 @@ mod tests {
         });
 
         // Exercise the actual stripping lambda used in switch_workspace / create_workspace
-        let stripped: Vec<Tab> = vec![tab]
+        let stripped: Vec<Tab> = [tab]
             .iter()
             .map(|t| {
                 let mut t = t.clone();
@@ -866,98 +968,4 @@ mod tests {
 
         assert_eq!(workspace.tabs.len(), 2);
     }
-}
-
-pub fn split_url(url: &str) -> (String, Vec<(String, String)>) {
-    if let Some(q_pos) = url.find('?') {
-        let base = url[..q_pos].to_string();
-        let query = &url[q_pos + 1..];
-        let params = query
-            .split('&')
-            .filter(|s| !s.is_empty())
-            .map(|segment| match segment.find('=') {
-                Some(eq) => (segment[..eq].to_string(), segment[eq + 1..].to_string()),
-                None => (segment.to_string(), String::new()),
-            })
-            .collect();
-        (base, params)
-    } else {
-        (url.to_string(), Vec::new())
-    }
-}
-
-pub fn build_url_with_params(base: &str, params: &[(String, String)]) -> String {
-    let non_empty: Vec<_> = params.iter().filter(|(k, _)| !k.is_empty()).collect();
-    if non_empty.is_empty() {
-        return base.to_string();
-    }
-    let query = non_empty
-        .iter()
-        .map(|(k, v)| {
-            if v.is_empty() {
-                k.clone()
-            } else {
-                format!("{}={}", k, v)
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("&");
-    format!("{}?{}", base, query)
-}
-
-pub fn update_request_name_at_path(
-    items: &mut Vec<CollectionItem>,
-    folder_path: &str,
-    current_path: &str,
-    old_req_name: &str,
-    new_req_name: &str,
-) -> bool {
-    let mut parts = folder_path
-        .strip_prefix(if current_path.is_empty() {
-            ""
-        } else {
-            current_path
-        })
-        .unwrap_or(folder_path)
-        .trim_start_matches('/')
-        .splitn(2, '/');
-    let next_folder = parts.next().unwrap_or("");
-    let remaining_path = parts.next().unwrap_or("");
-
-    for item in items.iter_mut() {
-        if let CollectionItem::Folder {
-            name,
-            items: folder_items,
-            ..
-        } = item
-        {
-            if name == next_folder {
-                if remaining_path.is_empty() {
-                    for child in folder_items.iter_mut() {
-                        if let CollectionItem::Request(n, r) = child {
-                            if *n == old_req_name {
-                                *n = new_req_name.to_string();
-                                r.name = new_req_name.to_string();
-                                return true;
-                            }
-                        }
-                    }
-                } else {
-                    let next_current_path = if current_path.is_empty() {
-                        name.clone()
-                    } else {
-                        format!("{}/{}", current_path, name)
-                    };
-                    return update_request_name_at_path(
-                        folder_items,
-                        folder_path,
-                        &next_current_path,
-                        old_req_name,
-                        new_req_name,
-                    );
-                }
-            }
-        }
-    }
-    false
 }

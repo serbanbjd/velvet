@@ -164,8 +164,7 @@ mod tests {
     use super::*;
 
     fn app() -> AppData {
-        let mut app = AppData::default();
-        app.collections = vec![
+        let collections = vec![
             CollectionItem::Folder {
                 name: "Users".to_string(),
                 items: vec![],
@@ -191,8 +190,11 @@ mod tests {
         let mut env = Environment::new("Prod");
         env.is_active = true;
         env.variables = vec![EnvVariable::new("token", "from-env")];
-        app.environments = vec![env];
-        app
+        AppData {
+            collections,
+            environments: vec![env],
+            ..AppData::default()
+        }
     }
 
     fn cref(folder: &str) -> (String, String) {
