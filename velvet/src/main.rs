@@ -156,12 +156,25 @@ enum ResizingState {
 
 #[component]
 fn App() -> Element {
-    let client = use_hook(reqwest::Client::new);
+    // Responses' cookies are kept per workspace and sent back on later
+    // requests (see engine::cookies).
+    let cookie_jar = use_hook(|| std::sync::Arc::new(velvet_core::cookies::CookieJar::new()));
+    use_context_provider(|| cookie_jar.clone());
+    let client = use_hook(|| {
+        reqwest::Client::builder()
+            .cookie_provider(cookie_jar.clone())
+            .build()
+            .unwrap_or_default()
+    });
     use_context_provider(|| client.clone());
 
     let mut app_data = use_signal(load_app_data);
     use_context_provider(|| app_data);
     let live_control = live_control::use_live_control(app_data);
+
+    use_effect(move || {
+        cookie_jar.set_workspace(&app_data.read().active_workspace_id);
+    });
 
     let mut initial_set = use_signal(|| false);
     use_effect(move || {

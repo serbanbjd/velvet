@@ -1,3 +1,4 @@
+use crate::components::cookie_manager::CookieManager;
 use crate::components::data_folder_conflict::DataFolderConflict;
 use crate::components::data_folder_settings::DataFolderSettings;
 use crate::engine::models::{AppData, ColorScheme};
@@ -19,6 +20,7 @@ pub fn SettingsMenu() -> Element {
     let mut app_data = use_context::<Signal<AppData>>();
     let mut is_open = use_signal(|| false);
     let mut conflict: Signal<Option<PathBuf>> = use_signal(|| None);
+    let mut cookies_open = use_signal(|| false);
     let current = app_data.read().color_scheme;
 
     let schemes = [
@@ -64,6 +66,20 @@ pub fn SettingsMenu() -> Element {
                         }
                     }
                     DataFolderSettings { conflict, on_close_menu: move |_| is_open.set(false) }
+                    div { class: "border-t border-edge mt-1 pt-1",
+                        button {
+                            class: theme::MENU_ITEM,
+                            onclick: move |_| {
+                                cookies_open.set(true);
+                                is_open.set(false);
+                            },
+                            CookieIcon { size: 16, class: "text-slate-400" }
+                            span { class: "flex-1 flex flex-col",
+                                span { class: "text-slate-100 font-medium", "Cookies" }
+                                span { class: "text-xs text-slate-500", "See and clear this workspace's cookies" }
+                            }
+                        }
+                    }
                     div { class: "border-t border-edge mt-1 pt-2",
                         div { class: "px-3 pb-1.5 {theme::SECTION_LABEL}", "Help" }
                         button {
@@ -96,6 +112,9 @@ pub fn SettingsMenu() -> Element {
                         span { class: "font-mono text-slate-400", title: "App version", "v{APP_VERSION}" }
                     }
                 }
+            }
+            if *cookies_open.read() {
+                CookieManager { on_close: move |_| cookies_open.set(false) }
             }
             if let Some(dir) = conflict.read().clone() {
                 DataFolderConflict { dir, on_close: move |_| conflict.set(None) }

@@ -4754,6 +4754,8 @@ checksum = "ab3f43e3283ab1488b624b44b0e988d0acea0b3214e694730a055cb6b2efa801"
 dependencies = [
  "base64",
  "bytes",
+ "cookie",
+ "cookie_store",
  "futures-core",
  "futures-util",
  "http",
@@ -6172,6 +6174,8 @@ name = "velvet-core"
 version = "0.8.0"
 dependencies = [
  "anyhow",
+ "cookie",
+ "cookie_store",
  "directories",
  "once_cell",
  "regex",
