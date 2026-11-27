@@ -1,4 +1,6 @@
-use crate::engine::models::{ApiKeyLocation, AuthConfig, AuthType, ClientAuthMethod};
+use crate::engine::models::{ApiKeyLocation, AppData, AuthConfig, AuthType, ClientAuthMethod};
+use crate::engine::oauth::{self, AuthCodeSettings, TokenStatus};
+use crate::engine::variables::request_scope;
 use crate::icons::*;
 use crate::theme;
 use dioxus::prelude::*;
@@ -15,6 +17,7 @@ pub fn auth_type_label(auth_type: &AuthType) -> &'static str {
         AuthType::Basic => "Basic Auth",
         AuthType::ApiKey => "API Key",
         AuthType::ClientCredentials => "OAuth 2.0 Client Credentials",
+        AuthType::AuthorizationCode => "OAuth 2.0 Authorization Code (PKCE)",
     }
 }
 
@@ -25,6 +28,10 @@ pub fn AuthEditor(
     auth: AuthConfig,
     allow_inherit: bool,
     on_edit: EventHandler<AuthEdit>,
+    /// The request's (or collection's) place, for resolving `{{variables}}`
+    /// when logging in with the Authorization Code grant.
+    #[props(default)]
+    collection_ref: Option<(String, String)>,
     children: Element,
 ) -> Element {
     let edit = move |f: fn(&mut AuthConfig, String), value: String| {
@@ -44,6 +51,7 @@ pub fn AuthEditor(
                         AuthType::Basic => "Basic",
                         AuthType::ApiKey => "ApiKey",
                         AuthType::ClientCredentials => "ClientCredentials",
+                        AuthType::AuthorizationCode => "AuthorizationCode",
                     },
                     onchange: move |evt| edit(
                         |a, v| {
@@ -53,6 +61,7 @@ pub fn AuthEditor(
                                 "Basic" => AuthType::Basic,
                                 "ApiKey" => AuthType::ApiKey,
                                 "ClientCredentials" => AuthType::ClientCredentials,
+                                "AuthorizationCode" => AuthType::AuthorizationCode,
                                 _ => AuthType::None,
                             }
                         },
@@ -66,6 +75,7 @@ pub fn AuthEditor(
                     option { value: "Basic", {auth_type_label(&AuthType::Basic)} }
                     option { value: "ApiKey", {auth_type_label(&AuthType::ApiKey)} }
                     option { value: "ClientCredentials", {auth_type_label(&AuthType::ClientCredentials)} }
+                    option { value: "AuthorizationCode", {auth_type_label(&AuthType::AuthorizationCode)} }
                 }
                 ChevronDown { size: 14, class: "absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none text-slate-400" }
             }
@@ -156,6 +166,9 @@ pub fn AuthEditor(
                         ChevronDown { size: 14, class: "absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none text-slate-400" }
                     }
                 },
+                AuthType::AuthorizationCode => rsx! {
+                    AuthCodeFields { auth: auth.clone(), on_edit, collection_ref: collection_ref.clone() }
+                },
                 AuthType::ClientCredentials => rsx! {
                     span { class: "text-slate-300 font-medium", "Token URL" }
                     input {
@@ -235,6 +248,169 @@ pub fn AuthEditor(
                     }
                 },
             }
+        }
+    }
+}
+
+/// Field row: label in the first grid column, input in the second.
+#[component]
+fn TextField(
+    label: &'static str,
+    value: String,
+    #[props(default)] placeholder: &'static str,
+    #[props(default)] password: bool,
+    on_input: EventHandler<String>,
+) -> Element {
+    rsx! {
+        span { class: "text-slate-300 font-medium", "{label}" }
+        input {
+            autocorrect: "off",
+            autocapitalize: "off",
+            spellcheck: false,
+            r#type: if password { "password" } else { "text" },
+            placeholder,
+            class: theme::INPUT_MONO,
+            value: "{value}",
+            oninput: move |evt| on_input.call(evt.value()),
+        }
+    }
+}
+
+#[derive(Clone, PartialEq)]
+enum Login {
+    Idle,
+    Waiting,
+    Failed(String),
+}
+
+/// Authorization Code (PKCE) settings and the Get token button, which logs
+/// in through the browser. The token is kept in memory and sent as Bearer.
+#[component]
+fn AuthCodeFields(
+    auth: AuthConfig,
+    on_edit: EventHandler<AuthEdit>,
+    collection_ref: Option<(String, String)>,
+) -> Element {
+    let app_data = use_context::<Signal<AppData>>();
+    let client = use_context::<reqwest::Client>();
+    let mut login = use_signal(|| Login::Idle);
+    // Bumped after a login so the token status below is read again.
+    let mut logins = use_signal(|| 0u32);
+    let edit = move |f: fn(&mut AuthConfig, String), value: String| {
+        on_edit.call(Box::new(move |a: &mut AuthConfig| f(a, value)))
+    };
+
+    let _ = logins.read();
+    let scope = request_scope(&app_data.read(), collection_ref.as_ref());
+    let settings = AuthCodeSettings::resolve(&auth, scope.as_ref());
+    let status = match &settings {
+        Ok(settings) => match oauth::token_status(settings) {
+            TokenStatus::None => "No token yet".to_string(),
+            TokenStatus::Valid { expires_in: None } => "Token ready".to_string(),
+            TokenStatus::Valid {
+                expires_in: Some(left),
+            } => {
+                let minutes = left.as_secs().div_ceil(60);
+                format!(
+                    "Token ready, expires in {minutes} minute{}",
+                    if minutes == 1 { "" } else { "s" }
+                )
+            }
+            TokenStatus::Refreshable => {
+                "Token expired; it will be refreshed on the next send".to_string()
+            }
+            TokenStatus::Expired => "Token expired; get a new one".to_string(),
+        },
+        Err(reason) => format!("Can't log in yet: {reason}"),
+    };
+    let ready = settings.is_ok();
+    let waiting = *login.read() == Login::Waiting;
+
+    let get_token = move |_| {
+        let Ok(settings) = settings.clone() else {
+            return;
+        };
+        let client = client.clone();
+        login.set(Login::Waiting);
+        spawn(async move {
+            let result = oauth::authorize(&client, &settings, |url| {
+                if let Err(err) = webbrowser::open(url) {
+                    eprintln!("Failed to open the browser: {err}");
+                }
+            })
+            .await;
+            login.set(match result {
+                Ok(()) => Login::Idle,
+                Err(reason) => Login::Failed(reason),
+            });
+            *logins.write() += 1;
+        });
+    };
+
+    rsx! {
+        TextField {
+            label: "Authorization URL",
+            value: auth.ac_auth_url.clone(),
+            placeholder: "https://auth.example.com/authorize",
+            on_input: move |v| edit(|a, v| a.ac_auth_url = v, v),
+        }
+        TextField {
+            label: "Token URL",
+            value: auth.cc_token_url.clone(),
+            placeholder: "https://auth.example.com/oauth/token",
+            on_input: move |v| edit(|a, v| a.cc_token_url = v, v),
+        }
+        TextField {
+            label: "Client ID",
+            value: auth.cc_client_id.clone(),
+            on_input: move |v| edit(|a, v| a.cc_client_id = v, v),
+        }
+        TextField {
+            label: "Client Secret",
+            value: auth.cc_client_secret.clone(),
+            placeholder: "Optional",
+            password: true,
+            on_input: move |v| edit(|a, v| a.cc_client_secret = v, v),
+        }
+        TextField {
+            label: "Scope",
+            value: auth.cc_scope.clone(),
+            placeholder: "Optional, space-separated",
+            on_input: move |v| edit(|a, v| a.cc_scope = v, v),
+        }
+        TextField {
+            label: "Audience",
+            value: auth.cc_audience.clone(),
+            placeholder: "Optional",
+            on_input: move |v| edit(|a, v| a.cc_audience = v, v),
+        }
+        span { class: "text-slate-300 font-medium", "Access token" }
+        div { class: "flex flex-wrap items-center gap-3",
+            button {
+                class: "{theme::BUTTON_SECONDARY} h-9",
+                disabled: !ready || waiting,
+                onclick: get_token,
+                if waiting {
+                    span { class: "size-4 rounded-full border-2 border-slate-500/40 border-t-slate-200 animate-spin" }
+                    "Waiting for the browser"
+                } else {
+                    "Get token"
+                    ExternalLink { size: 14 }
+                }
+            }
+            span { class: "text-xs text-slate-400", "{status}" }
+        }
+        if let Login::Failed(reason) = &*login.read() {
+            span {}
+            p { class: "flex items-start gap-2 text-xs text-rose-300 whitespace-pre-wrap break-words",
+                AlertCircle { size: 14, class: "shrink-0 mt-px" }
+                "{reason}"
+            }
+        }
+        span {}
+        p { class: "flex items-start gap-2 text-xs text-slate-500",
+            Info { size: 14, class: "shrink-0 mt-px" }
+            "Get token opens the login page in your browser, which sends you back to Velvet on 127.0.0.1. Register http://127.0.0.1/callback as a redirect URI (any port) with your provider. Tokens stay in memory until Velvet quits and are refreshed automatically when the provider sends a refresh token."
         }
     }
 }

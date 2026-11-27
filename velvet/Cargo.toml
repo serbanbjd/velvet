@@ -6,6 +6,7 @@ edition = "2021"
 [dependencies]
 velvet-core = { path = "../velvet-core" }
 base64 = "0.22"
+webbrowser = "1.2"
 dioxus = { version = "0.7.9", features = ["desktop"] }
 tokio = { version = "1", features = ["sync", "time"] }
 reqwest = { version = "0.13.2", default-features = false, features = ["json", "rustls", "query", "multipart", "form"] }

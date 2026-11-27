@@ -606,6 +606,9 @@
   .flex-col {
     flex-direction: column;
   }
+  .flex-wrap {
+    flex-wrap: wrap;
+  }
   .items-center {
     align-items: center;
   }
@@ -785,6 +788,12 @@
       border-color: color-mix(in oklab, var(--color-sky-500) 30%, transparent);
     }
   }
+  .border-slate-500\/40 {
+    border-color: color-mix(in srgb, oklch(55.4% 0.046 257.417) 40%, transparent);
+    @supports (color: color-mix(in lab, red, red)) {
+      border-color: color-mix(in oklab, var(--color-slate-500) 40%, transparent);
+    }
+  }
   .border-transparent {
     border-color: transparent;
   }
@@ -796,6 +805,9 @@
   }
   .border-t-accent {
     border-top-color: var(--color-accent);
+  }
+  .border-t-slate-200 {
+    border-top-color: var(--color-slate-200);
   }
   .border-t-white {
     border-top-color: var(--color-white);
