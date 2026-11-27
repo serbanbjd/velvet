@@ -284,6 +284,9 @@ fn App() -> Element {
         }
     });
 
+    // Save 500 ms after the last change: typing in the URL bar changes the
+    // data on every keystroke, and only the newest pending save runs.
+    let pending_saves = use_hook(|| std::rc::Rc::new(std::cell::Cell::new(0u64)));
     use_effect(move || {
         let data = app_data.read().clone();
         // Resolve the path now: if the data folder changes in the meantime,
@@ -292,8 +295,14 @@ fn App() -> Element {
             return;
         };
         let live_control = live_control.clone();
+        let generation = pending_saves.get() + 1;
+        pending_saves.set(generation);
+        let pending_saves = pending_saves.clone();
         spawn(async move {
             tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            if pending_saves.get() != generation {
+                return;
+            }
             if !live_control.window_may_save() {
                 return;
             }
