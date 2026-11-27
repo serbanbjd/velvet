@@ -14,13 +14,66 @@ pub enum HttpMethod {
     PATCH,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct ResponseData {
     pub status: u16,
     pub status_text: String,
+    /// The body as text. For a binary response (see [`ResponseData::binary`])
+    /// a short description instead, since the bytes aren't text.
     pub body: String,
     pub time_ms: u64,
+    /// Bytes received, before any decoding.
     pub size_bytes: usize,
+    /// The `Content-Type` header, e.g. `image/png`. Empty for errors and
+    /// for responses saved by older versions.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub content_type: String,
+    /// The raw bytes of a binary response, for previews and saving. Kept in
+    /// memory only: saved tabs and history keep just the description.
+    #[serde(skip)]
+    pub binary: Option<std::sync::Arc<Vec<u8>>>,
+}
+
+impl ResponseData {
+    /// Whether the body could be shown as an image.
+    pub fn is_image(&self) -> bool {
+        self.binary.is_some() && self.content_type.starts_with("image/")
+    }
+}
+
+/// The media type of a `Content-Type` value, lower-cased and without
+/// parameters: `"Text/HTML; charset=utf-8"` gives `"text/html"`.
+pub fn media_type(content_type: &str) -> String {
+    content_type
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase()
+}
+
+/// Whether a response with this `Content-Type` and these bytes should be
+/// shown as text. Text, JSON, XML, JavaScript, YAML, CSV, forms and GraphQL
+/// are text; with no content type, any valid UTF-8 is.
+pub fn is_text_body(content_type: &str, bytes: &[u8]) -> bool {
+    let media = media_type(content_type);
+    if media.is_empty() {
+        return std::str::from_utf8(bytes).is_ok();
+    }
+    media.starts_with("text/")
+        || [
+            "json",
+            "xml",
+            "javascript",
+            "ecmascript",
+            "yaml",
+            "csv",
+            "x-www-form-urlencoded",
+            "graphql",
+            "html",
+        ]
+        .iter()
+        .any(|kind| media.contains(kind))
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -889,6 +942,7 @@ mod tests {
             body: "hello".to_string(),
             time_ms: 42,
             size_bytes: 5,
+            ..ResponseData::default()
         });
 
         // Exercise the actual stripping lambda used in switch_workspace / create_workspace
@@ -967,5 +1021,38 @@ mod tests {
         );
 
         assert_eq!(workspace.tabs.len(), 2);
+    }
+
+    #[test]
+    fn text_bodies_are_recognised_by_media_type() {
+        assert!(is_text_body("application/json", b"\xff"));
+        assert!(is_text_body("text/html; charset=utf-8", b""));
+        assert!(is_text_body("application/problem+json", b""));
+        assert!(is_text_body("", b"plain"));
+        assert!(!is_text_body("", b"\xff\xfe"));
+        assert!(!is_text_body("image/png", b"plain"));
+        assert!(!is_text_body("application/pdf", b"%PDF"));
+        assert_eq!(media_type("Text/HTML; charset=utf-8"), "text/html");
+    }
+
+    #[test]
+    fn binary_bytes_are_not_saved() {
+        let response = ResponseData {
+            status: 200,
+            content_type: "image/png".to_string(),
+            binary: Some(std::sync::Arc::new(vec![1, 2, 3])),
+            ..ResponseData::default()
+        };
+        let json = serde_json::to_string(&response).unwrap();
+        assert!(!json.contains("binary"));
+        let loaded: ResponseData = serde_json::from_str(&json).unwrap();
+        assert_eq!(loaded.content_type, "image/png");
+        assert!(loaded.binary.is_none());
+        // Responses saved before content_type existed still load.
+        let old: ResponseData = serde_json::from_str(
+            r#"{"status":200,"status_text":"OK","body":"x","time_ms":1,"size_bytes":1}"#,
+        )
+        .unwrap();
+        assert_eq!(old.content_type, "");
     }
 }
