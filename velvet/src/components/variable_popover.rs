@@ -1,4 +1,5 @@
 use crate::engine::models::{AppData, AppView, EnvVariable, Workspace};
+use crate::engine::resolver::{dynamic_description, is_dynamic_variable};
 use crate::engine::variables::{collection_index_for, lookup, variables_of_mut, VarSource};
 use crate::icons::*;
 use dioxus::prelude::*;
@@ -24,6 +25,9 @@ pub fn go_to_variable(
     collection_ref: Option<(String, String)>,
     name: &str,
 ) {
+    if is_dynamic_variable(name) {
+        return;
+    }
     let found = lookup(&app_data.read(), collection_ref.as_ref(), name).map(|info| info.source);
     let source = match found {
         Some(source) => Some(source),
@@ -87,6 +91,25 @@ pub fn VariablePopover(
     let name = hover.name.clone();
     let top = hover.top + 6.0;
     let left = hover.left.max(8.0);
+
+    if let Some(description) = dynamic_description(&name) {
+        return rsx! {
+            div {
+                class: "fixed z-[90] w-80 rounded-lg border border-edge bg-raised shadow-2xl shadow-black/50 p-3 flex flex-col gap-2 text-sm",
+                style: "left: {left}px; top: {top}px;",
+                onmouseenter: move |_| popover_hovered.set(true),
+                onmouseleave: move |_| {
+                    popover_hovered.set(false);
+                    on_close.call(());
+                },
+                div { class: "flex items-center gap-2 min-w-0",
+                    span { class: "font-mono font-semibold text-accent-ink truncate", "{{{{{name}}}}}" }
+                    span { class: "ml-auto shrink-0 px-1.5 py-0.5 rounded bg-canvas border border-edge text-[11px] text-slate-400", "Built-in" }
+                }
+                p { class: "text-slate-300", "{description}, new each time the request is sent." }
+            }
+        };
+    }
 
     rsx! {
         div {

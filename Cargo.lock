@@ -6178,6 +6178,7 @@ dependencies = [
  "cookie",
  "cookie_store",
  "directories",
+ "fastrand",
  "once_cell",
  "regex",
  "reqwest 0.13.2",

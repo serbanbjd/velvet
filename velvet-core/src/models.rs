@@ -28,6 +28,9 @@ pub struct ResponseData {
     /// for responses saved by older versions.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub content_type: String,
+    /// Response headers, in the order received (lower-case names).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub headers: Vec<(String, String)>,
     /// The raw bytes of a binary response, for previews and saving. Kept in
     /// memory only: saved tabs and history keep just the description.
     #[serde(skip)]
@@ -367,9 +370,56 @@ pub struct RequestState {
     #[serde(default)]
     pub body: RequestBody,
     pub auth: AuthConfig,
+    /// "Set variable from response" rules, applied after each response.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub captures: Vec<ResponseCapture>,
     pub response: Option<ResponseData>,
+    /// What the captures did on the last response, for the Capture tab.
+    #[serde(skip)]
+    pub capture_results: Vec<CaptureResult>,
     #[serde(skip)]
     pub is_loading: bool,
+}
+
+/// Where a [`ResponseCapture`] reads its value from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum CaptureSource {
+    /// A JSON path into the body, such as `$.data.token` or `items[0].id`.
+    #[default]
+    Body,
+    /// A response header, by name (any case).
+    Header,
+}
+
+/// Copies a value from a response into a variable, so a token or id from
+/// one request can be used by the next as `{{variable}}`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ResponseCapture {
+    pub variable: String,
+    pub source: CaptureSource,
+    /// A JSON path for [`CaptureSource::Body`], a header name for
+    /// [`CaptureSource::Header`].
+    pub path: String,
+    pub enabled: bool,
+}
+
+impl Default for ResponseCapture {
+    fn default() -> Self {
+        Self {
+            variable: String::new(),
+            source: CaptureSource::Body,
+            path: String::new(),
+            enabled: true,
+        }
+    }
+}
+
+/// The outcome of one capture: the value stored, or why there was none.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CaptureResult {
+    pub variable: String,
+    pub value: Result<String, String>,
 }
 
 impl RequestState {
@@ -383,7 +433,9 @@ impl RequestState {
             headers: Vec::new(),
             body: RequestBody::default(),
             auth: AuthConfig::inherit(),
+            captures: Vec::new(),
             response: None,
+            capture_results: Vec::new(),
             is_loading: false,
         }
     }
