@@ -128,6 +128,24 @@ fn main() {
         .launch(App);
 }
 
+/// The window's size and position in logical pixels, which is what the
+/// window is restored with on the next launch.
+fn current_window_state() -> WindowState {
+    let window = dioxus::desktop::window();
+    let scale = window.scale_factor();
+    let size = window.inner_size().to_logical::<f64>(scale);
+    let pos = window
+        .outer_position()
+        .map(|p| p.to_logical::<f64>(scale))
+        .unwrap_or(dioxus::desktop::LogicalPosition::new(0.0, 0.0));
+    WindowState {
+        width: size.width,
+        height: size.height,
+        x: pos.x,
+        y: pos.y,
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum ResizingState {
     None,
@@ -217,56 +235,53 @@ fn App() -> Element {
         }
     });
 
-    use_effect(move || {
-        // Periodically save window state and tabs
+    // Remember the window's size and position once it settles after a move
+    // or resize. Events arrive many times a second while dragging, so only
+    // the last one in a quiet 300 ms window is saved.
+    let window_events = use_hook(|| std::rc::Rc::new(std::cell::Cell::new(0u64)));
+    dioxus::desktop::use_wry_event_handler(move |event, _| {
+        use dioxus::desktop::tao::event::Event;
+        use dioxus::desktop::WindowEvent;
+        let Event::WindowEvent {
+            event: WindowEvent::Moved(_) | WindowEvent::Resized(_),
+            ..
+        } = event
+        else {
+            return;
+        };
+        let generation = window_events.get() + 1;
+        window_events.set(generation);
+        let window_events = window_events.clone();
         spawn(async move {
-            loop {
-                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-                let window = dioxus::desktop::window();
-                let size = window.inner_size();
-                let pos = window
-                    .outer_position()
-                    .map(|p| p.to_logical::<f64>(window.scale_factor()))
-                    .unwrap_or(dioxus::desktop::LogicalPosition::new(0.0, 0.0));
-
-                let new_state = WindowState {
-                    width: size.width as f64,
-                    height: size.height as f64,
-                    x: pos.x,
-                    y: pos.y,
-                };
-
-                let mut needs_update = false;
-                {
-                    let current = app_data.read();
-                    if current.window_state.as_ref() != Some(&new_state) {
-                        needs_update = true;
-                    }
-                }
-
-                if needs_update {
-                    app_data.write().window_state = Some(new_state);
-                }
-
-                // Snapshot current tabs (strip responses before persisting)
-                let (tabs_snapshot, active_tab_id, next_tab_id) = {
-                    let ws = workspace.read();
-                    (strip_responses(&ws.tabs), ws.active_tab_id, ws.next_tab_id)
-                };
-                let tabs_changed = {
-                    let current = app_data.read();
-                    current.tabs != tabs_snapshot
-                        || current.active_tab_id != active_tab_id
-                        || current.next_tab_id != next_tab_id
-                };
-                if tabs_changed {
-                    let mut data = app_data.write();
-                    data.tabs = tabs_snapshot;
-                    data.active_tab_id = active_tab_id;
-                    data.next_tab_id = next_tab_id;
-                }
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            if window_events.get() != generation {
+                return;
+            }
+            let new_state = current_window_state();
+            if app_data.peek().window_state.as_ref() != Some(&new_state) {
+                app_data.write().window_state = Some(new_state);
             }
         });
+    });
+
+    // Keep the saved tabs in step with the open ones (without responses).
+    use_effect(move || {
+        let (tabs, active_tab_id, next_tab_id) = {
+            let ws = workspace.read();
+            (strip_responses(&ws.tabs), ws.active_tab_id, ws.next_tab_id)
+        };
+        let changed = {
+            let current = app_data.peek();
+            current.tabs != tabs
+                || current.active_tab_id != active_tab_id
+                || current.next_tab_id != next_tab_id
+        };
+        if changed {
+            let mut data = app_data.write();
+            data.tabs = tabs;
+            data.active_tab_id = active_tab_id;
+            data.next_tab_id = next_tab_id;
+        }
     });
 
     use_effect(move || {
