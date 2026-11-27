@@ -7,7 +7,11 @@ use anyhow::{anyhow, bail, Result};
 use serde_json::{json, Value};
 
 pub fn segments(path: &str) -> Vec<String> {
-    path.split('/').map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect()
+    path.split('/')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .collect()
 }
 
 /// Splits a request path into its folder segments and request name.
@@ -15,14 +19,20 @@ pub fn split_request_path(path: &str) -> Result<(Vec<String>, String)> {
     let mut parts = segments(path);
     let name = parts.pop().ok_or_else(|| anyhow!("empty request path"))?;
     if parts.is_empty() {
-        bail!("'{}' needs a collection: use <Collection>/[Folder/...]/<Request>", path);
+        bail!(
+            "'{}' needs a collection: use <Collection>/[Folder/...]/<Request>",
+            path
+        );
     }
     Ok((parts, name))
 }
 
 /// Index path of the folder at `folders`, creating any that are missing.
 /// Returns whether anything was created.
-pub fn ensure_folder(items: &mut Vec<CollectionItem>, folders: &[String]) -> Result<(Vec<usize>, bool)> {
+pub fn ensure_folder(
+    items: &mut Vec<CollectionItem>,
+    folders: &[String],
+) -> Result<(Vec<usize>, bool)> {
     let mut index_path: Vec<usize> = Vec::new();
     let mut created = false;
     for segment in folders {
@@ -54,18 +64,26 @@ pub fn ensure_folder(items: &mut Vec<CollectionItem>, folders: &[String]) -> Res
 }
 
 /// Variables of the collection (top-level folder) called `name`.
-pub fn collection_variables_mut<'a>(items: &'a mut [CollectionItem], name: &str) -> Result<&'a mut Vec<EnvVariable>> {
+pub fn collection_variables_mut<'a>(
+    items: &'a mut [CollectionItem],
+    name: &str,
+) -> Result<&'a mut Vec<EnvVariable>> {
     items
         .iter_mut()
         .find_map(|item| match item {
-            CollectionItem::Folder { name: n, variables, .. } if n == name => Some(variables),
+            CollectionItem::Folder {
+                name: n, variables, ..
+            } if n == name => Some(variables),
             _ => None,
         })
         .ok_or_else(|| anyhow!("no collection named '{}'", name))
 }
 
 /// Default auth of the collection (top-level folder) called `name`.
-pub fn collection_auth_mut<'a>(items: &'a mut [CollectionItem], name: &str) -> Result<&'a mut AuthConfig> {
+pub fn collection_auth_mut<'a>(
+    items: &'a mut [CollectionItem],
+    name: &str,
+) -> Result<&'a mut AuthConfig> {
     items
         .iter_mut()
         .find_map(|item| match item {
@@ -77,11 +95,17 @@ pub fn collection_auth_mut<'a>(items: &'a mut [CollectionItem], name: &str) -> R
 
 /// The auth a request saved at `path` is sent with: its own, or its
 /// collection's when it inherits (like the app's `variables::request_auth`).
-pub fn effective_auth(items: &[CollectionItem], path: Option<&str>, own: &AuthConfig) -> AuthConfig {
+pub fn effective_auth(
+    items: &[CollectionItem],
+    path: Option<&str>,
+    own: &AuthConfig,
+) -> AuthConfig {
     if own.auth_type != AuthType::Inherit {
         return own.clone();
     }
-    let Some(root) = path.and_then(|p| segments(p).into_iter().next()) else { return AuthConfig::default() };
+    let Some(root) = path.and_then(|p| segments(p).into_iter().next()) else {
+        return AuthConfig::default();
+    };
     items
         .iter()
         .find_map(|item| match item {
@@ -96,11 +120,15 @@ pub fn effective_auth(items: &[CollectionItem], path: Option<&str>, own: &AuthCo
 /// Variables of the collection the item at `path` lives in; empty when
 /// there is no such collection.
 pub fn collection_variables_for<'a>(items: &'a [CollectionItem], path: &str) -> &'a [EnvVariable] {
-    let Some(root) = segments(path).into_iter().next() else { return &[] };
+    let Some(root) = segments(path).into_iter().next() else {
+        return &[];
+    };
     items
         .iter()
         .find_map(|item| match item {
-            CollectionItem::Folder { name, variables, .. } if *name == root => Some(variables.as_slice()),
+            CollectionItem::Folder {
+                name, variables, ..
+            } if *name == root => Some(variables.as_slice()),
             _ => None,
         })
         .unwrap_or(&[])
@@ -124,21 +152,27 @@ pub fn find_request(items: &[CollectionItem], path: &str) -> Result<Option<Vec<u
 }
 
 pub fn get_request<'a>(items: &'a [CollectionItem], path: &str) -> Result<&'a RequestState> {
-    let index_path = find_request(items, path)?.ok_or_else(|| anyhow!("no saved request at '{}'", path))?;
+    let index_path =
+        find_request(items, path)?.ok_or_else(|| anyhow!("no saved request at '{}'", path))?;
     match collections::item_at(items, &index_path) {
         Some(CollectionItem::Request(_, request)) => Ok(request),
         _ => bail!("no saved request at '{}'", path),
     }
 }
 
-pub fn get_request_mut<'a>(items: &'a mut [CollectionItem], path: &str) -> Result<&'a mut RequestState> {
+pub fn get_request_mut<'a>(
+    items: &'a mut [CollectionItem],
+    path: &str,
+) -> Result<&'a mut RequestState> {
     let mut current = items;
     let (folders, name) = split_request_path(path)?;
     for segment in &folders {
         current = current
             .iter_mut()
             .find_map(|c| match c {
-                CollectionItem::Folder { name, items, .. } if name == segment => Some(items.as_mut_slice()),
+                CollectionItem::Folder { name, items, .. } if name == segment => {
+                    Some(items.as_mut_slice())
+                }
                 _ => None,
             })
             .ok_or_else(|| anyhow!("no folder '{}' in '{}'", segment, path))?;
@@ -160,7 +194,8 @@ pub fn find_item(items: &[CollectionItem], path: &str) -> Result<Vec<usize>> {
             return Ok(p);
         }
     }
-    collections::find_folder_by_name_path(items, path).ok_or_else(|| anyhow!("nothing at '{}'", path))
+    collections::find_folder_by_name_path(items, path)
+        .ok_or_else(|| anyhow!("nothing at '{}'", path))
 }
 
 pub fn to_json(items: &[CollectionItem]) -> Value {
@@ -193,7 +228,13 @@ pub fn print(items: &[CollectionItem], depth: usize) {
                 print(items, depth + 1);
             }
             CollectionItem::Request(name, request) => {
-                say!("{}{:<6} {}  {}", indent, format!("{:?}", request.method), name, request.url);
+                say!(
+                    "{}{:<6} {}  {}",
+                    indent,
+                    format!("{:?}", request.method),
+                    name,
+                    request.url
+                );
             }
         }
     }
@@ -226,6 +267,9 @@ mod tests {
         assert!(get_request(&items, "Api/List").is_err());
         assert!(split_request_path("List").is_err());
         get_request_mut(&mut items, "Api/Users/List").unwrap().url = "https://x".into();
-        assert_eq!(get_request(&items, "Api/Users/List").unwrap().url, "https://x");
+        assert_eq!(
+            get_request(&items, "Api/Users/List").unwrap().url,
+            "https://x"
+        );
     }
 }

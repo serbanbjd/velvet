@@ -1,7 +1,7 @@
-use dioxus::prelude::*;
 use crate::engine::models::{AuthConfig, AuthType, ClientAuthMethod};
 use crate::icons::*;
 use crate::theme;
+use dioxus::prelude::*;
 
 /// One change to the edited auth, applied by the owner to its own copy so
 /// edits never race a stale clone.
@@ -20,8 +20,15 @@ pub fn auth_type_label(auth_type: &AuthType) -> &'static str {
 /// Auth type picker and its fields, shared by the request Auth tab and the
 /// collection Authorization page. `children` is shown for `Inherit`.
 #[component]
-pub fn AuthEditor(auth: AuthConfig, allow_inherit: bool, on_edit: EventHandler<AuthEdit>, children: Element) -> Element {
-    let edit = move |f: fn(&mut AuthConfig, String), value: String| on_edit.call(Box::new(move |a: &mut AuthConfig| f(a, value)));
+pub fn AuthEditor(
+    auth: AuthConfig,
+    allow_inherit: bool,
+    on_edit: EventHandler<AuthEdit>,
+    children: Element,
+) -> Element {
+    let edit = move |f: fn(&mut AuthConfig, String), value: String| {
+        on_edit.call(Box::new(move |a: &mut AuthConfig| f(a, value)))
+    };
 
     rsx! {
         div { class: "grid grid-cols-[180px_minmax(0,1fr)] gap-x-6 gap-y-4 items-center max-w-3xl",

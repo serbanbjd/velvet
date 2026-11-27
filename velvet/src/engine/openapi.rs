@@ -1,6 +1,9 @@
+use crate::engine::models::{
+    AuthConfig, AuthType, BodyType, CollectionItem, EnvVariable, HttpMethod, MultipartField,
+    RequestBody, RequestState,
+};
 use serde_json::Value;
 use std::collections::BTreeMap;
-use crate::engine::models::{AuthConfig, AuthType, CollectionItem, EnvVariable, RequestState, HttpMethod, BodyType, MultipartField, RequestBody};
 
 struct FolderBuilder {
     name: String,
@@ -18,7 +21,8 @@ impl FolderBuilder {
     }
 
     fn get_or_create_subfolder(&mut self, name: &str) -> &mut FolderBuilder {
-        self.subfolders.entry(name.to_string())
+        self.subfolders
+            .entry(name.to_string())
             .or_insert_with(|| FolderBuilder::new(name.to_string()))
     }
 
@@ -43,7 +47,10 @@ impl FolderBuilder {
 pub fn parse_openapi(content: &str, source_url: Option<String>) -> Result<CollectionItem, String> {
     let v: Value = parse_openapi_document(content)?;
 
-    let title = v["info"]["title"].as_str().unwrap_or("Imported Collection").to_string();
+    let title = v["info"]["title"]
+        .as_str()
+        .unwrap_or("Imported Collection")
+        .to_string();
     let mut root_builder = FolderBuilder::new(title);
     // The document's `security` applies to every operation. Specs that only
     // set it per operation get the most common one as the collection auth.
@@ -61,7 +68,9 @@ pub fn parse_openapi(content: &str, source_url: Option<String>) -> Result<Collec
             let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
 
             for (method_name, op_details) in methods_obj {
-                if method_name == "parameters" { continue; }
+                if method_name == "parameters" {
+                    continue;
+                }
 
                 let method_name_lower = method_name.to_lowercase();
                 let method = match method_name_lower.as_str() {
@@ -105,11 +114,14 @@ pub fn parse_openapi(content: &str, source_url: Option<String>) -> Result<Collec
 
                 for param in &all_params {
                     let name = param["name"].as_str().unwrap_or("").to_string();
-                    if name.is_empty() { continue; }
+                    if name.is_empty() {
+                        continue;
+                    }
 
                     let location = param["in"].as_str().unwrap_or("query");
                     let required = param["required"].as_bool().unwrap_or(location == "path");
-                    let example = param["example"].as_str()
+                    let example = param["example"]
+                        .as_str()
                         .or_else(|| param["schema"]["default"].as_str())
                         .or_else(|| param["schema"]["example"].as_str())
                         .or_else(|| param["default"].as_str())
@@ -135,12 +147,19 @@ pub fn parse_openapi(content: &str, source_url: Option<String>) -> Result<Collec
                 // Build body — OpenAPI 3.0 requestBody takes priority, then Swagger 2.0 body param
                 if let Some(request_body) = op_details["requestBody"].as_object() {
                     if let Some(content_obj) = request_body["content"].as_object() {
-                        let content_types = ["application/json", "application/x-www-form-urlencoded", "multipart/form-data", "text/plain"];
+                        let content_types = [
+                            "application/json",
+                            "application/x-www-form-urlencoded",
+                            "multipart/form-data",
+                            "text/plain",
+                        ];
                         for ct in content_types {
                             if let Some(media_type) = content_obj.get(ct) {
                                 request.body = extract_body_from_media_type(ct, media_type, &v);
                                 if request.body.body_type != BodyType::None {
-                                    request.headers.push(("Content-Type".to_string(), ct.to_string()));
+                                    request
+                                        .headers
+                                        .push(("Content-Type".to_string(), ct.to_string()));
                                     break;
                                 }
                             }
@@ -150,9 +169,12 @@ pub fn parse_openapi(content: &str, source_url: Option<String>) -> Result<Collec
                     // Swagger 2.0 body parameter
                     let ct = swagger_content_type(op_details, &v);
                     request.body.body_type = BodyType::Raw;
-                    request.body.raw_content = extract_raw_body_from_schema(schema, &v).unwrap_or_default();
+                    request.body.raw_content =
+                        extract_raw_body_from_schema(schema, &v).unwrap_or_default();
                     if !request.body.raw_content.is_empty() {
-                        request.headers.push(("Content-Type".to_string(), ct.to_string()));
+                        request
+                            .headers
+                            .push(("Content-Type".to_string(), ct.to_string()));
                     }
                 } else if !form_data.is_empty() {
                     // formData parameters → URL-encoded body
@@ -168,9 +190,12 @@ pub fn parse_openapi(content: &str, source_url: Option<String>) -> Result<Collec
                         }
                     } else {
                         request.body.body_type = BodyType::UrlEncoded;
-                        request.body.url_encoded_fields = form_data.into_iter().map(|(n, v, _)| (n, v)).collect();
+                        request.body.url_encoded_fields =
+                            form_data.into_iter().map(|(n, v, _)| (n, v)).collect();
                     }
-                    request.headers.push(("Content-Type".to_string(), ct.to_string()));
+                    request
+                        .headers
+                        .push(("Content-Type".to_string(), ct.to_string()));
                 }
 
                 // Tagged operations go in one folder per tag, the way the
@@ -186,17 +211,22 @@ pub fn parse_openapi(content: &str, source_url: Option<String>) -> Result<Collec
                 }
                 let unique = unique_request_name(&current.requests, &summary);
                 request.name = unique.clone();
-                current.requests.push(CollectionItem::Request(unique, request));
+                current
+                    .requests
+                    .push(CollectionItem::Request(unique, request));
             }
         }
     }
 
     let base_url = openapi_base_url(&v, source_url.as_deref());
     let mut collection = root_builder.build(source_url);
-    if let (Some(spec_auth), CollectionItem::Folder { auth, .. }) = (collection_auth, &mut collection) {
+    if let (Some(spec_auth), CollectionItem::Folder { auth, .. }) =
+        (collection_auth, &mut collection)
+    {
         *auth = spec_auth;
     }
-    if let (Some(base_url), CollectionItem::Folder { variables, .. }) = (base_url, &mut collection) {
+    if let (Some(base_url), CollectionItem::Folder { variables, .. }) = (base_url, &mut collection)
+    {
         variables.push(EnvVariable::new("baseUrl", base_url));
     }
     Ok(collection)
@@ -205,7 +235,11 @@ pub fn parse_openapi(content: &str, source_url: Option<String>) -> Result<Collec
 /// A readable request name: the summary, else the operationId turned into
 /// words (`get_user_by_id` -> "Get user by id"), else "GET /path".
 fn request_name(op: &Value, method: &str, path: &str) -> String {
-    if let Some(summary) = op["summary"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(summary) = op["summary"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         return summary.to_string();
     }
     if let Some(id) = op["operationId"].as_str().filter(|s| !s.is_empty()) {
@@ -245,11 +279,18 @@ fn humanize_identifier(id: &str) -> String {
 
 /// `name`, or `name (2)`, `name (3)`... if a request in the folder has it.
 fn unique_request_name(existing: &[CollectionItem], name: &str) -> String {
-    let taken = |candidate: &str| existing.iter().any(|item| matches!(item, CollectionItem::Request(n, _) if n == candidate));
+    let taken = |candidate: &str| {
+        existing
+            .iter()
+            .any(|item| matches!(item, CollectionItem::Request(n, _) if n == candidate))
+    };
     if !taken(name) {
         return name.to_string();
     }
-    (2..).map(|i| format!("{} ({})", name, i)).find(|candidate| !taken(candidate)).unwrap_or_default()
+    (2..)
+        .map(|i| format!("{} ({})", name, i))
+        .find(|candidate| !taken(candidate))
+        .unwrap_or_default()
 }
 
 /// The auth a `security` requirement list asks for, as a Velvet auth with
@@ -259,29 +300,47 @@ fn unique_request_name(existing: &[CollectionItem], name: &str) -> String {
 /// An explicitly empty list means no auth at all.
 fn spec_auth(root: &Value, security: &Value) -> Option<AuthConfig> {
     let requirements = security.as_array()?;
-    if requirements.is_empty() || requirements.iter().any(|r| r.as_object().is_some_and(|o| o.is_empty())) {
-        return Some(AuthConfig { auth_type: AuthType::None, ..AuthConfig::default() });
+    if requirements.is_empty()
+        || requirements
+            .iter()
+            .any(|r| r.as_object().is_some_and(|o| o.is_empty()))
+    {
+        return Some(AuthConfig {
+            auth_type: AuthType::None,
+            ..AuthConfig::default()
+        });
     }
     let schemes = root["components"]["securitySchemes"]
         .as_object()
         .or_else(|| root["securityDefinitions"].as_object())?;
-    requirements.iter().filter_map(|r| r.as_object()).flat_map(|r| r.keys()).find_map(|scheme_name| {
-        let scheme = schemes.get(scheme_name)?;
-        let kind = scheme["type"].as_str().unwrap_or("");
-        let http_scheme = scheme["scheme"].as_str().unwrap_or("").to_lowercase();
-        if (kind == "http" && http_scheme == "bearer") || kind == "oauth2" || kind == "openIdConnect" {
-            Some(AuthConfig { auth_type: AuthType::Bearer, bearer_token: "{{token}}".to_string(), ..AuthConfig::default() })
-        } else if (kind == "http" && http_scheme == "basic") || kind == "basic" {
-            Some(AuthConfig {
-                auth_type: AuthType::Basic,
-                basic_username: "{{username}}".to_string(),
-                basic_password: "{{password}}".to_string(),
-                ..AuthConfig::default()
-            })
-        } else {
-            None
-        }
-    })
+    requirements
+        .iter()
+        .filter_map(|r| r.as_object())
+        .flat_map(|r| r.keys())
+        .find_map(|scheme_name| {
+            let scheme = schemes.get(scheme_name)?;
+            let kind = scheme["type"].as_str().unwrap_or("");
+            let http_scheme = scheme["scheme"].as_str().unwrap_or("").to_lowercase();
+            if (kind == "http" && http_scheme == "bearer")
+                || kind == "oauth2"
+                || kind == "openIdConnect"
+            {
+                Some(AuthConfig {
+                    auth_type: AuthType::Bearer,
+                    bearer_token: "{{token}}".to_string(),
+                    ..AuthConfig::default()
+                })
+            } else if (kind == "http" && http_scheme == "basic") || kind == "basic" {
+                Some(AuthConfig {
+                    auth_type: AuthType::Basic,
+                    basic_username: "{{username}}".to_string(),
+                    basic_password: "{{password}}".to_string(),
+                    ..AuthConfig::default()
+                })
+            } else {
+                None
+            }
+        })
 }
 
 /// The auth most operations ask for, for specs that only declare `security`
@@ -293,14 +352,21 @@ fn most_common_operation_auth(root: &Value) -> Option<AuthConfig> {
             if method == "parameters" || op.get("security").is_none() {
                 continue;
             }
-            let Some(auth) = spec_auth(root, &op["security"]).filter(|a| a.auth_type != AuthType::None) else { continue };
+            let Some(auth) =
+                spec_auth(root, &op["security"]).filter(|a| a.auth_type != AuthType::None)
+            else {
+                continue;
+            };
             match counts.iter_mut().find(|(a, _)| *a == auth) {
                 Some((_, n)) => *n += 1,
                 None => counts.push((auth, 1)),
             }
         }
     }
-    counts.into_iter().max_by_key(|(_, n)| *n).map(|(auth, _)| auth)
+    counts
+        .into_iter()
+        .max_by_key(|(_, n)| *n)
+        .map(|(auth, _)| auth)
 }
 
 /// The API's base URL for the collection's `{{baseUrl}}` variable: OpenAPI
@@ -322,13 +388,21 @@ fn openapi_base_url(v: &Value, source_url: Option<&str>) -> Option<String> {
         } else {
             let source = source_url?;
             let scheme_end = source.find("://")? + 3;
-            let origin_end = source[scheme_end..].find('/').map(|i| scheme_end + i).unwrap_or(source.len());
+            let origin_end = source[scheme_end..]
+                .find('/')
+                .map(|i| scheme_end + i)
+                .unwrap_or(source.len());
             format!("{}/{}", &source[..origin_end], url.trim_start_matches('/'))
         }
     } else {
         let host = v["host"].as_str()?;
         let scheme = v["schemes"][0].as_str().unwrap_or("https");
-        format!("{}://{}{}", scheme, host, v["basePath"].as_str().unwrap_or(""))
+        format!(
+            "{}://{}{}",
+            scheme,
+            host,
+            v["basePath"].as_str().unwrap_or("")
+        )
     };
     Some(base.trim_end_matches('/').to_string())
 }
@@ -350,7 +424,8 @@ fn parse_openapi_document(content: &str) -> Result<Value, String> {
 }
 
 fn swagger_content_type<'a>(op_details: &'a Value, root: &'a Value) -> &'a str {
-    let consumes = op_details["consumes"].as_array()
+    let consumes = op_details["consumes"]
+        .as_array()
         .or_else(|| root["consumes"].as_array());
     if let Some(arr) = consumes {
         if let Some(ct) = arr.iter().find_map(|c| c.as_str()) {
@@ -369,17 +444,20 @@ fn extract_body_from_media_type(ct: &str, media_type: &Value, root: &Value) -> R
             if let Some(example) = media_type["example"].as_str() {
                 body.raw_content = example.to_string();
             } else if media_type["example"].is_object() || media_type["example"].is_array() {
-                body.raw_content = serde_json::to_string_pretty(&media_type["example"]).unwrap_or_default();
+                body.raw_content =
+                    serde_json::to_string_pretty(&media_type["example"]).unwrap_or_default();
             } else if let Some(examples) = media_type["examples"].as_object() {
                 if let Some((_, first)) = examples.iter().next() {
                     if let Some(val) = first["value"].as_str() {
                         body.raw_content = val.to_string();
                     } else if !first["value"].is_null() {
-                        body.raw_content = serde_json::to_string_pretty(&first["value"]).unwrap_or_default();
+                        body.raw_content =
+                            serde_json::to_string_pretty(&first["value"]).unwrap_or_default();
                     }
                 }
             } else {
-                body.raw_content = extract_raw_body_from_schema(&media_type["schema"], root).unwrap_or_default();
+                body.raw_content =
+                    extract_raw_body_from_schema(&media_type["schema"], root).unwrap_or_default();
             }
         }
         "application/x-www-form-urlencoded" => {
@@ -392,7 +470,8 @@ fn extract_body_from_media_type(ct: &str, media_type: &Value, root: &Value) -> R
             };
             if let Some(properties) = resolved_schema["properties"].as_object() {
                 for (name, prop_schema) in properties {
-                    let example = prop_schema["example"].as_str()
+                    let example = prop_schema["example"]
+                        .as_str()
                         .or_else(|| prop_schema["default"].as_str())
                         .map(|s| s.to_string())
                         .unwrap_or_else(|| {
@@ -419,8 +498,10 @@ fn extract_body_from_media_type(ct: &str, media_type: &Value, root: &Value) -> R
             };
             if let Some(properties) = resolved_schema["properties"].as_object() {
                 for (name, prop_schema) in properties {
-                    let is_file = prop_schema["format"].as_str() == Some("binary") || prop_schema["format"].as_str() == Some("base64");
-                    let example = prop_schema["example"].as_str()
+                    let is_file = prop_schema["format"].as_str() == Some("binary")
+                        || prop_schema["format"].as_str() == Some("base64");
+                    let example = prop_schema["example"]
+                        .as_str()
                         .or_else(|| prop_schema["default"].as_str())
                         .map(|s| s.to_string())
                         .unwrap_or_else(|| {
@@ -448,12 +529,18 @@ fn extract_body_from_media_type(ct: &str, media_type: &Value, root: &Value) -> R
 }
 
 fn extract_raw_body_from_schema(schema: &Value, root: &Value) -> Option<String> {
-    if schema.is_null() { return None; }
+    if schema.is_null() {
+        return None;
+    }
     if let Some(example) = schema.get("example").or_else(|| schema.get("default")) {
         return Some(serde_json::to_string_pretty(example).unwrap_or_default());
     }
     let sample = generate_sample_from_schema(schema, root);
-    if sample.is_null() { None } else { Some(serde_json::to_string_pretty(&sample).unwrap_or_default()) }
+    if sample.is_null() {
+        None
+    } else {
+        Some(serde_json::to_string_pretty(&sample).unwrap_or_default())
+    }
 }
 
 fn generate_sample_from_schema(schema: &Value, root: &Value) -> Value {
@@ -470,15 +557,23 @@ fn generate_sample_from_schema(schema: &Value, root: &Value) -> Value {
     }
 
     // oneOf / anyOf — pick first non-null variant
-    let one_of = schema["oneOf"].as_array().or_else(|| schema["anyOf"].as_array());
+    let one_of = schema["oneOf"]
+        .as_array()
+        .or_else(|| schema["anyOf"].as_array());
     if let Some(variants) = one_of {
         for variant in variants {
-            if variant["type"].as_str() == Some("null") { continue; }
+            if variant["type"].as_str() == Some("null") {
+                continue;
+            }
             if let Some(arr) = variant["type"].as_array() {
-                if arr.len() == 1 && arr[0].as_str() == Some("null") { continue; }
+                if arr.len() == 1 && arr[0].as_str() == Some("null") {
+                    continue;
+                }
             }
             let sample = generate_sample_from_schema(variant, root);
-            if !sample.is_null() { return sample; }
+            if !sample.is_null() {
+                return sample;
+            }
         }
         return Value::Null;
     }
@@ -488,10 +583,16 @@ fn generate_sample_from_schema(schema: &Value, root: &Value) -> Value {
         let mut obj = serde_json::Map::new();
         for sub in schemas {
             if let Value::Object(sub_obj) = generate_sample_from_schema(sub, root) {
-                for (k, v) in sub_obj { obj.insert(k, v); }
+                for (k, v) in sub_obj {
+                    obj.insert(k, v);
+                }
             }
         }
-        return if obj.is_empty() { Value::Null } else { Value::Object(obj) };
+        return if obj.is_empty() {
+            Value::Null
+        } else {
+            Value::Object(obj)
+        };
     }
 
     // Resolve type — OAS 3.1 allows arrays like ["string", "null"]
@@ -511,7 +612,10 @@ fn generate_sample_from_schema(schema: &Value, root: &Value) -> Value {
             let mut obj = serde_json::Map::new();
             if let Some(properties) = schema["properties"].as_object() {
                 for (prop_name, prop_schema) in properties {
-                    obj.insert(prop_name.clone(), generate_sample_from_schema(prop_schema, root));
+                    obj.insert(
+                        prop_name.clone(),
+                        generate_sample_from_schema(prop_schema, root),
+                    );
                 }
             }
             Value::Object(obj)
@@ -526,13 +630,18 @@ fn generate_sample_from_schema(schema: &Value, root: &Value) -> Value {
         }
         "string" => {
             if let Some(enum_vals) = schema["enum"].as_array() {
-                enum_vals.first().cloned().unwrap_or(Value::String("string".to_string()))
+                enum_vals
+                    .first()
+                    .cloned()
+                    .unwrap_or(Value::String("string".to_string()))
             } else {
                 match schema["format"].as_str() {
                     Some("date-time") => Value::String("2024-03-15T12:00:00Z".to_string()),
                     Some("date") => Value::String("2024-03-15".to_string()),
                     Some("email") => Value::String("user@example.com".to_string()),
-                    Some("uuid") => Value::String("123e4567-e89b-12d3-a456-426614174000".to_string()),
+                    Some("uuid") => {
+                        Value::String("123e4567-e89b-12d3-a456-426614174000".to_string())
+                    }
                     _ => Value::String("string".to_string()),
                 }
             }
@@ -547,11 +656,15 @@ fn generate_sample_from_schema(schema: &Value, root: &Value) -> Value {
 fn resolve_ref<'a>(ref_path: &str, root: &'a Value) -> Option<&'a Value> {
     if let Some(name) = ref_path.strip_prefix("#/components/schemas/") {
         let v = &root["components"]["schemas"][name];
-        if !v.is_null() { return Some(v); }
+        if !v.is_null() {
+            return Some(v);
+        }
     }
     if let Some(name) = ref_path.strip_prefix("#/definitions/") {
         let v = &root["definitions"][name];
-        if !v.is_null() { return Some(v); }
+        if !v.is_null() {
+            return Some(v);
+        }
     }
     None
 }
@@ -596,7 +709,11 @@ fn repair_json(input: &str) -> String {
                     } else {
                         // Allow only after 'e'/'E' (exponential notation like 1e-5)
                         let prev = chars[i - 1];
-                        if prev == 'e' || prev == 'E' { i += 1; } else { break; }
+                        if prev == 'e' || prev == 'E' {
+                            i += 1;
+                        } else {
+                            break;
+                        }
                     }
                 } else {
                     break;
@@ -612,7 +729,9 @@ fn repair_json(input: &str) -> String {
             } else {
                 result.push('"');
                 for tc in token.chars() {
-                    if tc == '\\' || tc == '"' { result.push('\\'); }
+                    if tc == '\\' || tc == '"' {
+                        result.push('\\');
+                    }
                     result.push(tc);
                 }
                 result.push('"');
@@ -680,11 +799,21 @@ mod tests {
                 if let CollectionItem::Request(_, request) = &items[0] {
                     assert_eq!(request.body.body_type, BodyType::Multipart);
                     assert_eq!(request.body.multipart_fields.len(), 2);
-                    
-                    let file_field = request.body.multipart_fields.iter().find(|f| f.key == "file").unwrap();
+
+                    let file_field = request
+                        .body
+                        .multipart_fields
+                        .iter()
+                        .find(|f| f.key == "file")
+                        .unwrap();
                     assert!(file_field.is_file);
-                    
-                    let desc_field = request.body.multipart_fields.iter().find(|f| f.key == "description").unwrap();
+
+                    let desc_field = request
+                        .body
+                        .multipart_fields
+                        .iter()
+                        .find(|f| f.key == "description")
+                        .unwrap();
                     assert!(!desc_field.is_file);
                     assert_eq!(desc_field.value, "A test file");
                 } else {
@@ -747,11 +876,21 @@ mod tests {
                 if let CollectionItem::Request(_, request) = &items[0] {
                     assert_eq!(request.body.body_type, BodyType::UrlEncoded);
                     assert_eq!(request.body.url_encoded_fields.len(), 2);
-                    
-                    let username_field = request.body.url_encoded_fields.iter().find(|(k, _)| k == "username").unwrap();
+
+                    let username_field = request
+                        .body
+                        .url_encoded_fields
+                        .iter()
+                        .find(|(k, _)| k == "username")
+                        .unwrap();
                     assert_eq!(username_field.1, "user1");
-                    
-                    let password_field = request.body.url_encoded_fields.iter().find(|(k, _)| k == "password").unwrap();
+
+                    let password_field = request
+                        .body
+                        .url_encoded_fields
+                        .iter()
+                        .find(|(k, _)| k == "password")
+                        .unwrap();
                     assert_eq!(password_field.1, "pass");
                 } else {
                     panic!("Expected Request item");
@@ -776,26 +915,26 @@ mod tests {
           }
         }"#;
         let result = parse_openapi(content, None).unwrap();
-        
+
         if let CollectionItem::Folder { name, items, .. } = result {
             assert_eq!(name, "Nested API");
             assert_eq!(items.len(), 1);
-            
+
             // Check for "api" folder
             if let CollectionItem::Folder { name, items, .. } = &items[0] {
                 assert_eq!(name, "api");
                 assert_eq!(items.len(), 1);
-                
+
                 // Check for "v1" folder
                 if let CollectionItem::Folder { name, items, .. } = &items[0] {
                     assert_eq!(name, "v1");
                     assert_eq!(items.len(), 1);
-                    
+
                     // Check for "users" folder
                     if let CollectionItem::Folder { name, items, .. } = &items[0] {
                         assert_eq!(name, "users");
                         assert_eq!(items.len(), 1);
-                        
+
                         // Check for "List Users" request
                         if let CollectionItem::Request(name, _) = &items[0] {
                             assert_eq!(name, "List Users");
@@ -871,24 +1010,36 @@ paths:
     #[test]
     fn openapi_base_url_from_servers_with_defaults_and_relative_paths() {
         let v: Value = serde_json::from_str(r#"{"servers":[{"url":"https://{env}.example.com/v1/","variables":{"env":{"default":"api"}}}]}"#).unwrap();
-        assert_eq!(openapi_base_url(&v, None).as_deref(), Some("https://api.example.com/v1"));
+        assert_eq!(
+            openapi_base_url(&v, None).as_deref(),
+            Some("https://api.example.com/v1")
+        );
 
         let v: Value = serde_json::from_str(r#"{"servers":[{"url":"/api/v3"}]}"#).unwrap();
-        assert_eq!(openapi_base_url(&v, Some("https://petstore3.swagger.io/api/v3/openapi.json")).as_deref(), Some("https://petstore3.swagger.io/api/v3"));
+        assert_eq!(
+            openapi_base_url(&v, Some("https://petstore3.swagger.io/api/v3/openapi.json"))
+                .as_deref(),
+            Some("https://petstore3.swagger.io/api/v3")
+        );
         assert_eq!(openapi_base_url(&v, None), None);
     }
 
     #[test]
     fn swagger2_base_url_from_host() {
         let v: Value = serde_json::from_str(r#"{"swagger":"2.0","host":"petstore.swagger.io","basePath":"/v2","schemes":["https"]}"#).unwrap();
-        assert_eq!(openapi_base_url(&v, None).as_deref(), Some("https://petstore.swagger.io/v2"));
+        assert_eq!(
+            openapi_base_url(&v, None).as_deref(),
+            Some("https://petstore.swagger.io/v2")
+        );
     }
 
     fn folder<'a>(items: &'a [CollectionItem], wanted: &str) -> &'a [CollectionItem] {
         items
             .iter()
             .find_map(|i| match i {
-                CollectionItem::Folder { name, items, .. } if name == wanted => Some(items.as_slice()),
+                CollectionItem::Folder { name, items, .. } if name == wanted => {
+                    Some(items.as_slice())
+                }
                 _ => None,
             })
             .unwrap_or_else(|| panic!("no folder {}", wanted))
@@ -928,7 +1079,10 @@ paths:
             "/health": { "get": {} }
           }
         }"#;
-        let CollectionItem::Folder { items, auth, .. } = parse_openapi(content, None).unwrap() else { panic!() };
+        let CollectionItem::Folder { items, auth, .. } = parse_openapi(content, None).unwrap()
+        else {
+            panic!()
+        };
         assert_eq!(auth.auth_type, AuthType::Bearer);
         assert_eq!(auth.bearer_token, "{{token}}");
 
@@ -937,13 +1091,26 @@ paths:
         assert_eq!(list.auth.auth_type, AuthType::Inherit);
         // The optional, valueless `limit` is left out; the required one stays.
         assert_eq!(list.params, vec![("class_id".to_string(), String::new())]);
-        assert_eq!(request(announcements, "Get announcement").auth.auth_type, AuthType::Inherit);
+        assert_eq!(
+            request(announcements, "Get announcement").auth.auth_type,
+            AuthType::Inherit
+        );
 
         // An operation without security, in a spec that only sets it per
         // operation, is open.
-        assert_eq!(request(folder(&items, "Authentication"), "Log in").auth.auth_type, AuthType::None);
+        assert_eq!(
+            request(folder(&items, "Authentication"), "Log in")
+                .auth
+                .auth_type,
+            AuthType::None
+        );
         // Untagged operations still follow their path.
-        assert_eq!(request(folder(&items, "health"), "GET /health").auth.auth_type, AuthType::None);
+        assert_eq!(
+            request(folder(&items, "health"), "GET /health")
+                .auth
+                .auth_type,
+            AuthType::None
+        );
     }
 
     #[test]
@@ -958,10 +1125,19 @@ paths:
             "/b": { "get": { "summary": "B", "security": [] } }
           }
         }"#;
-        let CollectionItem::Folder { items, auth, .. } = parse_openapi(content, None).unwrap() else { panic!() };
+        let CollectionItem::Folder { items, auth, .. } = parse_openapi(content, None).unwrap()
+        else {
+            panic!()
+        };
         assert_eq!(auth.auth_type, AuthType::Basic);
-        assert_eq!(request(folder(&items, "a"), "A").auth.auth_type, AuthType::Inherit);
-        assert_eq!(request(folder(&items, "b"), "B").auth.auth_type, AuthType::None);
+        assert_eq!(
+            request(folder(&items, "a"), "A").auth.auth_type,
+            AuthType::Inherit
+        );
+        assert_eq!(
+            request(folder(&items, "b"), "B").auth.auth_type,
+            AuthType::None
+        );
     }
 
     #[test]
@@ -969,7 +1145,10 @@ paths:
         assert_eq!(humanize_identifier("get_user_by_id"), "Get user by id");
         assert_eq!(humanize_identifier("listPetsV2"), "List pets v2");
         assert_eq!(humanize_identifier("create-order"), "Create order");
-        let existing = vec![CollectionItem::Request("List".into(), RequestState::new(HttpMethod::GET))];
+        let existing = vec![CollectionItem::Request(
+            "List".into(),
+            RequestState::new(HttpMethod::GET),
+        )];
         assert_eq!(unique_request_name(&existing, "List"), "List (2)");
     }
 }

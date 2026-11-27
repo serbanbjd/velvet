@@ -53,13 +53,19 @@ pub struct RequestArgs {
 }
 
 fn key_value(s: &str, flag: &str) -> Result<(String, String)> {
-    let (k, v) = s.split_once('=').ok_or_else(|| anyhow!("{} '{}' must look like key=value", flag, s))?;
+    let (k, v) = s
+        .split_once('=')
+        .ok_or_else(|| anyhow!("{} '{}' must look like key=value", flag, s))?;
     Ok((k.trim().to_string(), v.to_string()))
 }
 
 pub fn parse_method(s: &str) -> Result<HttpMethod> {
-    serde_json::from_value(serde_json::Value::String(s.to_uppercase()))
-        .map_err(|_| anyhow!("unsupported method '{}': use GET, POST, PUT, PATCH or DELETE", s))
+    serde_json::from_value(serde_json::Value::String(s.to_uppercase())).map_err(|_| {
+        anyhow!(
+            "unsupported method '{}': use GET, POST, PUT, PATCH or DELETE",
+            s
+        )
+    })
 }
 
 pub fn has_header(headers: &[(String, String)], name: &str) -> bool {
@@ -78,16 +84,30 @@ impl RequestArgs {
         request.url = build_url_with_params(&base, &params);
         request.params = params;
 
-        let given: Vec<(String, String)> =
-            self.path_params.iter().map(|p| key_value(p, "--path-param")).collect::<Result<_>>()?;
-        if let Some((unknown, _)) = given.iter().find(|(k, _)| !request.url.contains(&format!("{{{}}}", k))) {
-            bail!("--path-param '{}' has no {{{}}} token in the URL", unknown, unknown);
+        let given: Vec<(String, String)> = self
+            .path_params
+            .iter()
+            .map(|p| key_value(p, "--path-param"))
+            .collect::<Result<_>>()?;
+        if let Some((unknown, _)) = given
+            .iter()
+            .find(|(k, _)| !request.url.contains(&format!("{{{}}}", k)))
+        {
+            bail!(
+                "--path-param '{}' has no {{{}}} token in the URL",
+                unknown,
+                unknown
+            );
         }
         request.path_params = sync_path_params(&request.url, &given);
 
         for h in &self.headers {
-            let (k, v) = h.split_once(':').ok_or_else(|| anyhow!("header '{}' must look like 'Name: value'", h))?;
-            request.headers.push((k.trim().to_string(), v.trim().to_string()));
+            let (k, v) = h
+                .split_once(':')
+                .ok_or_else(|| anyhow!("header '{}' must look like 'Name: value'", h))?;
+            request
+                .headers
+                .push((k.trim().to_string(), v.trim().to_string()));
         }
 
         request.body = self.build_body(&mut request.headers)?;
@@ -100,7 +120,8 @@ impl RequestArgs {
         if let Some(json) = &self.json_body {
             // Bodies with {{variables}} are only valid JSON after resolution.
             if !json.contains("{{") {
-                serde_json::from_str::<serde_json::Value>(json).context("--json-body is not valid JSON")?;
+                serde_json::from_str::<serde_json::Value>(json)
+                    .context("--json-body is not valid JSON")?;
             }
             body.body_type = BodyType::Raw;
             body.raw_content = json.clone();
@@ -112,10 +133,15 @@ impl RequestArgs {
             body.raw_content = text.clone();
         } else if let Some(path) = &self.body_file {
             body.body_type = BodyType::Raw;
-            body.raw_content = std::fs::read_to_string(path).with_context(|| format!("could not read {}", path))?;
+            body.raw_content = std::fs::read_to_string(path)
+                .with_context(|| format!("could not read {}", path))?;
         } else if !self.form.is_empty() {
             body.body_type = BodyType::UrlEncoded;
-            body.url_encoded_fields = self.form.iter().map(|f| key_value(f, "--form")).collect::<Result<_>>()?;
+            body.url_encoded_fields = self
+                .form
+                .iter()
+                .map(|f| key_value(f, "--form"))
+                .collect::<Result<_>>()?;
         } else if !self.multipart.is_empty() {
             body.body_type = BodyType::Multipart;
             for field in &self.multipart {
@@ -124,7 +150,11 @@ impl RequestArgs {
                     Some(path) => (path.to_string(), true),
                     None => (value, false),
                 };
-                body.multipart_fields.push(MultipartField { key, value, is_file });
+                body.multipart_fields.push(MultipartField {
+                    key,
+                    value,
+                    is_file,
+                });
             }
         }
         Ok(body)
@@ -139,7 +169,9 @@ impl RequestArgs {
             auth.auth_type = AuthType::Bearer;
             auth.bearer_token = token.clone();
         } else if let Some(credentials) = &self.basic {
-            let (user, pass) = credentials.split_once(':').ok_or_else(|| anyhow!("--basic must look like user:password"))?;
+            let (user, pass) = credentials
+                .split_once(':')
+                .ok_or_else(|| anyhow!("--basic must look like user:password"))?;
             auth.auth_type = AuthType::Basic;
             auth.basic_username = user.to_string();
             auth.basic_password = pass.to_string();
@@ -169,13 +201,24 @@ mod tests {
     fn merges_url_query_with_query_flags() {
         let r = build(&["--url", "{{base_url}}/users?page=1", "-q", "limit=10"]).unwrap();
         assert_eq!(r.url, "{{base_url}}/users?page=1&limit=10");
-        assert_eq!(r.params, vec![("page".into(), "1".into()), ("limit".into(), "10".into())]);
+        assert_eq!(
+            r.params,
+            vec![("page".into(), "1".into()), ("limit".into(), "10".into())]
+        );
         assert_eq!(r.method, HttpMethod::GET);
     }
 
     #[test]
     fn json_body_sets_content_type_and_accepts_variables() {
-        let r = build(&["-X", "post", "--url", "https://x/y", "--json-body", r#"{"id": {{id}}}"#]).unwrap();
+        let r = build(&[
+            "-X",
+            "post",
+            "--url",
+            "https://x/y",
+            "--json-body",
+            r#"{"id": {{id}}}"#,
+        ])
+        .unwrap();
         assert_eq!(r.method, HttpMethod::POST);
         assert_eq!(r.body.body_type, BodyType::Raw);
         assert!(has_header(&r.headers, "content-type"));
@@ -195,7 +238,15 @@ mod tests {
 
     #[test]
     fn parses_headers_and_basic_auth() {
-        let r = build(&["--url", "https://x", "-H", "X-Api-Key: {{key}}", "--basic", "me:{{pw}}"]).unwrap();
+        let r = build(&[
+            "--url",
+            "https://x",
+            "-H",
+            "X-Api-Key: {{key}}",
+            "--basic",
+            "me:{{pw}}",
+        ])
+        .unwrap();
         assert_eq!(r.headers, vec![("X-Api-Key".into(), "{{key}}".into())]);
         assert_eq!(r.auth.auth_type, AuthType::Basic);
         assert_eq!(r.auth.basic_password, "{{pw}}");
@@ -203,7 +254,16 @@ mod tests {
 
     #[test]
     fn requests_inherit_collection_auth_unless_told_otherwise() {
-        assert_eq!(build(&["--url", "https://x"]).unwrap().auth.auth_type, AuthType::Inherit);
-        assert_eq!(build(&["--url", "https://x", "--no-auth"]).unwrap().auth.auth_type, AuthType::None);
+        assert_eq!(
+            build(&["--url", "https://x"]).unwrap().auth.auth_type,
+            AuthType::Inherit
+        );
+        assert_eq!(
+            build(&["--url", "https://x", "--no-auth"])
+                .unwrap()
+                .auth
+                .auth_type,
+            AuthType::None
+        );
     }
 }

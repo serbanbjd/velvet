@@ -55,9 +55,11 @@ severities and this repo's focus areas are in
 [`.github/claude-review/REVIEW.md`](.github/claude-review/REVIEW.md). Follow it for any
 manual review too, and update it when a kind of finding keeps getting rejected.
 
-Every PR must also pass the `Rust checks` workflow (`cargo test --workspace --locked`).
-It is the only check that compiles `velvet-cli`, which shares `velvet/src/engine`, so run
-`cargo test --workspace` locally after changing the engine.
+Every PR must also pass the `Rust checks` workflow: `cargo fmt --all --check`,
+`cargo clippy --workspace --all-targets --locked -- -D warnings` and
+`cargo test --workspace --locked`. It is the only check that compiles `velvet-cli`, which
+shares `velvet/src/engine`, so run all three locally before pushing. Code inside `rsx!`
+is not touched by `cargo fmt`; `dx fmt` formats it if you want.
 
 # Stacked pull requests
 

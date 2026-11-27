@@ -1,5 +1,8 @@
-use crate::engine::models::{RequestState, ResponseData, Environment, HttpMethod, AuthType, AuthConfig, ClientAuthMethod, BodyType, split_url};
-use crate::engine::resolver::{resolve_variables, resolve_path_params};
+use crate::engine::models::{
+    split_url, AuthConfig, AuthType, BodyType, ClientAuthMethod, Environment, HttpMethod,
+    RequestState, ResponseData,
+};
+use crate::engine::resolver::{resolve_path_params, resolve_variables};
 use once_cell::sync::Lazy;
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -85,7 +88,9 @@ impl ClientCredentials {
             send_in_body: auth.cc_client_auth == ClientAuthMethod::Body,
         };
         if creds.token_url.is_empty() {
-            return Err(error_response("Request failed: Client Credentials token URL is empty".to_string()));
+            return Err(error_response(
+                "Request failed: Client Credentials token URL is empty".to_string(),
+            ));
         }
         if !creds.token_url.contains("://") {
             return Err(error_response(format!(
@@ -124,7 +129,8 @@ fn parse_token_response(body: &str) -> Result<(String, Option<u64>), String> {
         .ok_or_else(|| "token response has no 'access_token' field".to_string())?;
     // Some servers send expires_in as a string.
     let expires_in = json.get("expires_in").and_then(|v| {
-        v.as_u64().or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+        v.as_u64()
+            .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
     });
     Ok((token.to_string(), expires_in))
 }
@@ -163,7 +169,10 @@ async fn fetch_client_credentials_token(
     }
 
     let res = token_request.send().await.map_err(|e| {
-        error_response(format!("Request failed: could not fetch Client Credentials token: {}", e))
+        error_response(format!(
+            "Request failed: could not fetch Client Credentials token: {}",
+            e
+        ))
     })?;
     let status = res.status();
     let body = res.text().await.unwrap_or_default();
@@ -174,15 +183,20 @@ async fn fetch_client_credentials_token(
         )));
     }
 
-    let (token, expires_in) = parse_token_response(&body).map_err(|e| {
-        error_response(format!("Request failed: {}\n\n{}", e, body))
-    })?;
+    let (token, expires_in) = parse_token_response(&body)
+        .map_err(|e| error_response(format!("Request failed: {}\n\n{}", e, body)))?;
 
     if let Some(secs) = expires_in {
         let lifetime = Duration::from_secs(secs);
         if lifetime > TOKEN_EXPIRY_MARGIN {
             if let Ok(mut cache) = TOKEN_CACHE.lock() {
-                cache.insert(creds, (token.clone(), Instant::now() + lifetime - TOKEN_EXPIRY_MARGIN));
+                cache.insert(
+                    creds,
+                    (
+                        token.clone(),
+                        Instant::now() + lifetime - TOKEN_EXPIRY_MARGIN,
+                    ),
+                );
             }
         }
     }
@@ -190,7 +204,11 @@ async fn fetch_client_credentials_token(
     Ok(token)
 }
 
-pub async fn send_request(client: reqwest::Client, req: RequestState, active_env: Option<Environment>) -> ResponseData {
+pub async fn send_request(
+    client: reqwest::Client,
+    req: RequestState,
+    active_env: Option<Environment>,
+) -> ResponseData {
     let resolved_url = match resolve_request_url(&req.url, &req.path_params, active_env.as_ref()) {
         Ok(url) => url,
         Err(response) => return response,
@@ -223,7 +241,10 @@ pub async fn send_request(client: reqwest::Client, req: RequestState, active_env
                 return ResponseData {
                     status: 0,
                     status_text: "Error".to_string(),
-                    body: format!("Request failed: the following variables are not defined: {}", missing.join(", ")),
+                    body: format!(
+                        "Request failed: the following variables are not defined: {}",
+                        missing.join(", ")
+                    ),
                     time_ms: 0,
                     size_bytes: 0,
                 };
@@ -231,7 +252,12 @@ pub async fn send_request(client: reqwest::Client, req: RequestState, active_env
         };
         // When params tab has an empty value, fall back to the value in the URL query string.
         let effective_v = if v.is_empty() {
-            url_params.iter().find(|(uk, _)| uk == k).map(|(_, uv)| uv.as_str()).unwrap_or("").to_string()
+            url_params
+                .iter()
+                .find(|(uk, _)| uk == k)
+                .map(|(_, uv)| uv.as_str())
+                .unwrap_or("")
+                .to_string()
         } else {
             v.clone()
         };
@@ -241,7 +267,10 @@ pub async fn send_request(client: reqwest::Client, req: RequestState, active_env
                 return ResponseData {
                     status: 0,
                     status_text: "Error".to_string(),
-                    body: format!("Request failed: the following variables are not defined: {}", missing.join(", ")),
+                    body: format!(
+                        "Request failed: the following variables are not defined: {}",
+                        missing.join(", ")
+                    ),
                     time_ms: 0,
                     size_bytes: 0,
                 };
@@ -262,7 +291,10 @@ pub async fn send_request(client: reqwest::Client, req: RequestState, active_env
                 return ResponseData {
                     status: 0,
                     status_text: "Error".to_string(),
-                    body: format!("Request failed: the following variables are not defined: {}", missing.join(", ")),
+                    body: format!(
+                        "Request failed: the following variables are not defined: {}",
+                        missing.join(", ")
+                    ),
                     time_ms: 0,
                     size_bytes: 0,
                 };
@@ -274,7 +306,10 @@ pub async fn send_request(client: reqwest::Client, req: RequestState, active_env
                 return ResponseData {
                     status: 0,
                     status_text: "Error".to_string(),
-                    body: format!("Request failed: the following variables are not defined: {}", missing.join(", ")),
+                    body: format!(
+                        "Request failed: the following variables are not defined: {}",
+                        missing.join(", ")
+                    ),
                     time_ms: 0,
                     size_bytes: 0,
                 };
@@ -288,8 +323,8 @@ pub async fn send_request(client: reqwest::Client, req: RequestState, active_env
     }
 
     for (k, v) in &req.headers {
-        if (req.body.body_type == BodyType::Multipart || req.body.body_type == BodyType::UrlEncoded) 
-            && k.to_lowercase() == "content-type" 
+        if (req.body.body_type == BodyType::Multipart || req.body.body_type == BodyType::UrlEncoded)
+            && k.to_lowercase() == "content-type"
         {
             continue;
         }
@@ -308,7 +343,10 @@ pub async fn send_request(client: reqwest::Client, req: RequestState, active_env
                 return ResponseData {
                     status: 0,
                     status_text: "Error".to_string(),
-                    body: format!("Request failed: the following variables are not defined: {}", missing.join(", ")),
+                    body: format!(
+                        "Request failed: the following variables are not defined: {}",
+                        missing.join(", ")
+                    ),
                     time_ms: 0,
                     size_bytes: 0,
                 };
@@ -320,7 +358,10 @@ pub async fn send_request(client: reqwest::Client, req: RequestState, active_env
                 return ResponseData {
                     status: 0,
                     status_text: "Error".to_string(),
-                    body: format!("Request failed: the following variables are not defined: {}", missing.join(", ")),
+                    body: format!(
+                        "Request failed: the following variables are not defined: {}",
+                        missing.join(", ")
+                    ),
                     time_ms: 0,
                     size_bytes: 0,
                 };
@@ -337,7 +378,10 @@ pub async fn send_request(client: reqwest::Client, req: RequestState, active_env
                     return ResponseData {
                         status: 0,
                         status_text: "Error".to_string(),
-                        body: format!("Request failed: the following variables are not defined: {}", missing.join(", ")),
+                        body: format!(
+                            "Request failed: the following variables are not defined: {}",
+                            missing.join(", ")
+                        ),
                         time_ms: 0,
                         size_bytes: 0,
                     };
@@ -352,7 +396,10 @@ pub async fn send_request(client: reqwest::Client, req: RequestState, active_env
                     return ResponseData {
                         status: 0,
                         status_text: "Error".to_string(),
-                        body: format!("Request failed: the following variables are not defined: {}", missing.join(", ")),
+                        body: format!(
+                            "Request failed: the following variables are not defined: {}",
+                            missing.join(", ")
+                        ),
                         time_ms: 0,
                         size_bytes: 0,
                     };
@@ -364,7 +411,10 @@ pub async fn send_request(client: reqwest::Client, req: RequestState, active_env
                     return ResponseData {
                         status: 0,
                         status_text: "Error".to_string(),
-                        body: format!("Request failed: the following variables are not defined: {}", missing.join(", ")),
+                        body: format!(
+                            "Request failed: the following variables are not defined: {}",
+                            missing.join(", ")
+                        ),
                         time_ms: 0,
                         size_bytes: 0,
                     };
@@ -393,7 +443,10 @@ pub async fn send_request(client: reqwest::Client, req: RequestState, active_env
                         return ResponseData {
                             status: 0,
                             status_text: "Error".to_string(),
-                            body: format!("Request failed: the following variables are not defined: {}", missing.join(", ")),
+                            body: format!(
+                                "Request failed: the following variables are not defined: {}",
+                                missing.join(", ")
+                            ),
                             time_ms: 0,
                             size_bytes: 0,
                         };
@@ -405,7 +458,10 @@ pub async fn send_request(client: reqwest::Client, req: RequestState, active_env
                         return ResponseData {
                             status: 0,
                             status_text: "Error".to_string(),
-                            body: format!("Request failed: the following variables are not defined: {}", missing.join(", ")),
+                            body: format!(
+                                "Request failed: the following variables are not defined: {}",
+                                missing.join(", ")
+                            ),
                             time_ms: 0,
                             size_bytes: 0,
                         };
@@ -420,13 +476,19 @@ pub async fn send_request(client: reqwest::Client, req: RequestState, active_env
                                 .and_then(|n| n.to_str())
                                 .unwrap_or("file")
                                 .to_string();
-                            form = form.part(resolved_k, reqwest::multipart::Part::bytes(bytes).file_name(filename));
+                            form = form.part(
+                                resolved_k,
+                                reqwest::multipart::Part::bytes(bytes).file_name(filename),
+                            );
                         }
                         Err(e) => {
                             return ResponseData {
                                 status: 0,
                                 status_text: "Error".to_string(),
-                                body: format!("Request failed: failed to read file '{}': {}", resolved_v, e),
+                                body: format!(
+                                    "Request failed: failed to read file '{}': {}",
+                                    resolved_v, e
+                                ),
                                 time_ms: 0,
                                 size_bytes: 0,
                             };
@@ -447,7 +509,10 @@ pub async fn send_request(client: reqwest::Client, req: RequestState, active_env
                         return ResponseData {
                             status: 0,
                             status_text: "Error".to_string(),
-                            body: format!("Request failed: the following variables are not defined: {}", missing.join(", ")),
+                            body: format!(
+                                "Request failed: the following variables are not defined: {}",
+                                missing.join(", ")
+                            ),
                             time_ms: 0,
                             size_bytes: 0,
                         };
@@ -459,7 +524,10 @@ pub async fn send_request(client: reqwest::Client, req: RequestState, active_env
                         return ResponseData {
                             status: 0,
                             status_text: "Error".to_string(),
-                            body: format!("Request failed: the following variables are not defined: {}", missing.join(", ")),
+                            body: format!(
+                                "Request failed: the following variables are not defined: {}",
+                                missing.join(", ")
+                            ),
                             time_ms: 0,
                             size_bytes: 0,
                         };
@@ -470,18 +538,22 @@ pub async fn send_request(client: reqwest::Client, req: RequestState, active_env
             request_builder = request_builder.form(&fields);
         }
         BodyType::Binary => {
-            let resolved_path = match resolve_variables(&req.body.binary_file_path, active_env.as_ref()) {
-                Ok(val) => val,
-                Err(missing) => {
-                    return ResponseData {
-                        status: 0,
-                        status_text: "Error".to_string(),
-                        body: format!("Request failed: the following variables are not defined: {}", missing.join(", ")),
-                        time_ms: 0,
-                        size_bytes: 0,
-                    };
-                }
-            };
+            let resolved_path =
+                match resolve_variables(&req.body.binary_file_path, active_env.as_ref()) {
+                    Ok(val) => val,
+                    Err(missing) => {
+                        return ResponseData {
+                            status: 0,
+                            status_text: "Error".to_string(),
+                            body: format!(
+                                "Request failed: the following variables are not defined: {}",
+                                missing.join(", ")
+                            ),
+                            time_ms: 0,
+                            size_bytes: 0,
+                        };
+                    }
+                };
             if !resolved_path.is_empty() {
                 match std::fs::read(&resolved_path) {
                     Ok(bytes) => {
@@ -491,7 +563,10 @@ pub async fn send_request(client: reqwest::Client, req: RequestState, active_env
                         return ResponseData {
                             status: 0,
                             status_text: "Error".to_string(),
-                            body: format!("Request failed: failed to read file '{}': {}", resolved_path, e),
+                            body: format!(
+                                "Request failed: failed to read file '{}': {}",
+                                resolved_path, e
+                            ),
                             time_ms: 0,
                             size_bytes: 0,
                         };
@@ -500,13 +575,17 @@ pub async fn send_request(client: reqwest::Client, req: RequestState, active_env
             }
         }
         BodyType::Raw => {
-            let resolved_body = match resolve_variables(&req.body.raw_content, active_env.as_ref()) {
+            let resolved_body = match resolve_variables(&req.body.raw_content, active_env.as_ref())
+            {
                 Ok(val) => val,
                 Err(missing) => {
                     return ResponseData {
                         status: 0,
                         status_text: "Error".to_string(),
-                        body: format!("Request failed: the following variables are not defined: {}", missing.join(", ")),
+                        body: format!(
+                            "Request failed: the following variables are not defined: {}",
+                            missing.join(", ")
+                        ),
                         time_ms: 0,
                         size_bytes: 0,
                     };
@@ -524,7 +603,11 @@ pub async fn send_request(client: reqwest::Client, req: RequestState, active_env
     match response {
         Ok(res) => {
             let status = res.status().as_u16();
-            let status_text = res.status().canonical_reason().unwrap_or("Unknown").to_string();
+            let status_text = res
+                .status()
+                .canonical_reason()
+                .unwrap_or("Unknown")
+                .to_string();
 
             // Note: res.text() consumes the response body
             let body = res.text().await.unwrap_or_else(|_| "".to_string());
@@ -538,15 +621,13 @@ pub async fn send_request(client: reqwest::Client, req: RequestState, active_env
                 size_bytes,
             }
         }
-        Err(err) => {
-            ResponseData {
-                status: 0,
-                status_text: "Error".to_string(),
-                body: format!("Request failed: {}", err),
-                time_ms,
-                size_bytes: 0,
-            }
-        }
+        Err(err) => ResponseData {
+            status: 0,
+            status_text: "Error".to_string(),
+            body: format!("Request failed: {}", err),
+            time_ms,
+            size_bytes: 0,
+        },
     }
 }
 
@@ -556,7 +637,12 @@ mod tests {
     use std::collections::HashMap;
 
     fn env_with(vars: &[(&str, &str)]) -> Environment {
-        let mut env = Environment::from_map("test", vars.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect::<HashMap<_, _>>());
+        let mut env = Environment::from_map(
+            "test",
+            vars.iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect::<HashMap<_, _>>(),
+        );
         env.is_active = true;
         env
     }
@@ -573,7 +659,9 @@ mod tests {
     fn resolve_request_url_errors_on_missing_path_param() {
         let result = resolve_request_url("https://api.com/case/{case_type}", &[], None);
         let response = result.expect_err("expected missing path parameter to error");
-        assert!(response.body.contains("the following path parameters are not defined: case_type"));
+        assert!(response
+            .body
+            .contains("the following path parameters are not defined: case_type"));
     }
 
     #[test]
@@ -612,15 +700,22 @@ mod tests {
 
     #[test]
     fn client_credentials_resolve_errors_on_missing_variable() {
-        let response = ClientCredentials::resolve(&cc_auth(), None).expect_err("expected missing vars to error");
-        assert!(response.body.contains("the following variables are not defined: idp"));
+        let response = ClientCredentials::resolve(&cc_auth(), None)
+            .expect_err("expected missing vars to error");
+        assert!(response
+            .body
+            .contains("the following variables are not defined: idp"));
     }
 
     #[test]
     fn client_credentials_resolve_errors_on_empty_token_url() {
-        let auth = AuthConfig { cc_token_url: "  ".to_string(), ..cc_auth() };
+        let auth = AuthConfig {
+            cc_token_url: "  ".to_string(),
+            ..cc_auth()
+        };
         let env = env_with(&[("client_id", "abc")]);
-        let response = ClientCredentials::resolve(&auth, Some(&env)).expect_err("expected empty url to error");
+        let response =
+            ClientCredentials::resolve(&auth, Some(&env)).expect_err("expected empty url to error");
         assert!(response.body.contains("token URL is empty"));
     }
 
@@ -630,7 +725,10 @@ mod tests {
         let creds = ClientCredentials::resolve(&cc_auth(), Some(&env)).unwrap();
         assert_eq!(
             creds.form_fields(),
-            vec![("grant_type", "client_credentials".to_string()), ("scope", "read write".to_string())]
+            vec![
+                ("grant_type", "client_credentials".to_string()),
+                ("scope", "read write".to_string())
+            ]
         );
     }
 
@@ -658,18 +756,31 @@ mod tests {
     #[test]
     fn parse_token_response_reads_token_and_expiry() {
         let body = r#"{"access_token":"tok","token_type":"Bearer","expires_in":3600}"#;
-        assert_eq!(parse_token_response(body), Ok(("tok".to_string(), Some(3600))));
+        assert_eq!(
+            parse_token_response(body),
+            Ok(("tok".to_string(), Some(3600)))
+        );
     }
 
     #[test]
     fn parse_token_response_accepts_string_expiry_and_missing_expiry() {
-        assert_eq!(parse_token_response(r#"{"access_token":"t","expires_in":"60"}"#), Ok(("t".to_string(), Some(60))));
-        assert_eq!(parse_token_response(r#"{"access_token":"t"}"#), Ok(("t".to_string(), None)));
+        assert_eq!(
+            parse_token_response(r#"{"access_token":"t","expires_in":"60"}"#),
+            Ok(("t".to_string(), Some(60)))
+        );
+        assert_eq!(
+            parse_token_response(r#"{"access_token":"t"}"#),
+            Ok(("t".to_string(), None))
+        );
     }
 
     #[test]
     fn parse_token_response_errors_without_access_token() {
-        assert!(parse_token_response(r#"{"error":"invalid_client"}"#).unwrap_err().contains("access_token"));
-        assert!(parse_token_response("not json").unwrap_err().contains("not valid JSON"));
+        assert!(parse_token_response(r#"{"error":"invalid_client"}"#)
+            .unwrap_err()
+            .contains("access_token"));
+        assert!(parse_token_response("not json")
+            .unwrap_err()
+            .contains("not valid JSON"));
     }
 }

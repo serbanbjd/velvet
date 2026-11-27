@@ -36,18 +36,27 @@ pub fn export_environment(env: &Environment) -> String {
 /// `{key: value}` object as a fallback, into an inactive environment.
 pub fn import_environment(content: &str, fallback_name: &str) -> Result<Environment, String> {
     let doc = parse_json_or_yaml(content).map_err(|e| format!("Not valid JSON or YAML: {}", e))?;
-    let name = doc["name"].as_str().filter(|n| !n.trim().is_empty()).unwrap_or(fallback_name).to_string();
+    let name = doc["name"]
+        .as_str()
+        .filter(|n| !n.trim().is_empty())
+        .unwrap_or(fallback_name)
+        .to_string();
 
     if let Some(values) = doc["values"].as_array() {
         let mut env = Environment::new(name);
         for entry in values {
-            let Some(key) = entry["key"].as_str() else { continue };
+            let Some(key) = entry["key"].as_str() else {
+                continue;
+            };
             env.variables.push(EnvVariable {
                 key: key.to_string(),
                 initial_value: scalar_to_string(&entry["value"]),
                 enabled: entry["enabled"].as_bool().unwrap_or(true),
                 secret: entry["type"].as_str() == Some("secret"),
-                description: entry["description"].as_str().unwrap_or_default().to_string(),
+                description: entry["description"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string(),
                 ..EnvVariable::default()
             });
         }
@@ -64,7 +73,10 @@ pub fn import_environment(content: &str, fallback_name: &str) -> Result<Environm
                 .collect();
             Ok(env)
         }
-        _ => Err("This file doesn't look like an environment: expected a Postman environment export.".to_string()),
+        _ => Err(
+            "This file doesn't look like an environment: expected a Postman environment export."
+                .to_string(),
+        ),
     }
 }
 
@@ -89,7 +101,11 @@ mod tests {
         token.description = "API token".to_string();
         let mut off = EnvVariable::new("debug", "1");
         off.enabled = false;
-        env.variables = vec![EnvVariable::new("base_url", "https://api.example.com"), token, off];
+        env.variables = vec![
+            EnvVariable::new("base_url", "https://api.example.com"),
+            token,
+            off,
+        ];
 
         let exported = export_environment(&env);
         assert!(!exported.contains("local-only"));

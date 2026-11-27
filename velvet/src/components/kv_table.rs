@@ -1,6 +1,6 @@
-use dioxus::prelude::*;
 use crate::icons::*;
 use crate::theme;
+use dioxus::prelude::*;
 
 /// Which half of a key/value row an edit applies to.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -22,15 +22,21 @@ pub fn KvTable(
     #[props(default = "Value".to_string())] value_label: String,
     #[props(default = "Add row".to_string())] add_label: String,
     /// Keys are shown but not editable (e.g. path params derived from the URL).
-    #[props(default)] readonly_keys: bool,
+    #[props(default)]
+    readonly_keys: bool,
     /// Rows controlled elsewhere: shown dimmed and read-only, with this note
     /// as the value placeholder.
-    #[props(default)] locked_rows: Vec<usize>,
+    #[props(default)]
+    locked_rows: Vec<usize>,
     #[props(default)] locked_note: String,
     #[props(default)] empty_note: String,
 ) -> Element {
     let removable = on_remove.is_some();
-    let grid = if removable { "grid-cols-[minmax(0,2fr)_minmax(0,3fr)_40px]" } else { "grid-cols-[minmax(0,2fr)_minmax(0,3fr)]" };
+    let grid = if removable {
+        "grid-cols-[minmax(0,2fr)_minmax(0,3fr)_40px]"
+    } else {
+        "grid-cols-[minmax(0,2fr)_minmax(0,3fr)]"
+    };
 
     rsx! {
         div { class: "rounded-lg border border-edge bg-panel overflow-hidden",

@@ -1,14 +1,19 @@
-use dioxus::prelude::*;
-use crate::engine::models::{AppData, Workspace, AppView, HttpMethod, CollectionItem, Environment, switch_workspace, create_workspace};
-use crate::engine::collections::{item_at, item_name, rename_item_and_tabs, remove_item_and_tabs, duplicate_item};
-use crate::components::move_item_modal::MoveItemModal;
-use crate::engine::openapi::parse_openapi;
-use crate::icons::*;
-use crate::components::import_modal::ImportModal;
 use crate::components::collection_modal::CollectionModal;
 use crate::components::environment_modal::EnvironmentModal;
-use crate::engine::models::{RequestState, add_item_to_path};
+use crate::components::import_modal::ImportModal;
+use crate::components::move_item_modal::MoveItemModal;
+use crate::engine::collections::{
+    duplicate_item, item_at, item_name, remove_item_and_tabs, rename_item_and_tabs,
+};
+use crate::engine::models::{add_item_to_path, RequestState};
+use crate::engine::models::{
+    create_workspace, switch_workspace, AppData, AppView, CollectionItem, Environment, HttpMethod,
+    Workspace,
+};
+use crate::engine::openapi::parse_openapi;
+use crate::icons::*;
 use crate::theme;
+use dioxus::prelude::*;
 
 #[component]
 pub fn Sidebar(on_resize: EventHandler<MouseEvent>) -> Element {
@@ -20,9 +25,10 @@ pub fn Sidebar(on_resize: EventHandler<MouseEvent>) -> Element {
     let mut workspace = use_context::<Signal<Workspace>>();
     let mut ws_dropdown_open = use_signal(|| false);
     let mut is_creating_workspace = use_signal(|| false);
-    let mut new_workspace_name = use_signal(|| String::new());
+    let mut new_workspace_name = use_signal(String::new);
     let mut is_creating_env = use_signal(|| false);
-    let mut expanded_collections: Signal<std::collections::HashSet<String>> = use_signal(|| std::collections::HashSet::new());
+    let mut expanded_collections: Signal<std::collections::HashSet<String>> =
+        use_signal(std::collections::HashSet::new);
     let mut is_creating_collection = use_signal(|| false);
     let mut is_collection_menu_open = use_signal(|| false);
     let mut is_importing_collection = use_signal(|| false);
@@ -32,7 +38,7 @@ pub fn Sidebar(on_resize: EventHandler<MouseEvent>) -> Element {
     let mut item_to_delete = use_signal(|| Option::<Vec<usize>>::None);
     let mut renaming_item = use_signal(|| Option::<Vec<usize>>::None);
     let mut move_target = use_signal(|| Option::<Vec<usize>>::None);
-    let rename_value = use_signal(|| String::new());
+    let rename_value = use_signal(String::new);
     let is_updating_collection = use_signal(|| Option::<usize>::None);
     let mut update_error = use_signal(|| Option::<String>::None);
     let mut is_creating_nested_folder = use_signal(|| Option::<(String, String)>::None);
@@ -58,8 +64,15 @@ pub fn Sidebar(on_resize: EventHandler<MouseEvent>) -> Element {
 
     let modal = if let Some(path) = item_to_delete.read().clone() {
         let target = item_at(&app_data.read().collections, &path).cloned();
-        let col_name = target.as_ref().map(|i| item_name(i).to_string()).unwrap_or_else(|| "Unknown".to_string());
-        let delete_title = if matches!(target, Some(CollectionItem::Request(..))) { "Delete Request" } else { "Delete Folder" };
+        let col_name = target
+            .as_ref()
+            .map(|i| item_name(i).to_string())
+            .unwrap_or_else(|| "Unknown".to_string());
+        let delete_title = if matches!(target, Some(CollectionItem::Request(..))) {
+            "Delete Request"
+        } else {
+            "Delete Folder"
+        };
         let path_for_delete = path.clone();
         rsx! {
             div {
@@ -157,7 +170,9 @@ pub fn Sidebar(on_resize: EventHandler<MouseEvent>) -> Element {
         rsx! {}
     };
 
-    let nested_folder_modal = if let Some((nav_path, state_key)) = is_creating_nested_folder.read().clone() {
+    let nested_folder_modal = if let Some((nav_path, state_key)) =
+        is_creating_nested_folder.read().clone()
+    {
         let nav_path_clone = nav_path.clone();
         let state_key_clone = state_key.clone();
         rsx! {
@@ -178,7 +193,9 @@ pub fn Sidebar(on_resize: EventHandler<MouseEvent>) -> Element {
         rsx! {}
     };
 
-    let nested_request_modal = if let Some((nav_path, state_key)) = is_creating_nested_request.read().clone() {
+    let nested_request_modal = if let Some((nav_path, state_key)) =
+        is_creating_nested_request.read().clone()
+    {
         let nav_path_clone = nav_path.clone();
         let state_key_clone = state_key.clone();
         rsx! {
@@ -202,11 +219,16 @@ pub fn Sidebar(on_resize: EventHandler<MouseEvent>) -> Element {
         rsx! {}
     };
 
-    let collections_active = matches!(active_view, AppView::Collections | AppView::CollectionVariables | AppView::CollectionAuth);
-    let nav_row = |active: bool| if active {
-        "bg-accent text-white shadow-lg shadow-accent/20"
-    } else {
-        "text-slate-400 hover:text-slate-100 hover:bg-raised"
+    let collections_active = matches!(
+        active_view,
+        AppView::Collections | AppView::CollectionVariables | AppView::CollectionAuth
+    );
+    let nav_row = |active: bool| {
+        if active {
+            "bg-accent text-white shadow-lg shadow-accent/20"
+        } else {
+            "text-slate-400 hover:text-slate-100 hover:bg-raised"
+        }
     };
 
     rsx! {
@@ -271,7 +293,7 @@ pub fn Sidebar(on_resize: EventHandler<MouseEvent>) -> Element {
                                                 {
                                                     let mut ad = app_data.write();
                                                     let mut ws = workspace.write();
-                                                    switch_workspace(&mut *ad, &mut *ws, &entry_id);
+                                                    switch_workspace(&mut ad, &mut ws, &entry_id);
                                                 }
                                                 ws_dropdown_open.set(false);
                                             },
@@ -300,7 +322,7 @@ pub fn Sidebar(on_resize: EventHandler<MouseEvent>) -> Element {
                                                     {
                                                         let mut ad = app_data.write();
                                                         let mut ws = workspace.write();
-                                                        create_workspace(&mut *ad, &mut *ws, name);
+                                                        create_workspace(&mut ad, &mut ws, name);
                                                     }
                                                     ws_dropdown_open.set(false);
                                                     is_creating_workspace.set(false);
@@ -569,8 +591,17 @@ fn CollectionEntry(
     move_target: Signal<Option<Vec<usize>>>,
 ) -> Element {
     match item {
-        CollectionItem::Folder { name: folder_name, items: folder_items, source_url, .. } => {
-            let nav_path = if parent_path.is_empty() { folder_name.clone() } else { format!("{}/{}", parent_path, folder_name) };
+        CollectionItem::Folder {
+            name: folder_name,
+            items: folder_items,
+            source_url,
+            ..
+        } => {
+            let nav_path = if parent_path.is_empty() {
+                folder_name.clone()
+            } else {
+                format!("{}/{}", parent_path, folder_name)
+            };
             let state_key = if parent_state_key.is_empty() {
                 if let Some(idx) = root_idx {
                     format!("{}:{}", idx, folder_name)
@@ -582,7 +613,8 @@ fn CollectionEntry(
             };
             let is_exp = expanded_collections.read().contains(&state_key);
             let sk_for_toggle = state_key.clone();
-            let is_updating = root_idx.is_some() && is_updating_collection.read().as_ref() == root_idx.as_ref();
+            let is_updating =
+                root_idx.is_some() && is_updating_collection.read().as_ref() == root_idx.as_ref();
             let current_source_url = source_url.clone();
 
             let sk_for_menu_toggle = state_key.clone();
@@ -691,7 +723,7 @@ fn CollectionEntry(
                                 div {
                                     class: "absolute right-0 top-full mt-1 w-44 z-20 {theme::MENU}",
                                     onmouseleave: move |_| menu_open_collection.set(None),
-                                    
+
                                     button {
                                         class: theme::MENU_ITEM,
                                         onclick: move |e| {
@@ -874,10 +906,10 @@ fn CollectionEntry(
                                 }
                             }
                             if folder_items.is_empty() {
-                                div { 
+                                div {
                                     class: "py-1 text-xs text-slate-600 italic",
                                     style: "padding-left: {(depth + 1) * 14 + 30}px",
-                                    "No items" 
+                                    "No items"
                                 }
                             }
                         }
@@ -889,7 +921,9 @@ fn CollectionEntry(
             let method_str = theme::method_short(&req.method);
             let method_class = theme::method_text_class(&req.method);
             let cref = (parent_path.clone(), req_name.clone());
-            let is_open = workspace.read().tabs.iter().any(|t| t.id == workspace.read().active_tab_id && t.collection_ref.as_ref() == Some(&cref));
+            let is_open = workspace.read().tabs.iter().any(|t| {
+                t.id == workspace.read().active_tab_id && t.collection_ref.as_ref() == Some(&cref)
+            });
             let row_class = if is_open {
                 "bg-accent/10 text-slate-100 shadow-[inset_2px_0_0_var(--color-accent)]"
             } else {

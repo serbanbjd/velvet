@@ -22,7 +22,14 @@ fn main() {
 /// The `v*` tag pointing at HEAD, if any.
 fn git_tag() -> Option<String> {
     let output = Command::new("git")
-        .args(["describe", "--tags", "--exact-match", "--match", "v*", "HEAD"])
+        .args([
+            "describe",
+            "--tags",
+            "--exact-match",
+            "--match",
+            "v*",
+            "HEAD",
+        ])
         .output()
         .ok()?;
     if !output.status.success() {

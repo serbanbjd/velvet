@@ -1,25 +1,35 @@
-use dioxus::prelude::*;
-use std::collections::HashSet;
 use crate::engine::models::{AppData, EnvVariable, Workspace};
 use crate::engine::variables::{variables_of, variables_of_mut, VarSource};
 use crate::icons::*;
+use dioxus::prelude::*;
+use std::collections::HashSet;
 
 /// Columns: enabled, variable, initial value, current value, description, actions.
-const GRID: &str = "grid grid-cols-[44px_minmax(0,1.1fr)_minmax(0,1.4fr)_minmax(0,1.4fr)_minmax(0,1.3fr)_76px]";
+const GRID: &str =
+    "grid grid-cols-[44px_minmax(0,1.1fr)_minmax(0,1.4fr)_minmax(0,1.4fr)_minmax(0,1.3fr)_76px]";
 
 const VALUE_INPUT: &str = "w-full bg-canvas border border-edge text-slate-200 placeholder:text-slate-600 rounded-md pl-3 pr-8 py-1.5 text-[13px] font-mono outline-none transition-colors focus:border-accent focus:ring-2 focus:ring-accent/20";
 
 /// Applies `f` to the variable at `var_index` of `source`.
-fn update_var(mut app_data: Signal<AppData>, source: VarSource, var_index: usize, f: impl FnOnce(&mut EnvVariable)) {
+fn update_var(
+    mut app_data: Signal<AppData>,
+    source: VarSource,
+    var_index: usize,
+    f: impl FnOnce(&mut EnvVariable),
+) {
     let mut data = app_data.write();
-    if let Some(var) = variables_of_mut(&mut data, source).and_then(|vars| vars.get_mut(var_index)) {
+    if let Some(var) = variables_of_mut(&mut data, source).and_then(|vars| vars.get_mut(var_index))
+    {
         f(var);
     }
 }
 
 /// DOM id of a variable's row, for scrolling to it.
 fn row_id(key: &str) -> String {
-    let safe: String = key.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+    let safe: String = key
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
     format!("var-row-{}", safe)
 }
 
@@ -34,14 +44,18 @@ pub fn VariableTable(source: VarSource) -> Element {
     let mut revealed: Signal<HashSet<usize>> = use_signal(HashSet::new);
     let mut new_var_name = use_signal(String::new);
 
-    let variables = variables_of(&app_data.read(), source).cloned().unwrap_or_default();
+    let variables = variables_of(&app_data.read(), source)
+        .cloned()
+        .unwrap_or_default();
     let all_hidden = *hide_values.read();
     let focus = workspace.read().focus_variable.clone();
 
     // Arriving from a `{{variable}}` jump: scroll its row into view and put
     // the cursor in its current value, then let the highlight fade.
     use_effect(move || {
-        let Some(key) = workspace.read().focus_variable.clone() else { return };
+        let Some(key) = workspace.read().focus_variable.clone() else {
+            return;
+        };
         let id = row_id(&key);
         let _ = dioxus::document::eval(&format!(
             "requestAnimationFrame(() => {{ const row = document.getElementById('{id}'); if (row) {{ row.scrollIntoView({{block: 'center'}}); const input = row.querySelector('[data-current]'); if (input) input.focus(); }} }});"

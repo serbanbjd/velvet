@@ -1,10 +1,10 @@
-use dioxus::prelude::*;
 use crate::icons::*;
 use crate::theme;
+use dioxus::prelude::*;
 
 #[component]
 pub fn EnvironmentModal(on_close: EventHandler<()>, on_create: EventHandler<String>) -> Element {
-    let mut name = use_signal(|| String::new());
+    let mut name = use_signal(String::new);
 
     let handle_submit = move |_: MouseEvent| {
         let trimmed_name = name.read().trim().to_string();
@@ -21,7 +21,7 @@ pub fn EnvironmentModal(on_close: EventHandler<()>, on_create: EventHandler<Stri
             div {
                 class: "{theme::MODAL_PANEL} max-w-md",
                 onclick: move |e| e.stop_propagation(),
-                
+
                 // Header
                 div { class: "px-6 py-4 border-b border-edge flex items-center justify-between",
                     div { class: "flex items-center gap-3",

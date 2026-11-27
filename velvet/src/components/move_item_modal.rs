@@ -1,9 +1,9 @@
-use dioxus::prelude::*;
 use crate::components::folder_picker::FolderPicker;
 use crate::engine::collections::{check_move, item_at, item_name, move_item_and_tabs};
 use crate::engine::models::{AppData, CollectionItem, Workspace};
 use crate::icons::*;
 use crate::theme;
+use dioxus::prelude::*;
 
 /// "Move to…" dialog for a saved request or folder in the sidebar tree.
 #[component]
@@ -19,7 +19,9 @@ pub fn MoveItemModal(index_path: Vec<usize>, on_close: EventHandler<()>) -> Elem
     let is_folder = matches!(item, CollectionItem::Folder { .. });
     let name = item_name(&item).to_string();
     let destination = selected.read().clone();
-    let check = destination.as_ref().map(|to| check_move(&collections, &index_path, to));
+    let check = destination
+        .as_ref()
+        .map(|to| check_move(&collections, &index_path, to));
     let error = match &check {
         Some(Err(e)) => Some(e.to_string()),
         _ => None,

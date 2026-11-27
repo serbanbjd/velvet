@@ -32,7 +32,8 @@ pub const MENU: &str = "bg-raised border border-edge rounded-lg shadow-2xl shado
 pub const MENU_ITEM: &str = "w-full text-left px-3 py-2 text-sm text-slate-300 hover:bg-hover hover:text-slate-100 flex items-center gap-2.5 transition-colors";
 
 /// Full-screen dimmed backdrop behind a modal.
-pub const MODAL_BACKDROP: &str = "fixed inset-0 bg-black/60 backdrop-blur-sm z-[60] flex items-center justify-center p-4";
+pub const MODAL_BACKDROP: &str =
+    "fixed inset-0 bg-black/60 backdrop-blur-sm z-[60] flex items-center justify-center p-4";
 
 pub const MODAL_PANEL: &str = "bg-raised border border-edge w-full rounded-xl shadow-2xl shadow-black/50 overflow-hidden flex flex-col";
 
@@ -80,7 +81,14 @@ pub fn method_bg_class(method: &HttpMethod) -> &'static str {
 
 /// Stable color dot for an environment, derived from its name.
 pub fn env_dot_class(name: &str) -> &'static str {
-    const COLORS: [&str; 6] = ["bg-emerald-400", "bg-amber-400", "bg-sky-400", "bg-slate-400", "bg-violet-400", "bg-pink-400"];
+    const COLORS: [&str; 6] = [
+        "bg-emerald-400",
+        "bg-amber-400",
+        "bg-sky-400",
+        "bg-slate-400",
+        "bg-violet-400",
+        "bg-pink-400",
+    ];
     let hash = name.chars().fold(0usize, |acc, c| acc + c as usize);
     COLORS[hash % COLORS.len()]
 }
@@ -135,7 +143,11 @@ pub static VARIABLE_RE: once_cell::sync::Lazy<regex::Regex> =
 /// HTML-escapes `text` and wraps every `{{variable}}` in a chip colored by
 /// its [`VarState`], for the overlay behind the URL input. The
 /// `hovered`-th variable (0-based) is underlined.
-pub fn highlight_variables(text: &str, state_of: impl Fn(&str) -> VarState, hovered: Option<usize>) -> String {
+pub fn highlight_variables(
+    text: &str,
+    state_of: impl Fn(&str) -> VarState,
+    hovered: Option<usize>,
+) -> String {
     let mut html = String::with_capacity(text.len() + 64);
     let mut last = 0;
     for (n, caps) in VARIABLE_RE.captures_iter(text).enumerate() {
@@ -146,7 +158,11 @@ pub fn highlight_variables(text: &str, state_of: impl Fn(&str) -> VarState, hove
             VarState::Empty => "text-amber-300 bg-amber-500/15",
             VarState::Missing => "text-rose-300 bg-rose-500/20",
         };
-        let underline = if hovered == Some(n) { " underline decoration-2 underline-offset-4" } else { "" };
+        let underline = if hovered == Some(n) {
+            " underline decoration-2 underline-offset-4"
+        } else {
+            ""
+        };
         html.push_str(&format!(
             r#"<span class="{color} rounded-sm{underline}">{}</span>"#,
             html_escape::encode_text(whole.as_str())
@@ -177,19 +193,36 @@ mod tests {
     #[test]
     fn highlight_variables_wraps_and_escapes() {
         let html = highlight_variables("{{base_url}}/a?x=<b>", |_| VarState::Defined, None);
-        assert!(html.starts_with("<span class=\"text-accent-ink bg-accent/15 rounded-sm\">{{base_url}}</span>"));
+        assert!(html.starts_with(
+            "<span class=\"text-accent-ink bg-accent/15 rounded-sm\">{{base_url}}</span>"
+        ));
         assert!(html.ends_with("/a?x=&lt;b&gt;"));
     }
 
     #[test]
     fn highlight_variables_colors_by_state_and_underlines_hovered() {
-        let html = highlight_variables("{{a}}/{{ b }}", |name| if name == "a" { VarState::Defined } else { VarState::Missing }, Some(1));
+        let html = highlight_variables(
+            "{{a}}/{{ b }}",
+            |name| {
+                if name == "a" {
+                    VarState::Defined
+                } else {
+                    VarState::Missing
+                }
+            },
+            Some(1),
+        );
         assert!(html.contains("text-rose-300 bg-rose-500/20 rounded-sm underline"));
-        assert!(!html.starts_with("<span class=\"text-accent-ink bg-accent/15 rounded-sm underline"));
+        assert!(
+            !html.starts_with("<span class=\"text-accent-ink bg-accent/15 rounded-sm underline")
+        );
     }
 
     #[test]
     fn highlight_variables_leaves_plain_text() {
-        assert_eq!(highlight_variables("https://example.com", |_| VarState::Defined, None), "https://example.com");
+        assert_eq!(
+            highlight_variables("https://example.com", |_| VarState::Defined, None),
+            "https://example.com"
+        );
     }
 }

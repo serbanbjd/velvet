@@ -1,7 +1,7 @@
-use dioxus::prelude::*;
 use crate::engine::models::{AppData, AppView, Workspace};
 use crate::icons::*;
 use crate::theme;
+use dioxus::prelude::*;
 
 #[component]
 pub fn EnvironmentSelector() -> Element {
@@ -9,10 +9,21 @@ pub fn EnvironmentSelector() -> Element {
     let mut workspace = use_context::<Signal<Workspace>>();
     let mut is_dropdown_open = use_signal(|| false);
 
-    let active_env = app_data.read().environments.iter().find(|e| e.is_active).cloned();
+    let active_env = app_data
+        .read()
+        .environments
+        .iter()
+        .find(|e| e.is_active)
+        .cloned();
     let has_active = active_env.is_some();
-    let env_name = active_env.map(|e| e.name).unwrap_or_else(|| "No Environment".to_string());
-    let active_dot_color = if has_active { theme::env_dot_class(&env_name) } else { "bg-slate-600" };
+    let env_name = active_env
+        .map(|e| e.name)
+        .unwrap_or_else(|| "No Environment".to_string());
+    let active_dot_color = if has_active {
+        theme::env_dot_class(&env_name)
+    } else {
+        "bg-slate-600"
+    };
     let trigger_ring = if *is_dropdown_open.read() {
         "border-accent ring-2 ring-accent/20"
     } else {

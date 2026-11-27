@@ -6,9 +6,8 @@ name: Rust checks
 # (velvet/src/engine, which velvet-cli compiles via #[path]) could break the
 # CLI without anyone noticing.
 #
-# `cargo fmt --check` and `clippy -D warnings` are not enforced yet: main is
-# not rustfmt-formatted and has ~50 clippy warnings. Clippy runs here as
-# information only.
+# Formatting (`cargo fmt --check`) and clippy warnings (`-D warnings`) also
+# fail the check, so main stays formatted and warning-free.
 on:
   pull_request:
   push:
@@ -31,10 +30,13 @@ jobs:
       - name: Install Rust (stable)
         uses: dtolnay/rust-toolchain@stable
         with:
-          components: clippy
+          components: clippy, rustfmt
 
       - name: Cache Rust artifacts
         uses: Swatinem/rust-cache@v2
+
+      - name: Formatting
+        run: cargo fmt --all --check
 
       - name: Install Linux system deps
         run: |
@@ -50,6 +52,5 @@ jobs:
       - name: Build and test (app, velvet-cli, site)
         run: cargo test --workspace --locked
 
-      - name: Clippy (not enforced)
-        continue-on-error: true
-        run: cargo clippy --workspace --all-targets --locked
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings

@@ -8,7 +8,10 @@ const MAX_VARIABLE_DEPTH: usize = 8;
 /// A variable's value may itself contain `{{other}}` references, which are
 /// resolved too. Returns the names of any variables that are undefined (or
 /// nested too deeply / cyclic) instead of sending a half-resolved string.
-pub fn resolve_variables(text: &str, active_env: Option<&Environment>) -> Result<String, Vec<String>> {
+pub fn resolve_variables(
+    text: &str,
+    active_env: Option<&Environment>,
+) -> Result<String, Vec<String>> {
     let mut missing_vars = Vec::new();
     let resolved = resolve_with_depth(text, active_env, 0, &mut missing_vars);
     if !missing_vars.is_empty() {
@@ -17,12 +20,20 @@ pub fn resolve_variables(text: &str, active_env: Option<&Environment>) -> Result
     Ok(resolved)
 }
 
-fn resolve_with_depth(text: &str, active_env: Option<&Environment>, depth: usize, missing_vars: &mut Vec<String>) -> String {
-    static RE: once_cell::sync::Lazy<regex::Regex> = once_cell::sync::Lazy::new(|| regex::Regex::new(r"\{\{([^}]+)}}").unwrap());
+fn resolve_with_depth(
+    text: &str,
+    active_env: Option<&Environment>,
+    depth: usize,
+    missing_vars: &mut Vec<String>,
+) -> String {
+    static RE: once_cell::sync::Lazy<regex::Regex> =
+        once_cell::sync::Lazy::new(|| regex::Regex::new(r"\{\{([^}]+)}}").unwrap());
     RE.replace_all(text, |caps: &regex::Captures| {
         let var_name = caps[1].trim();
         match active_env.and_then(|env| env.value_of(var_name)) {
-            Some(value) if depth < MAX_VARIABLE_DEPTH => resolve_with_depth(value, active_env, depth + 1, missing_vars),
+            Some(value) if depth < MAX_VARIABLE_DEPTH => {
+                resolve_with_depth(value, active_env, depth + 1, missing_vars)
+            }
             _ => {
                 if !missing_vars.iter().any(|m| m == var_name) {
                     missing_vars.push(var_name.to_string());
@@ -87,7 +98,10 @@ pub fn extract_path_param_names(url: &str) -> Vec<String> {
 /// Substitutes each `{name}` token in `url` with its value from
 /// `path_params`. Returns the names of any tokens whose value is missing or
 /// empty rather than silently sending an unresolved URL.
-pub fn resolve_path_params(url: &str, path_params: &[(String, String)]) -> Result<String, Vec<String>> {
+pub fn resolve_path_params(
+    url: &str,
+    path_params: &[(String, String)],
+) -> Result<String, Vec<String>> {
     let tokens = scan_path_param_tokens(url);
     if tokens.is_empty() {
         return Ok(url.to_string());
@@ -97,7 +111,10 @@ pub fn resolve_path_params(url: &str, path_params: &[(String, String)]) -> Resul
     let mut result = String::with_capacity(url.len());
     let mut last_end = 0;
     for (start, end, name) in &tokens {
-        let value = path_params.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str());
+        let value = path_params
+            .iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.as_str());
         match value {
             Some(v) if !v.is_empty() => {
                 result.push_str(&url[last_end..*start]);
@@ -132,13 +149,23 @@ mod tests {
 
     #[test]
     fn resolve_variables_errors_on_undefined_base_url_instead_of_falling_back() {
-        assert_eq!(resolve_variables("{{base_url}}/x", None), Err(vec!["base_url".to_string()]));
+        assert_eq!(
+            resolve_variables("{{base_url}}/x", None),
+            Err(vec!["base_url".to_string()])
+        );
     }
 
     #[test]
     fn resolve_variables_resolves_nested_references() {
-        let env = env(&[("scheme", "https"), ("host", "api.example.com"), ("base_url", "{{scheme}}://{{host}}")]);
-        assert_eq!(resolve_variables("{{base_url}}/v1", Some(&env)), Ok("https://api.example.com/v1".to_string()));
+        let env = env(&[
+            ("scheme", "https"),
+            ("host", "api.example.com"),
+            ("base_url", "{{scheme}}://{{host}}"),
+        ]);
+        assert_eq!(
+            resolve_variables("{{base_url}}/v1", Some(&env)),
+            Ok("https://api.example.com/v1".to_string())
+        );
     }
 
     #[test]
@@ -152,8 +179,14 @@ mod tests {
         let mut env = env(&[("token", "initial"), ("off", "x")]);
         env.variables[0].current_value = "local".to_string();
         env.variables[1].enabled = false;
-        assert_eq!(resolve_variables("{{token}}", Some(&env)), Ok("local".to_string()));
-        assert_eq!(resolve_variables("{{off}}", Some(&env)), Err(vec!["off".to_string()]));
+        assert_eq!(
+            resolve_variables("{{token}}", Some(&env)),
+            Ok("local".to_string())
+        );
+        assert_eq!(
+            resolve_variables("{{off}}", Some(&env)),
+            Err(vec!["off".to_string()])
+        );
     }
 
     #[test]

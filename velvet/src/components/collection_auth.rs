@@ -1,7 +1,7 @@
-use dioxus::prelude::*;
 use crate::components::auth_editor::{AuthEdit, AuthEditor};
 use crate::engine::models::{AppData, CollectionItem, Workspace};
 use crate::icons::*;
+use dioxus::prelude::*;
 
 /// Default authorization for one collection (opened from its sidebar menu).
 /// Requests whose auth is "Inherit from collection" are sent with it.

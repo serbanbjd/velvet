@@ -1,9 +1,9 @@
-use dioxus::prelude::*;
-use std::path::PathBuf;
 use crate::engine::models::{AppData, Workspace};
 use crate::engine::persistence::{load_app_data_from, set_data_dir};
 use crate::icons::*;
 use crate::theme;
+use dioxus::prelude::*;
+use std::path::PathBuf;
 
 /// Asked when the newly picked data folder already holds Velvet data: open
 /// that data, or replace it with what's open now (after backing it up).
@@ -17,7 +17,8 @@ pub fn DataFolderConflict(dir: PathBuf, on_close: EventHandler<()>) -> Element {
     let use_theirs = {
         let dir = dir.clone();
         move |_| {
-            let result = load_app_data_from(&dir).and_then(|loaded| set_data_dir(&dir, None).map(|()| loaded));
+            let result = load_app_data_from(&dir)
+                .and_then(|loaded| set_data_dir(&dir, None).map(|()| loaded));
             match result {
                 Ok(loaded) => {
                     workspace.write().load_from(&loaded);

@@ -1,9 +1,9 @@
-use dioxus::prelude::*;
 use crate::components::variable_table::VariableTable;
 use crate::engine::models::{AppData, CollectionItem, Workspace};
 use crate::engine::variables::VarSource;
 use crate::icons::*;
 use crate::theme;
+use dioxus::prelude::*;
 
 /// Variables page for one collection (opened from its sidebar menu).
 #[component]
@@ -13,7 +13,9 @@ pub fn CollectionVariables() -> Element {
 
     let index = workspace.read().selected_collection_index;
     let collection = index.and_then(|i| match app_data.read().collections.get(i) {
-        Some(CollectionItem::Folder { name, variables, .. }) => Some((name.clone(), variables.clone())),
+        Some(CollectionItem::Folder {
+            name, variables, ..
+        }) => Some((name.clone(), variables.clone())),
         _ => None,
     });
     let (Some(index), Some((name, variables))) = (index, collection) else {
@@ -22,7 +24,12 @@ pub fn CollectionVariables() -> Element {
         };
     };
 
-    let active_env = app_data.read().environments.iter().find(|e| e.is_active).cloned();
+    let active_env = app_data
+        .read()
+        .environments
+        .iter()
+        .find(|e| e.is_active)
+        .cloned();
     let overridden: Vec<String> = match &active_env {
         Some(env) => variables
             .iter()

@@ -1,6 +1,6 @@
-use dioxus::prelude::*;
 use crate::engine::models::CollectionItem;
 use crate::icons::*;
+use dioxus::prelude::*;
 
 /// Scrollable tree of every collection and folder, for choosing where to save
 /// or move something. `selected` holds the chosen folder's index path (an
@@ -15,7 +15,13 @@ pub fn FolderPicker(
     #[props(default)] allow_root: bool,
 ) -> Element {
     let mut rows: Vec<(Vec<usize>, String, usize)> = Vec::new();
-    collect_folders(&collections, &mut Vec::new(), 0, exclude.as_deref(), &mut rows);
+    collect_folders(
+        &collections,
+        &mut Vec::new(),
+        0,
+        exclude.as_deref(),
+        &mut rows,
+    );
     let root_selected = selected.read().as_deref() == Some(&[][..]);
 
     rsx! {
@@ -73,7 +79,12 @@ fn collect_folders(
     out: &mut Vec<(Vec<usize>, String, usize)>,
 ) {
     for (i, item) in items.iter().enumerate() {
-        if let CollectionItem::Folder { name, items: children, .. } = item {
+        if let CollectionItem::Folder {
+            name,
+            items: children,
+            ..
+        } = item
+        {
             prefix.push(i);
             if exclude != Some(prefix.as_slice()) {
                 out.push((prefix.clone(), name.clone(), depth));

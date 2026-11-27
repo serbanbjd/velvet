@@ -1,11 +1,11 @@
-use dioxus::prelude::*;
-use std::path::PathBuf;
 use crate::components::data_folder_conflict::DataFolderConflict;
 use crate::components::data_folder_settings::DataFolderSettings;
 use crate::engine::models::{AppData, ColorScheme};
 use crate::icons::*;
 use crate::links::{contact_mailto, open_external, ISSUES_URL};
 use crate::theme;
+use dioxus::prelude::*;
+use std::path::PathBuf;
 
 /// The released version, e.g. "0.5.0". Set by build.rs from the git tag or
 /// Cargo.toml.
@@ -22,7 +22,12 @@ pub fn SettingsMenu() -> Element {
     let current = app_data.read().color_scheme;
 
     let schemes = [
-        (ColorScheme::Velvet, "Velvet", "Violet accent", "bg-[#8b5cf6]"),
+        (
+            ColorScheme::Velvet,
+            "Velvet",
+            "Violet accent",
+            "bg-[#8b5cf6]",
+        ),
         (ColorScheme::Nord, "Nord", "Blue accent", "bg-[#137fec]"),
     ];
 
