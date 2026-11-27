@@ -5,6 +5,7 @@
 
 pub mod collections;
 pub mod control;
+pub mod cookies;
 pub mod environment_io;
 pub mod format;
 pub mod insomnia;
