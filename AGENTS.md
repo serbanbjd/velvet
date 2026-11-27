@@ -105,24 +105,43 @@ gh stack add feature-cli          # next layer
 gh stack submit                   # push, open PRs with chained bases, link the stack
 ```
 
-**Without the CLI** (cloud agent sessions, which cannot install `gh` extensions):
+**Without the CLI** (cloud agent sessions, which cannot install `gh` extensions), an
+agent creates and links the stack itself. Never leave linking to the person.
 
 1. Create one branch per layer, each branched from the one below it. In a Claude session
    with an assigned branch `claude/xyz`, name the layers `claude/xyz-1-engine`,
    `claude/xyz-2-cli`, ... (a ref cannot be both `claude/xyz` and `claude/xyz/...`).
 2. Push all of them, then open the PRs bottom-up: the bottom PR's base is `main`, and
    each PR above uses the branch of the PR below as its base.
-3. GitHub then shows a **recommendation banner** on these PRs offering to turn them into
-   a stack. Linking needs one click from a person on github.com, or
-   `gh stack link <pr1> <pr2> ...` (bottom to top) from a machine with the extension.
-   Tell the person the stack is ready to link. Until it is linked, the PRs are
-   only "hand-stacked": GitHub does not rebase them after a merge, and merging an upper
-   PR would merge it into the branch below instead of `main`.
+3. **Link them into a stack right away** with the
+   [Stacks REST API](https://docs.github.com/rest/pulls/stacks), PR numbers bottom to top
+   (at least two, forming a base-to-head chain):
+
+   ```bash
+   curl -sS -X POST https://api.github.com/repos/serbanbjd/velvet/stacks \
+     -H "Accept: application/vnd.github+json" -H "Content-Type: application/json" \
+     -d '{"pull_requests":[58,59,60]}'
+   ```
+
+   In Claude cloud sessions the outbound proxy authenticates `api.github.com` requests
+   as the person, so plain `curl` works; do not pass the session's `GH_TOKEN`, which
+   `gh` rejects. The GitHub MCP tools have no stack call. The response's `number` is
+   the stack number. Check with `curl -s ".../stacks?pull_request=<pr>"`.
+4. Put the `Stack: n of m` lines and links in each PR description, then tell the person
+   the stack is open and linked. If the call fails, say why and give the fallback: the
+   "turn into a stack" banner on github.com, or `gh stack link <pr1> <pr2> ...`.
+
+Until a stack is linked, its PRs are only "hand-stacked": GitHub does not rebase them
+after a merge, and merging an upper PR would merge it into the branch below instead of
+`main`. That is why linking is part of opening the stack, not a follow-up.
 
 ## Changing a stack
 
 - With the CLI: `gh stack down` / `gh stack checkout <branch>`, commit,
   `gh stack rebase --upstack`, `gh stack push`. After a merge, `gh stack sync --prune`.
+- To add a layer on top of a linked stack, open its PR with the current top branch as
+  base, then `POST /repos/serbanbjd/velvet/stacks/<stack-number>/add` with
+  `{"pull_requests":[<new-pr>]}`.
 - Without the CLI: commit on the lower branch, then rebase each branch above onto the
   one below it in order and push with `--force-with-lease` (only branches this session
   created). Or click **Rebase stack** in the merge box: GitHub does a server-side
