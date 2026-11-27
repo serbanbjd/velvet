@@ -89,6 +89,14 @@ fn build_menu_bar() -> Menu {
 }
 
 fn main() {
+    // One Velvet at a time: two copies would overwrite each other's data.
+    // If one is already running, bring it forward and stop here.
+    #[cfg(unix)]
+    if let Ok(Some(response)) = crate::engine::control::send(&crate::engine::control::ControlRequest::Focus) {
+        if response["ok"] == true {
+            return;
+        }
+    }
     let config = dioxus::desktop::Config::new()
         .with_menu(build_menu_bar())
         .with_window(dioxus::desktop::WindowBuilder::new()
@@ -117,7 +125,7 @@ fn App() -> Element {
 
     let mut app_data = use_signal(|| load_app_data());
     use_context_provider(|| app_data);
-    live_control::use_live_control(app_data);
+    let live_control = live_control::use_live_control(app_data);
 
     let mut initial_set = use_signal(|| false);
     use_effect(move || {
@@ -227,8 +235,16 @@ fn App() -> Element {
         // Resolve the path now: if the data folder changes in the meantime,
         // this older snapshot must not land in the new folder.
         let Some(path) = get_app_data_file_path() else { return };
+        let live_control = live_control.clone();
         spawn(async move {
             tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            if !live_control.window_may_save() {
+                return;
+            }
+            // A CLI change applied since the snapshot is already on disk;
+            // save the current data so the snapshot doesn't undo it.
+            let latest = app_data.peek().clone();
+            let data = if get_app_data_file_path().as_ref() == Some(&path) { latest } else { data };
             save_app_data_to(&path, &data);
         });
     });

@@ -183,8 +183,9 @@ pub fn save_app_data_to(path: &Path, data: &AppData) {
 /// truncated one.
 pub fn write_atomically(path: &Path, contents: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
+    // Unique per process and thread, so two writers never share a temp file.
     let mut tmp_name = path.file_name().unwrap_or_default().to_os_string();
-    tmp_name.push(".tmp");
+    tmp_name.push(format!(".{}-{:?}.tmp", std::process::id(), std::thread::current().id()).replace(['(', ')'], ""));
     let tmp_path = path.with_file_name(tmp_name);
     {
         let mut file = std::fs::File::create(&tmp_path)?;
@@ -208,7 +209,8 @@ mod tests {
         write_atomically(&path, b"new").unwrap();
 
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
-        assert!(!dir.join("app_data.json.tmp").exists());
+        let leftovers = std::fs::read_dir(&dir).unwrap().filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().ends_with(".tmp")).count();
+        assert_eq!(leftovers, 0);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
