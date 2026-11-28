@@ -74,7 +74,8 @@ impl AuthCodeSettings {
         Ok(settings)
     }
 
-    fn key(&self) -> String {
+    /// Identifies the token these settings log in to.
+    pub fn key(&self) -> String {
         [
             &self.auth_url,
             &self.token_url,
