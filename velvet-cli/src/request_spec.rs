@@ -2,8 +2,8 @@
 //! saves for a request.
 
 use crate::engine::models::{
-    build_url_with_params, split_url, sync_path_params, AuthConfig, AuthType, BodyType, HttpMethod,
-    MultipartField, RequestBody, RequestState,
+    build_url_with_params, split_url, sync_path_params, ApiKeyLocation, AuthConfig, AuthType,
+    BodyType, HttpMethod, MultipartField, RequestBody, RequestState,
 };
 use anyhow::{anyhow, bail, Context, Result};
 use clap::Args;
@@ -46,10 +46,35 @@ pub struct RequestArgs {
     /// Basic auth as user:password (may contain {{variables}})
     #[arg(long, group = "auth_kind")]
     pub basic: Option<String>,
+    /// API key as name=value, sent as a header (may contain {{variables}})
+    #[arg(long, group = "auth_kind", value_name = "NAME=VALUE")]
+    pub api_key: Option<String>,
+    /// Send the --api-key as a query parameter instead of a header
+    #[arg(long, requires = "api_key")]
+    pub api_key_in_query: bool,
     /// Send no auth, even if the collection has some (the default is to use
     /// the collection's auth)
     #[arg(long, group = "auth_kind")]
     pub no_auth: bool,
+}
+
+/// `--api-key name=value` as an auth config.
+pub fn api_key_auth(spec: &str, in_query: bool) -> Result<AuthConfig> {
+    let (name, value) = key_value(spec, "--api-key")?;
+    if name.is_empty() {
+        bail!("--api-key '{}' needs a name before '='", spec);
+    }
+    Ok(AuthConfig {
+        auth_type: AuthType::ApiKey,
+        api_key_name: name,
+        api_key_value: value,
+        api_key_in: if in_query {
+            ApiKeyLocation::Query
+        } else {
+            ApiKeyLocation::Header
+        },
+        ..AuthConfig::default()
+    })
 }
 
 fn key_value(s: &str, flag: &str) -> Result<(String, String)> {
@@ -175,6 +200,8 @@ impl RequestArgs {
             auth.auth_type = AuthType::Basic;
             auth.basic_username = user.to_string();
             auth.basic_password = pass.to_string();
+        } else if let Some(spec) = &self.api_key {
+            auth = api_key_auth(spec, self.api_key_in_query)?;
         }
         Ok(auth)
     }
@@ -222,6 +249,28 @@ mod tests {
         assert_eq!(r.method, HttpMethod::POST);
         assert_eq!(r.body.body_type, BodyType::Raw);
         assert!(has_header(&r.headers, "content-type"));
+    }
+
+    #[test]
+    fn api_key_auth_goes_in_a_header_or_the_query() {
+        let r = build(&["--url", "https://x", "--api-key", "X-API-Key={{key}}"]).unwrap();
+        assert_eq!(r.auth.auth_type, AuthType::ApiKey);
+        assert_eq!(r.auth.api_key_name, "X-API-Key");
+        assert_eq!(r.auth.api_key_value, "{{key}}");
+        assert_eq!(r.auth.api_key_in, ApiKeyLocation::Header);
+        let r = build(&[
+            "--url",
+            "https://x",
+            "--api-key",
+            "api_key=abc",
+            "--api-key-in-query",
+        ])
+        .unwrap();
+        assert_eq!(r.auth.api_key_in, ApiKeyLocation::Query);
+        assert!(build(&["--url", "https://x", "--api-key", "=abc"]).is_err());
+        let missing_key =
+            Wrapper::try_parse_from(["test", "--url", "https://x", "--api-key-in-query"]);
+        assert!(missing_key.is_err());
     }
 
     #[test]

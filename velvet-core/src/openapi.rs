@@ -1,6 +1,6 @@
 use crate::models::{
-    AuthConfig, AuthType, BodyType, CollectionItem, EnvVariable, HttpMethod, MultipartField,
-    RequestBody, RequestState,
+    ApiKeyLocation, AuthConfig, AuthType, BodyType, CollectionItem, EnvVariable, HttpMethod,
+    MultipartField, RequestBody, RequestState,
 };
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -294,9 +294,10 @@ fn unique_request_name(existing: &[CollectionItem], name: &str) -> String {
 }
 
 /// The auth a `security` requirement list asks for, as a Velvet auth with
-/// `{{token}}` (or `{{username}}`/`{{password}}`) placeholders to fill in an
-/// environment. `None` when there is no requirement Velvet can send (no
-/// `security`, an empty list, or only schemes like API keys or OAuth flows).
+/// `{{token}}` (or `{{username}}`/`{{password}}`, or `{{api_key}}`)
+/// placeholders to fill in an environment. `None` when there is no
+/// requirement Velvet can send (no `security`, or only schemes it can't send,
+/// such as cookie API keys).
 /// An explicitly empty list means no auth at all.
 fn spec_auth(root: &Value, security: &Value) -> Option<AuthConfig> {
     let requirements = security.as_array()?;
@@ -328,6 +329,20 @@ fn spec_auth(root: &Value, security: &Value) -> Option<AuthConfig> {
                 Some(AuthConfig {
                     auth_type: AuthType::Bearer,
                     bearer_token: "{{token}}".to_string(),
+                    ..AuthConfig::default()
+                })
+            } else if kind == "apiKey" {
+                let api_key_in = match scheme["in"].as_str() {
+                    Some("header") => ApiKeyLocation::Header,
+                    Some("query") => ApiKeyLocation::Query,
+                    // Cookie keys aren't supported.
+                    _ => return None,
+                };
+                Some(AuthConfig {
+                    auth_type: AuthType::ApiKey,
+                    api_key_name: scheme["name"].as_str()?.to_string(),
+                    api_key_value: "{{api_key}}".to_string(),
+                    api_key_in,
                     ..AuthConfig::default()
                 })
             } else if (kind == "http" && http_scheme == "basic") || kind == "basic" {
@@ -1111,6 +1126,32 @@ paths:
                 .auth_type,
             AuthType::None
         );
+    }
+
+    #[test]
+    fn api_key_security_schemes_import_as_api_key_auth() {
+        let spec = |location: &str| {
+            format!(
+                r#"{{
+                  "openapi": "3.0.0",
+                  "info": {{ "title": "T", "version": "1" }},
+                  "security": [{{ "key": [] }}],
+                  "components": {{ "securitySchemes": {{ "key": {{ "type": "apiKey", "name": "X-API-Key", "in": "{location}" }} }} }},
+                  "paths": {{ "/a": {{ "get": {{ "summary": "A" }} }} }}
+                }}"#
+            )
+        };
+        let auth_of = |location: &str| match parse_openapi(&spec(location), None).unwrap() {
+            CollectionItem::Folder { auth, .. } => auth,
+            _ => panic!(),
+        };
+        let header = auth_of("header");
+        assert_eq!(header.auth_type, AuthType::ApiKey);
+        assert_eq!(header.api_key_name, "X-API-Key");
+        assert_eq!(header.api_key_value, "{{api_key}}");
+        assert_eq!(header.api_key_in, ApiKeyLocation::Header);
+        assert_eq!(auth_of("query").api_key_in, ApiKeyLocation::Query);
+        assert_ne!(auth_of("cookie").auth_type, AuthType::ApiKey);
     }
 
     #[test]

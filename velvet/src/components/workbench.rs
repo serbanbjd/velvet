@@ -306,13 +306,12 @@ pub fn Workbench() -> Element {
     let path_count = tab.request.path_params.len();
     let header_count = tab.request.headers.len();
     let capture_count = tab.request.captures.len();
-    let has_auth = request_auth(
+    let effective_auth = request_auth(
         &app_data.read(),
         tab.collection_ref.as_ref(),
         &tab.request.auth,
-    )
-    .auth_type
-        != AuthType::None;
+    );
+    let has_auth = effective_auth.auth_type != AuthType::None;
     let has_body = tab.request.body.body_type != BodyType::None;
 
     let is_saved = tab.collection_ref.is_some();
@@ -533,19 +532,11 @@ pub fn Workbench() -> Element {
                     },
                     "Headers" => {
                         let headers = tab.request.headers.clone();
-                        let auth_active = has_auth;
-                        // Authorization headers are overridden by the Auth tab while it is set.
-                        let locked: Vec<usize> = if auth_active {
-                            headers.iter().enumerate()
-                                .filter(|(_, (k, _))| {
-                                    let k_lower = k.to_lowercase();
-                                    k_lower == "authorization" || k_lower == "authentication"
-                                })
-                                .map(|(i, _)| i)
-                                .collect()
-                        } else {
-                            Vec::new()
-                        };
+                        // Headers the Auth tab sets are overridden while it is set.
+                        let locked: Vec<usize> = headers.iter().enumerate()
+                            .filter(|(_, (k, _))| effective_auth.overrides_header(k))
+                            .map(|(i, _)| i)
+                            .collect();
                         rsx! {
                             div { class: "flex flex-col gap-3",
                                 div { class: theme::SECTION_LABEL, "Headers" }
