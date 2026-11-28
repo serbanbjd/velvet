@@ -22,9 +22,7 @@ pub fn TabList(on_new_tab: EventHandler<()>) -> Element {
                         let label = if !tab.request.name.is_empty() && tab.request.name != "Untitled Request" {
                             tab.request.name.clone()
                         } else {
-                            tab.collection_ref.as_ref().map(|(_, n)| n.clone()).unwrap_or_else(|| {
-                                if tab.request.url.is_empty() { "Untitled Request".to_string() } else { tab.request.url.clone() }
-                            })
+                            if tab.request.url.is_empty() { "Untitled Request".to_string() } else { tab.request.url.clone() }
                         };
 
                         let tab_id = tab.id;

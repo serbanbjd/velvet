@@ -6,7 +6,7 @@ use crate::components::response_viewer::highlight_json;
 use crate::components::save_request_modal::SaveRequestModal;
 use crate::components::variable_popover::{go_to_variable, VarHover, VariablePopover};
 use crate::engine::capture::apply_captures;
-use crate::engine::collections::{find_folder_by_name_path, folder_items, replace_request};
+use crate::engine::collections::{find_request, replace_request};
 use crate::engine::models::{
     build_url_with_params, split_url, sync_path_params, AppData, AuthConfig, AuthType, BodyType,
     CollectionItem, HttpMethod, MultipartField, ResponseCapture, Tab, Workspace,
@@ -129,19 +129,20 @@ pub fn Workbench() -> Element {
             match ws.tabs.iter_mut().find(|t| t.id == active_id) {
                 Some(t) if !t.request.is_loading => {
                     t.request.is_loading = true;
-                    Some((t.request.clone(), t.collection_ref.clone()))
+                    Some((t.request.clone(), t.saved_id.clone()))
                 }
                 _ => None,
             }
         };
-        if let Some((req, collection_ref)) = req {
+        if let Some((req, saved_id)) = req {
             let tab_id = workspace.read().active_tab_id;
             let client = client.clone();
             spawn(async move {
-                let active_env = request_scope(&app_data.read(), collection_ref.as_ref());
+                let collection = collection_index_for(&app_data.read(), saved_id.as_deref());
+                let active_env = request_scope(&app_data.read(), collection);
                 let mut req = req;
                 // History entries have no collection, so they keep the resolved auth.
-                req.auth = request_auth(&app_data.read(), collection_ref.as_ref(), &req.auth);
+                req.auth = request_auth(&app_data.read(), collection, &req.auth);
                 let req_clone = req.clone();
                 let response = match send_request(client, req, active_env).await {
                     Ok(response) => response,
@@ -152,9 +153,11 @@ pub fn Workbench() -> Element {
                 let capture_results = if req_clone.captures.is_empty() {
                     Vec::new()
                 } else {
+                    // Looked up again: the request may have moved while it ran.
+                    let collection = collection_index_for(&app_data.read(), saved_id.as_deref());
                     apply_captures(
                         &mut app_data.write(),
-                        collection_ref.as_ref(),
+                        collection,
                         &req_clone.captures,
                         &response,
                     )
@@ -188,23 +191,12 @@ pub fn Workbench() -> Element {
             ws.tabs
                 .iter()
                 .find(|t| t.id == ws.active_tab_id)
-                .map(|t| (t.collection_ref.clone(), t.request.clone()))
+                .map(|t| (t.saved_id.clone(), t.request.clone()))
         };
         match saved {
-            Some((Some((folder, name)), request)) => {
+            Some((Some(id), request)) => {
                 let mut data = app_data.write();
-                let saved_path =
-                    find_folder_by_name_path(&data.collections, &folder).and_then(|folder_path| {
-                        let index = folder_items(&data.collections, &folder_path)?
-                            .iter()
-                            .position(
-                                |item| matches!(item, CollectionItem::Request(n, _) if *n == name),
-                            )?;
-                        let mut path = folder_path;
-                        path.push(index);
-                        Some(path)
-                    });
-                match saved_path {
+                match find_request(&data.collections, &id) {
                     Some(path) => {
                         if replace_request(&mut data.collections, &path, request) {
                             just_saved.set(true);
@@ -245,14 +237,16 @@ pub fn Workbench() -> Element {
                 match (message["kind"].as_str(), hit) {
                     (Some("jump"), Some(hit)) => {
                         var_hover.set(None);
-                        let collection_ref = {
+                        let saved_id = {
                             let ws = workspace.read();
                             ws.tabs
                                 .iter()
                                 .find(|t| t.id == ws.active_tab_id)
-                                .and_then(|t| t.collection_ref.clone())
+                                .and_then(|t| t.saved_id.clone())
                         };
-                        go_to_variable(app_data, workspace, collection_ref, &hit.name);
+                        let collection =
+                            collection_index_for(&app_data.read(), saved_id.as_deref());
+                        go_to_variable(app_data, workspace, collection, &hit.name);
                     }
                     (_, Some(hit)) => {
                         *hide_generation.write() += 1;
@@ -286,11 +280,12 @@ pub fn Workbench() -> Element {
     let method_text = theme::method_text_class(&method);
     let method_bg = theme::method_bg_class(&method);
     let hovered = var_hover.read().clone();
+    let collection = collection_index_for(&app_data.read(), tab.saved_id.as_deref());
     let url_html = {
         let data = app_data.read();
         theme::highlight_variables(
             &tab.request.url,
-            |name| match lookup(&data, tab.collection_ref.as_ref(), name) {
+            |name| match lookup(&data, collection, name) {
                 _ if is_dynamic_variable(name) => VarState::Defined,
                 Some(info) if info.value.is_empty() => VarState::Empty,
                 Some(_) => VarState::Defined,
@@ -299,22 +294,17 @@ pub fn Workbench() -> Element {
             hovered.as_ref().map(|h| h.occurrence),
         )
     };
-    let popover_collection_ref = tab.collection_ref.clone();
     let is_loading = tab.request.is_loading;
 
     let param_count = tab.request.params.len();
     let path_count = tab.request.path_params.len();
     let header_count = tab.request.headers.len();
     let capture_count = tab.request.captures.len();
-    let effective_auth = request_auth(
-        &app_data.read(),
-        tab.collection_ref.as_ref(),
-        &tab.request.auth,
-    );
+    let effective_auth = request_auth(&app_data.read(), collection, &tab.request.auth);
     let has_auth = effective_auth.auth_type != AuthType::None;
     let has_body = tab.request.body.body_type != BodyType::None;
 
-    let is_saved = tab.collection_ref.is_some();
+    let is_saved = tab.saved_id.is_some();
 
     rsx! {
         div { class: "flex-1 flex flex-col min-h-0",
@@ -414,7 +404,7 @@ pub fn Workbench() -> Element {
                 VariablePopover {
                     key: "{hover.name}-{hover.occurrence}",
                     hover,
-                    collection_ref: popover_collection_ref,
+                    collection,
                     popover_hovered,
                     on_close: move |_| var_hover.set(None),
                 }
@@ -515,9 +505,8 @@ pub fn Workbench() -> Element {
                         }
                     },
                     "Auth" => {
-                        let collection_index = collection_index_for(&app_data.read(), tab.collection_ref.as_ref());
-                        let inherited = request_auth(&app_data.read(), tab.collection_ref.as_ref(), &AuthConfig::inherit());
-                        let collection_name = collection_index.and_then(|i| match app_data.read().collections.get(i) {
+                        let inherited = request_auth(&app_data.read(), collection, &AuthConfig::inherit());
+                        let collection_name = collection.and_then(|i| match app_data.read().collections.get(i) {
                             Some(CollectionItem::Folder { name, .. }) => Some(name.clone()),
                             _ => None,
                         });
@@ -525,9 +514,9 @@ pub fn Workbench() -> Element {
                             AuthEditor {
                                 auth: tab.request.auth.clone(),
                                 allow_inherit: true,
-                                collection_ref: tab.collection_ref.clone(),
+                                collection,
                                 on_edit: move |f: AuthEdit| update_active(workspace, |t| f(&mut t.request.auth)),
-                                InheritedAuthNote { collection_index, collection_name, inherited }
+                                InheritedAuthNote { collection_index: collection, collection_name, inherited }
                             }
                         }
                     },

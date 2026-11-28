@@ -1,10 +1,12 @@
 //! Operations on the collection tree that address items by index path (the
-//! position of each ancestor in its parent's `items`), plus keeping open
-//! tabs pointed at the right saved request when the tree changes.
+//! position of each ancestor in its parent's `items`), and the stable ids
+//! that saved requests carry.
 //!
-//! Tabs refer to a saved request by `(folder name path, request name)`, e.g.
-//! `("Auth API/User Management", "Get User Profile")`, so renaming, moving or
-//! deleting an item has to retarget the tabs that point into it.
+//! Tabs refer to a saved request by its id ([`RequestState::id`]), so
+//! renaming or moving folders and requests doesn't disconnect them; only
+//! deleting a request turns its tabs back into drafts.
+//!
+//! [`RequestState::id`]: crate::models::RequestState::id
 
 use crate::models::{CollectionItem, Tab};
 
@@ -180,6 +182,10 @@ pub fn duplicate_item(items: &mut Vec<CollectionItem>, index_path: &[usize]) -> 
     let (&last, parent) = index_path.split_last()?;
     let siblings = folder_items_mut(items, parent)?;
     let mut copy = siblings.get(last)?.clone();
+    clear_ids(&mut copy);
+    let mut taken = std::collections::HashSet::new();
+    collect_ids(siblings, &mut taken);
+    fresh_ids(&mut copy, &mut taken);
     match &mut copy {
         CollectionItem::Folder { name, .. } => {
             *name = unique_copy_name(siblings, name, true);
@@ -195,12 +201,17 @@ pub fn duplicate_item(items: &mut Vec<CollectionItem>, index_path: &[usize]) -> 
     Some(new_path)
 }
 
-/// Appends `item` to the folder at `folder_path` (empty = top level).
+/// Appends `item` to the folder at `folder_path` (empty = top level). Its
+/// requests keep their ids unless another request already has the id.
 pub fn append_to_folder(
     items: &mut Vec<CollectionItem>,
     folder_path: &[usize],
     item: CollectionItem,
 ) -> Option<Vec<usize>> {
+    let mut item = item;
+    let mut taken = std::collections::HashSet::new();
+    collect_ids(items, &mut taken);
+    fresh_ids(&mut item, &mut taken);
     let children = folder_items_mut(items, folder_path)?;
     children.push(item);
     let mut new_path = folder_path.to_vec();
@@ -218,6 +229,7 @@ pub fn replace_request(
         Some(CollectionItem::Request(name, saved)) => {
             let mut request = request;
             request.name = name.clone();
+            request.id = saved.id.clone();
             request.response = None;
             request.is_loading = false;
             *saved = request;
@@ -299,93 +311,186 @@ fn path_after_removal(path: &[usize], removed: &[usize]) -> Vec<usize> {
     adjusted
 }
 
-/// Points tabs saved under folder `old_prefix` (or a subfolder of it) at
-/// `new_prefix` instead; `None` turns them back into unsaved drafts.
-pub fn retarget_folder_tabs(tabs: &mut [Tab], old_prefix: &str, new_prefix: Option<&str>) {
-    for tab in tabs.iter_mut() {
-        let Some((folder, name)) = tab.collection_ref.clone() else {
-            continue;
-        };
-        let rest = if folder == old_prefix {
-            Some("")
-        } else {
-            folder
-                .strip_prefix(old_prefix)
-                .filter(|r| r.starts_with('/'))
-        };
-        if let Some(rest) = rest {
-            tab.collection_ref = new_prefix.map(|p| (format!("{}{}", p, rest), name));
-        }
-    }
+/// A new id for a saved request: 16 random hex digits.
+pub fn new_id() -> String {
+    format!("{:016x}", fastrand::u64(..))
 }
 
-/// Points tabs open on request `old` at `new`; `None` turns them into drafts.
-pub fn retarget_request_tabs(
-    tabs: &mut [Tab],
-    old: &(String, String),
-    new: Option<(String, String)>,
-) {
-    for tab in tabs.iter_mut() {
-        if tab.collection_ref.as_ref() == Some(old) {
-            tab.collection_ref = new.clone();
-            if let Some((_, name)) = &new {
-                tab.request.name = name.clone();
+/// Index path of the saved request with this id.
+pub fn find_request(items: &[CollectionItem], id: &str) -> Option<Vec<usize>> {
+    for (i, item) in items.iter().enumerate() {
+        match item {
+            CollectionItem::Request(_, request) if request.id == id => return Some(vec![i]),
+            CollectionItem::Folder { items, .. } => {
+                if let Some(mut rest) = find_request(items, id) {
+                    rest.insert(0, i);
+                    return Some(rest);
+                }
+            }
+            CollectionItem::Request(..) => {}
+        }
+    }
+    None
+}
+
+/// Where the saved request with this id lives, for showing it: its folder
+/// names from the collection down, and its own name.
+pub fn request_location(items: &[CollectionItem], id: &str) -> Option<(Vec<String>, String)> {
+    let path = find_request(items, id)?;
+    let mut folders = Vec::with_capacity(path.len() - 1);
+    for depth in 1..path.len() {
+        folders.push(item_name(item_at(items, &path[..depth])?).to_string());
+    }
+    let name = item_name(item_at(items, &path)?).to_string();
+    Some((folders, name))
+}
+
+/// Gives every saved request an id: one with none, or with an id an
+/// earlier request already has (a copy, or an import of the same file),
+/// gets a new one.
+pub fn ensure_ids(items: &mut [CollectionItem]) {
+    fn walk(items: &mut [CollectionItem], seen: &mut std::collections::HashSet<String>) {
+        for item in items {
+            match item {
+                CollectionItem::Request(_, request) => {
+                    if request.id.is_empty() || !seen.insert(request.id.clone()) {
+                        request.id = new_id();
+                        seen.insert(request.id.clone());
+                    }
+                }
+                CollectionItem::Folder { items, .. } => walk(items, seen),
             }
         }
     }
+    walk(items, &mut std::collections::HashSet::new());
 }
 
-/// What tabs use to address the item at `index_path`.
-enum TabTarget {
-    Folder(String),
-    Request((String, String)),
-}
-
-fn tab_target(items: &[CollectionItem], index_path: &[usize]) -> Option<TabTarget> {
-    match item_at(items, index_path)? {
-        CollectionItem::Folder { .. } => folder_name_path(items, index_path).map(TabTarget::Folder),
-        CollectionItem::Request(name, _) => {
-            let parent = folder_name_path(items, &index_path[..index_path.len() - 1])?;
-            Some(TabTarget::Request((parent, name.clone())))
+fn collect_ids(items: &[CollectionItem], ids: &mut std::collections::HashSet<String>) {
+    for item in items {
+        match item {
+            CollectionItem::Request(_, request) => {
+                ids.insert(request.id.clone());
+            }
+            CollectionItem::Folder { items, .. } => collect_ids(items, ids),
         }
     }
 }
 
-/// Re-points tabs that addressed `before` (computed before a change) at the
-/// item now at `after_path`, or turns them into drafts when it's gone.
-fn retarget(
-    items: &[CollectionItem],
+/// Gives requests in `item` a new id where theirs is empty or `taken`.
+fn fresh_ids(item: &mut CollectionItem, taken: &mut std::collections::HashSet<String>) {
+    match item {
+        CollectionItem::Request(_, request) => {
+            if request.id.is_empty() || taken.contains(&request.id) {
+                request.id = new_id();
+            }
+            taken.insert(request.id.clone());
+        }
+        CollectionItem::Folder { items, .. } => items.iter_mut().for_each(|i| fresh_ids(i, taken)),
+    }
+}
+
+/// Adds an imported collection, giving its requests ids of their own.
+pub fn add_collection(items: &mut Vec<CollectionItem>, mut collection: CollectionItem) {
+    let mut taken = std::collections::HashSet::new();
+    collect_ids(items, &mut taken);
+    fresh_ids(&mut collection, &mut taken);
+    items.push(collection);
+}
+
+/// Replaces the collection at `index` with a newer import of it (a spec
+/// fetched again). A request that is still at the same place under the same
+/// name keeps its id, so tabs open on it stay attached; tabs on requests
+/// that are gone become drafts.
+pub fn replace_collection(
+    items: &mut [CollectionItem],
     tabs: &mut [Tab],
-    before: Option<TabTarget>,
-    after_path: Option<&[usize]>,
+    index: usize,
+    mut collection: CollectionItem,
 ) {
-    let after = after_path.and_then(|p| tab_target(items, p));
-    match (before, after) {
-        (Some(TabTarget::Folder(old)), Some(TabTarget::Folder(new))) => {
-            retarget_folder_tabs(tabs, &old, Some(&new))
+    fn carry(old: &[CollectionItem], new: &mut [CollectionItem]) {
+        for item in new {
+            match item {
+                CollectionItem::Request(name, request) => {
+                    if let Some(CollectionItem::Request(_, previous)) = old
+                        .iter()
+                        .find(|o| matches!(o, CollectionItem::Request(n, _) if n == name))
+                    {
+                        request.id = previous.id.clone();
+                    }
+                }
+                CollectionItem::Folder { name, items, .. } => {
+                    if let Some(CollectionItem::Folder {
+                        items: previous, ..
+                    }) = old
+                        .iter()
+                        .find(|o| matches!(o, CollectionItem::Folder { name: n, .. } if n == name))
+                    {
+                        carry(previous, items);
+                    }
+                }
+            }
         }
-        (Some(TabTarget::Folder(old)), _) => retarget_folder_tabs(tabs, &old, None),
-        (Some(TabTarget::Request(old)), Some(TabTarget::Request(new))) => {
-            retarget_request_tabs(tabs, &old, Some(new))
-        }
-        (Some(TabTarget::Request(old)), _) => retarget_request_tabs(tabs, &old, None),
-        (None, _) => {}
+    }
+    let Some(slot) = items.get_mut(index) else {
+        return;
+    };
+    // Matched from the collection's contents down, so a renamed spec still
+    // keeps its ids.
+    if let (
+        CollectionItem::Folder {
+            items: previous, ..
+        },
+        CollectionItem::Folder { items: next, .. },
+    ) = (&*slot, &mut collection)
+    {
+        carry(previous, next);
+    }
+    *slot = collection;
+    // New requests (and any the spec repeats) get ids here.
+    ensure_ids(items);
+    detach_missing_tabs(items, tabs);
+}
+
+/// Clears the ids of every request in `item`, so the copy gets its own.
+fn clear_ids(item: &mut CollectionItem) {
+    match item {
+        CollectionItem::Request(_, request) => request.id.clear(),
+        CollectionItem::Folder { items, .. } => items.iter_mut().for_each(clear_ids),
     }
 }
 
-/// [`rename_item`], keeping open tabs attached.
+/// Detaches tabs whose saved request no longer exists: they stay open as
+/// drafts.
+pub fn detach_missing_tabs(items: &[CollectionItem], tabs: &mut [Tab]) {
+    for tab in tabs {
+        if tab
+            .saved_id
+            .as_deref()
+            .is_some_and(|id| find_request(items, id).is_none())
+        {
+            tab.saved_id = None;
+        }
+    }
+}
+
+/// [`rename_item`], renaming open tabs of a renamed request too.
 pub fn rename_item_and_tabs(
     items: &mut Vec<CollectionItem>,
     tabs: &mut [Tab],
     index_path: &[usize],
     new_name: &str,
 ) -> bool {
-    let before = tab_target(items, index_path);
-    let renamed = rename_item(items, index_path, new_name);
-    if renamed {
-        retarget(items, tabs, before, Some(index_path));
+    if !rename_item(items, index_path, new_name) {
+        return false;
     }
-    renamed
+    if let Some(CollectionItem::Request(_, request)) = item_at(items, index_path) {
+        for tab in tabs.iter_mut() {
+            if tab.saved_id.as_deref() == Some(request.id.as_str()) {
+                tab.request.name = new_name.to_string();
+            }
+        }
+    }
+    true
 }
 
 /// [`remove_item`]; tabs that were open on it become unsaved drafts.
@@ -394,23 +499,9 @@ pub fn remove_item_and_tabs(
     tabs: &mut [Tab],
     index_path: &[usize],
 ) -> Option<CollectionItem> {
-    let before = tab_target(items, index_path);
     let removed = remove_item(items, index_path)?;
-    retarget(items, tabs, before, None);
+    detach_missing_tabs(items, tabs);
     Some(removed)
-}
-
-/// [`move_item`], keeping open tabs attached.
-pub fn move_item_and_tabs(
-    items: &mut Vec<CollectionItem>,
-    tabs: &mut [Tab],
-    from: &[usize],
-    to_folder: &[usize],
-) -> Result<Vec<usize>, MoveError> {
-    let before = tab_target(items, from);
-    let new_path = move_item(items, from, to_folder)?;
-    retarget(items, tabs, before, Some(&new_path));
-    Ok(new_path)
 }
 
 #[cfg(test)]
@@ -447,13 +538,12 @@ mod tests {
         ]
     }
 
-    fn tab(id: usize, folder: &str, name: &str) -> Tab {
-        let mut request = RequestState::new(HttpMethod::GET);
-        request.name = name.to_string();
-        Tab {
-            id,
-            request,
-            collection_ref: Some((folder.to_string(), name.to_string())),
+    fn tab(id: usize, items: &[CollectionItem], path: &[usize]) -> Tab {
+        match item_at(items, path) {
+            Some(CollectionItem::Request(_, request)) => {
+                Tab::new(id, request.clone(), Some(request.id.clone()))
+            }
+            _ => panic!("no request at {:?}", path),
         }
     }
 
@@ -542,71 +632,150 @@ mod tests {
     }
 
     #[test]
-    fn retarget_folder_tabs_rewrites_prefix_and_ignores_lookalikes() {
-        let mut tabs = vec![
-            tab(1, "Auth/Users", "Get"),
-            tab(2, "Auth", "Login"),
-            tab(3, "Authors", "X"),
-        ];
-        retarget_folder_tabs(&mut tabs, "Auth", Some("Identity"));
-        assert_eq!(
-            tabs[0].collection_ref,
-            Some(("Identity/Users".to_string(), "Get".to_string()))
-        );
-        assert_eq!(
-            tabs[1].collection_ref,
-            Some(("Identity".to_string(), "Login".to_string()))
-        );
-        assert_eq!(
-            tabs[2].collection_ref,
-            Some(("Authors".to_string(), "X".to_string()))
-        );
-
-        retarget_folder_tabs(&mut tabs, "Identity/Users", None);
-        assert_eq!(tabs[0].collection_ref, None);
+    fn ensure_ids_fills_in_missing_and_repeated_ids() {
+        let mut items = tree();
+        ensure_ids(&mut items);
+        let id_at = |items: &[CollectionItem], path: &[usize]| match item_at(items, path) {
+            Some(CollectionItem::Request(_, r)) => r.id.clone(),
+            _ => panic!(),
+        };
+        let login = id_at(&items, &[0, 0]);
+        assert_eq!(login.len(), 16);
+        assert_ne!(login, id_at(&items, &[0, 1, 0]));
+        // Ids that are already unique stay.
+        ensure_ids(&mut items);
+        assert_eq!(id_at(&items, &[0, 0]), login);
+        // A copy with the same id gets a new one; the original keeps its.
+        let copy = items[0].clone();
+        items.push(copy);
+        ensure_ids(&mut items);
+        assert_eq!(id_at(&items, &[0, 0]), login);
+        assert_ne!(id_at(&items, &[2, 0]), login);
+        assert_eq!(find_request(&items, &login), Some(vec![0, 0]));
     }
 
     #[test]
-    fn rename_and_move_keep_tabs_attached() {
+    fn duplicates_and_appended_items_get_their_own_ids() {
         let mut items = tree();
-        let mut tabs = vec![tab(1, "Auth/Users", "Get"), tab(2, "Auth", "Login")];
+        ensure_ids(&mut items);
+        let copy_path = duplicate_item(&mut items, &[0, 1]).unwrap();
+        let ids = |items: &[CollectionItem]| {
+            let mut out = Vec::new();
+            fn walk(items: &[CollectionItem], out: &mut Vec<String>) {
+                for item in items {
+                    match item {
+                        CollectionItem::Request(_, r) => out.push(r.id.clone()),
+                        CollectionItem::Folder { items, .. } => walk(items, out),
+                    }
+                }
+            }
+            walk(items, &mut out);
+            out
+        };
+        let all = ids(&items);
+        let unique: std::collections::HashSet<_> = all.iter().collect();
+        assert_eq!(all.len(), unique.len());
+        assert!(all.iter().all(|id| !id.is_empty()));
+        assert_eq!(copy_path, vec![0, 2]);
+
+        let mut request = RequestState::new(HttpMethod::GET);
+        request.id = ids(&items)[0].clone();
+        let path = append_to_folder(
+            &mut items,
+            &[1],
+            CollectionItem::Request("New".into(), request),
+        )
+        .unwrap();
+        match item_at(&items, &path) {
+            Some(CollectionItem::Request(_, r)) => assert!(!ids(&items)[..1].contains(&r.id)),
+            _ => panic!(),
+        }
+    }
+
+    #[test]
+    fn tabs_follow_their_request_through_rename_move_and_remove() {
+        let mut items = tree();
+        ensure_ids(&mut items);
+        let mut tabs = vec![tab(1, &items, &[0, 1, 0]), tab(2, &items, &[0, 0])];
+        let get_id = tabs[0].saved_id.clone().unwrap();
+        let login_id = tabs[1].saved_id.clone().unwrap();
+
+        // Renaming a folder or moving a request leaves tabs pointing at it.
         assert!(rename_item_and_tabs(
             &mut items,
             &mut tabs,
             &[0],
-            "Identity"
+            "Identity/v2"
         ));
+        move_item(&mut items, &[0, 0], &[1]).unwrap();
         assert_eq!(
-            tabs[0].collection_ref,
-            Some(("Identity/Users".to_string(), "Get".to_string()))
+            request_location(&items, &get_id),
+            Some((vec!["Identity/v2".into(), "Users".into()], "Get".into()))
+        );
+        assert_eq!(
+            request_location(&items, &login_id),
+            Some((vec!["Orders".into()], "Login".into()))
         );
 
-        move_item_and_tabs(&mut items, &mut tabs, &[0, 0], &[1]).unwrap();
-        assert_eq!(
-            tabs[1].collection_ref,
-            Some(("Orders".to_string(), "Login".to_string()))
-        );
+        // Renaming the request renames its tab.
+        let login_path = find_request(&items, &login_id).unwrap();
+        assert!(rename_item_and_tabs(
+            &mut items,
+            &mut tabs,
+            &login_path,
+            "Sign in"
+        ));
+        assert_eq!(tabs[1].request.name, "Sign in");
 
+        // Removing the folder turns its tabs into drafts.
         remove_item_and_tabs(&mut items, &mut tabs, &[0]);
-        assert_eq!(tabs[0].collection_ref, None);
-        assert_eq!(
-            tabs[1].collection_ref,
-            Some(("Orders".to_string(), "Login".to_string()))
-        );
+        assert_eq!(tabs[0].saved_id, None);
+        assert_eq!(tabs[1].saved_id, Some(login_id));
     }
 
     #[test]
-    fn retarget_request_tabs_renames_open_tab() {
-        let mut tabs = vec![tab(1, "Auth", "Login")];
-        retarget_request_tabs(
-            &mut tabs,
-            &("Auth".to_string(), "Login".to_string()),
-            Some(("Orders".to_string(), "Sign in".to_string())),
+    fn imported_collections_get_their_own_ids() {
+        let mut items = tree();
+        ensure_ids(&mut items);
+        // The same file imported twice: the copy must not share ids.
+        let again = items[1].clone();
+        add_collection(&mut items, again);
+        let original = match item_at(&items, &[1, 0]) {
+            Some(CollectionItem::Request(_, r)) => r.id.clone(),
+            _ => unreachable!(),
+        };
+        assert_eq!(find_request(&items, &original), Some(vec![1, 0]));
+        match item_at(&items, &[2, 0]) {
+            Some(CollectionItem::Request(_, r)) => {
+                assert!(!r.id.is_empty());
+                assert_ne!(r.id, original);
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    #[test]
+    fn refetched_spec_keeps_ids_of_requests_still_there() {
+        let mut items = tree();
+        ensure_ids(&mut items);
+        let mut tabs = vec![tab(1, &items, &[0, 1, 0]), tab(2, &items, &[0, 1, 1])];
+        let get_id = tabs[0].saved_id.clone().unwrap();
+
+        // The spec was renamed, dropped "Delete" and added "Create".
+        let next = folder(
+            "Auth API",
+            vec![
+                req("Login"),
+                folder("Users", vec![req("Get"), req("Create")]),
+            ],
         );
-        assert_eq!(
-            tabs[0].collection_ref,
-            Some(("Orders".to_string(), "Sign in".to_string()))
-        );
-        assert_eq!(tabs[0].request.name, "Sign in");
+        replace_collection(&mut items, &mut tabs, 0, next);
+        assert_eq!(find_request(&items, &get_id), Some(vec![0, 1, 0]));
+        assert_eq!(tabs[0].saved_id, Some(get_id));
+        assert_eq!(tabs[1].saved_id, None);
+        match item_at(&items, &[0, 1, 1]) {
+            Some(CollectionItem::Request(_, r)) => assert!(!r.id.is_empty()),
+            _ => unreachable!(),
+        }
     }
 }

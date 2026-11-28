@@ -105,6 +105,8 @@ impl Library {
                 entry.history = incoming.history;
             }
         }
+        // Requests the CLI added have no id yet.
+        data.upgrade_ids();
     }
 }
 

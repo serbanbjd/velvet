@@ -3,7 +3,8 @@ use crate::components::environment_modal::EnvironmentModal;
 use crate::components::import_modal::ImportModal;
 use crate::components::move_item_modal::MoveItemModal;
 use crate::engine::collections::{
-    duplicate_item, item_at, item_name, remove_item_and_tabs, rename_item_and_tabs,
+    duplicate_item, item_at, item_name, new_id, remove_item_and_tabs, rename_item_and_tabs,
+    replace_collection,
 };
 use crate::engine::models::{add_item_to_path, RequestState};
 use crate::engine::models::{
@@ -193,31 +194,32 @@ pub fn Sidebar(on_resize: EventHandler<MouseEvent>) -> Element {
         rsx! {}
     };
 
-    let nested_request_modal = if let Some((nav_path, state_key)) =
-        is_creating_nested_request.read().clone()
-    {
-        let nav_path_clone = nav_path.clone();
-        let state_key_clone = state_key.clone();
-        rsx! {
-            CollectionModal {
-                title: "New Request".to_string(),
-                button_label: "Create Request".to_string(),
-                on_close: move |_| is_creating_nested_request.set(None),
-                on_create: move |name: String| {
-                    let mut new_req = RequestState::new(HttpMethod::GET);
-                    new_req.name = name.clone();
-                    let new_item = CollectionItem::Request(name.clone(), new_req.clone());
-                    let mut data = app_data.write();
-                    add_item_to_path(&mut data.collections, &nav_path_clone, "", new_item);
-                    expanded_collections.write().insert(state_key_clone.clone());
-                    workspace.write().add_tab(new_req, Some((nav_path_clone.clone(), name.clone())));
-                    is_creating_nested_request.set(None);
+    let nested_request_modal =
+        if let Some((nav_path, state_key)) = is_creating_nested_request.read().clone() {
+            let nav_path_clone = nav_path.clone();
+            let state_key_clone = state_key.clone();
+            rsx! {
+                CollectionModal {
+                    title: "New Request".to_string(),
+                    button_label: "Create Request".to_string(),
+                    on_close: move |_| is_creating_nested_request.set(None),
+                    on_create: move |name: String| {
+                        let mut new_req = RequestState::new(HttpMethod::GET);
+                        new_req.name = name.clone();
+                        new_req.id = new_id();
+                        let new_item = CollectionItem::Request(name.clone(), new_req.clone());
+                        let mut data = app_data.write();
+                        add_item_to_path(&mut data.collections, &nav_path_clone, "", new_item);
+                        expanded_collections.write().insert(state_key_clone.clone());
+                        let id = new_req.id.clone();
+                        workspace.write().add_tab(new_req, Some(id));
+                        is_creating_nested_request.set(None);
+                    }
                 }
             }
-        }
-    } else {
-        rsx! {}
-    };
+        } else {
+            rsx! {}
+        };
 
     let collections_active = matches!(
         active_view,
@@ -835,7 +837,7 @@ fn CollectionEntry(
                                                                                         }
                                                                                         *new_vars = merged;
                                                                                     }
-                                                                                    data.collections[idx] = new_col;
+                                                                                    replace_collection(&mut data.collections, &mut workspace.write().tabs, idx, new_col);
                                                                                 }
                                                                             }
                                                                             Err(e) => {
@@ -920,10 +922,12 @@ fn CollectionEntry(
         CollectionItem::Request(req_name, req) => {
             let method_str = theme::method_short(&req.method);
             let method_class = theme::method_text_class(&req.method);
-            let cref = (parent_path.clone(), req_name.clone());
-            let is_open = workspace.read().tabs.iter().any(|t| {
-                t.id == workspace.read().active_tab_id && t.collection_ref.as_ref() == Some(&cref)
-            });
+            let is_open = {
+                let ws = workspace.read();
+                ws.tabs.iter().any(|t| {
+                    t.id == ws.active_tab_id && t.saved_id.as_deref() == Some(req.id.as_str())
+                })
+            };
             let row_class = if is_open {
                 "bg-accent/10 text-slate-100 shadow-[inset_2px_0_0_var(--color-accent)]"
             } else {
@@ -950,7 +954,7 @@ fn CollectionEntry(
                     onclick: move |_| {
                         if renaming_item.read().as_ref() != Some(&path_for_blur) {
                             let mut ws = workspace.write();
-                            ws.add_tab(req.clone(), Some(cref.clone()));
+                            ws.add_tab(req.clone(), Some(req.id.clone()));
                             ws.active_view = AppView::Collections;
                         }
                     },

@@ -1,5 +1,5 @@
 use crate::components::folder_picker::FolderPicker;
-use crate::engine::collections::{append_to_folder, folder_has_request, folder_name_path};
+use crate::engine::collections::{append_to_folder, folder_has_request, folder_name_path, new_id};
 use crate::engine::models::{AppData, CollectionItem, Workspace};
 use crate::icons::*;
 use crate::theme;
@@ -60,15 +60,17 @@ pub fn SaveRequestModal(on_close: EventHandler<()>) -> Element {
         if folder_has_request(&data.collections, &folder_path, &request_name) {
             return;
         }
-        let Some(folder_label) = folder_name_path(&data.collections, &folder_path) else {
+        if folder_name_path(&data.collections, &folder_path).is_none() {
             return;
-        };
+        }
         let mut ws = workspace.write();
         let active_id = ws.active_tab_id;
         let Some(tab) = ws.tabs.iter_mut().find(|t| t.id == active_id) else {
             return;
         };
+        let id = new_id();
         let mut request = tab.request.clone();
+        request.id = id.clone();
         request.name = request_name.clone();
         request.response = None;
         request.is_loading = false;
@@ -77,8 +79,9 @@ pub fn SaveRequestModal(on_close: EventHandler<()>) -> Element {
             &folder_path,
             CollectionItem::Request(request_name.clone(), request),
         );
+        tab.request.id = id.clone();
         tab.request.name = request_name.clone();
-        tab.collection_ref = Some((folder_label, request_name));
+        tab.saved_id = Some(id);
         drop(ws);
         drop(data);
         on_close.call(());

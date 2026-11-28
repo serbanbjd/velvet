@@ -86,6 +86,8 @@ impl Store {
         } else {
             AppData::default()
         };
+        let mut data: AppData = data;
+        data.upgrade_ids();
         Ok(Self {
             path,
             data,
@@ -107,6 +109,8 @@ impl Store {
     }
 
     pub fn save(&mut self) -> Result<()> {
+        // Requests this command added get their ids here.
+        self.data.upgrade_ids();
         if let Some(revision) = &self.live_revision {
             let request = ControlRequest::Put {
                 revision: revision.clone(),
