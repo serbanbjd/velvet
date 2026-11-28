@@ -295,6 +295,7 @@ fn AuthCodeFields(
     let app_data = use_context::<Signal<AppData>>();
     let client = use_context::<reqwest::Client>();
     let mut login = use_signal(|| Login::Idle);
+    let mut login_task = use_signal(|| None::<dioxus::core::Task>);
     // Bumped after a login so the token status below is read again.
     let mut logins = use_signal(|| 0u32);
     let edit = move |f: fn(&mut AuthConfig, String), value: String| {
@@ -333,11 +334,9 @@ fn AuthCodeFields(
         };
         let client = client.clone();
         login.set(Login::Waiting);
-        spawn(async move {
+        login_task.set(Some(spawn(async move {
             let result = oauth::authorize(&client, &settings, |url| {
-                if let Err(err) = webbrowser::open(url) {
-                    eprintln!("Failed to open the browser: {err}");
-                }
+                webbrowser::open(url).map_err(|e| e.to_string())
             })
             .await;
             login.set(match result {
@@ -345,7 +344,14 @@ fn AuthCodeFields(
                 Err(reason) => Login::Failed(reason),
             });
             *logins.write() += 1;
-        });
+        })));
+    };
+    // Stops waiting for a login the user abandoned (e.g. closed the tab).
+    let cancel_login = move |_| {
+        if let Some(task) = login_task.take() {
+            task.cancel();
+        }
+        login.set(Login::Idle);
     };
 
     rsx! {
@@ -397,6 +403,13 @@ fn AuthCodeFields(
                 } else {
                     "Get token"
                     ExternalLink { size: 14 }
+                }
+            }
+            if waiting {
+                button {
+                    class: "{theme::BUTTON_GHOST} h-9",
+                    onclick: cancel_login,
+                    "Cancel"
                 }
             }
             span { class: "text-xs text-slate-400", "{status}" }
