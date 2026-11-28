@@ -946,6 +946,9 @@ fn print_response(
         if let Some(parsed) = body_json {
             value["body_json"] = parsed;
         }
+        if !response.content_type.is_empty() {
+            value["content_type"] = json!(response.content_type);
+        }
         say!(
             "{}",
             serde_json::to_string_pretty(&value).unwrap_or_default()
