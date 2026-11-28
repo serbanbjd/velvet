@@ -1,8 +1,8 @@
 //! Environment export / import in the Postman environment format, which
 //! Postman, Insomnia, Bruno and Hoppscotch can all read and write.
 
-use crate::engine::format::parse_json_or_yaml;
-use crate::engine::models::{EnvVariable, Environment};
+use crate::format::parse_json_or_yaml;
+use crate::models::{EnvVariable, Environment};
 use serde_json::{json, Value};
 
 /// Serialises `env` as a Postman environment. Only initial values are

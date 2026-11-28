@@ -6142,9 +6142,7 @@ checksum = "accd4ea62f7bb7a82fe23066fb0957d48ef677f6eeb8215f372f52e48bb32426"
 name = "velvet"
 version = "0.8.0"
 dependencies = [
- "anyhow",
  "dioxus",
- "directories",
  "getrandom 0.4.2",
  "html-escape",
  "once_cell",
@@ -6153,9 +6151,8 @@ dependencies = [
  "rfd 0.15.4",
  "serde",
  "serde_json",
- "serde_yaml",
  "tokio",
- "web-time",
+ "velvet-core",
 ]
 
 [[package]]
@@ -6164,6 +6161,17 @@ version = "0.8.0"
 dependencies = [
  "anyhow",
  "clap",
+ "reqwest 0.13.2",
+ "serde_json",
+ "tokio",
+ "velvet-core",
+]
+
+[[package]]
+name = "velvet-core"
+version = "0.8.0"
+dependencies = [
+ "anyhow",
  "directories",
  "once_cell",
  "regex",

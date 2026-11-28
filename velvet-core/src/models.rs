@@ -1,4 +1,4 @@
-use crate::engine::resolver::extract_path_param_names;
+use crate::resolver::extract_path_param_names;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 

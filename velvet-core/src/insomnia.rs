@@ -1,5 +1,5 @@
-use crate::engine::format::parse_json_or_yaml;
-use crate::engine::models::{
+use crate::format::parse_json_or_yaml;
+use crate::models::{
     BodyType, CollectionItem, Environment, HttpMethod, MultipartField, RequestBody, RequestState,
 };
 use serde_json::Value;
@@ -437,7 +437,7 @@ fn parse_body(body_val: &Value) -> RequestBody {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::engine::models::{BodyType, CollectionItem};
+    use crate::models::{BodyType, CollectionItem};
 
     #[test]
     fn rewrite_template_refs_converts_known_var_to_double_brace() {

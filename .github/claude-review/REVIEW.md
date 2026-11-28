@@ -96,11 +96,14 @@ The validator assumes each finding is wrong until the code proves it right.
 
 ## What to look hardest at in this repo (velvet)
 
-The workspace has three crates: `velvet` (the Dioxus desktop app), `velvet-cli` and
-`velvet-site` (the website). `velvet-cli` has no engine of its own: it compiles
-`velvet/src/engine` through `#[path = "../../velvet/src/engine/mod.rs"]`.
+The workspace has four crates: `velvet-core` (the engine: models, persistence,
+networking, importers, live control), `velvet` (the Dioxus desktop app), `velvet-cli` and
+`velvet-site` (the website). The app and `velvet-cli` both depend on `velvet-core`; inside
+them it is imported as `engine`, so `crate::engine::models` is `velvet_core::models`.
+`velvet-core` must not depend on Dioxus, rfd or anything else that needs the desktop
+libraries.
 
-- **Shared engine.** A change to a type or function in `velvet/src/engine/` must still
+- **Shared engine.** A change to a type or function in `velvet-core/src/` must still
   compile and behave correctly in `velvet-cli`. A new field on `CollectionItem`,
   `RequestData`, `AuthConfig` and friends that the CLI constructs (for example in
   `velvet-cli/src/tree.rs`) without setting is a `blocker`, because the CLI stops

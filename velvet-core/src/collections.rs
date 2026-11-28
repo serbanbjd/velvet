@@ -6,7 +6,7 @@
 //! `("Auth API/User Management", "Get User Profile")`, so renaming, moving or
 //! deleting an item has to retarget the tabs that point into it.
 
-use crate::engine::models::{CollectionItem, Tab};
+use crate::models::{CollectionItem, Tab};
 
 pub fn item_name(item: &CollectionItem) -> &str {
     match item {
@@ -212,7 +212,7 @@ pub fn append_to_folder(
 pub fn replace_request(
     items: &mut [CollectionItem],
     index_path: &[usize],
-    request: crate::engine::models::RequestState,
+    request: crate::models::RequestState,
 ) -> bool {
     match item_at_mut(items, index_path) {
         Some(CollectionItem::Request(name, saved)) => {
@@ -416,7 +416,7 @@ pub fn move_item_and_tabs(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::engine::models::{HttpMethod, RequestState};
+    use crate::models::{HttpMethod, RequestState};
 
     fn req(name: &str) -> CollectionItem {
         let mut r = RequestState::new(HttpMethod::GET);

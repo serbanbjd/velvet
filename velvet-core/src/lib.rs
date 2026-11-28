@@ -1,0 +1,17 @@
+//! Velvet's engine: the data model, saving and loading, `{{variable}}`
+//! resolution, sending requests, importers, and live control of a running
+//! app. It has no UI code, so the desktop app (`velvet`) and `velvet-cli`
+//! both build on it, and its tests run without the desktop libraries.
+
+pub mod collections;
+pub mod control;
+pub mod environment_io;
+pub mod format;
+pub mod insomnia;
+pub mod models;
+pub mod networking;
+pub mod openapi;
+pub mod persistence;
+pub mod postman;
+pub mod resolver;
+pub mod variables;

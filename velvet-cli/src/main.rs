@@ -11,11 +11,9 @@ macro_rules! say {
     }};
 }
 
-// The app's engine is compiled straight from its source so the data format,
-// the {{variable}} resolver and the request sender never drift from Velvet.
-#[allow(dead_code)]
-#[path = "../../velvet/src/engine/mod.rs"]
-mod engine;
+// The app's engine (velvet-core), so the data format, the {{variable}}
+// resolver and the request sender never drift from Velvet.
+use velvet_core as engine;
 
 mod request_spec;
 mod store;

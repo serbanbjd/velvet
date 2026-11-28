@@ -1,5 +1,5 @@
-use crate::engine::format::parse_json_or_yaml;
-use crate::engine::models::{
+use crate::format::parse_json_or_yaml;
+use crate::models::{
     AuthConfig, AuthType, BodyType, ClientAuthMethod, CollectionItem, EnvVariable, HttpMethod,
     MultipartField, RequestBody, RequestState,
 };
@@ -233,7 +233,7 @@ fn parse_body(body_val: &Value) -> RequestBody {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::engine::models::{BodyType, CollectionItem};
+    use crate::models::{BodyType, CollectionItem};
 
     fn sample_collection() -> &'static str {
         r#"{
