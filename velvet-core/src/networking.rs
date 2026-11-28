@@ -282,14 +282,21 @@ pub async fn send_request(
                 .and_then(|v| v.to_str().ok())
                 .unwrap_or("")
                 .to_string();
+            let headers = res
+                .headers()
+                .iter()
+                .map(|(name, value)| {
+                    (
+                        name.to_string(),
+                        String::from_utf8_lossy(value.as_bytes()).into_owned(),
+                    )
+                })
+                .collect();
             let bytes = res.bytes().await.map(|b| b.to_vec()).unwrap_or_default();
-            Ok(response_from_bytes(
-                status,
-                status_text,
-                content_type,
-                bytes,
-                time_ms,
-            ))
+            Ok(ResponseData {
+                headers,
+                ..response_from_bytes(status, status_text, content_type, bytes, time_ms)
+            })
         }
         Err(err) => Err(SendError::Network {
             message: err.to_string(),
@@ -316,7 +323,7 @@ fn response_from_bytes(
             time_ms,
             size_bytes,
             content_type,
-            binary: None,
+            ..ResponseData::default()
         };
     }
     let kind = if content_type.is_empty() {
@@ -332,6 +339,7 @@ fn response_from_bytes(
         size_bytes,
         content_type,
         binary: Some(std::sync::Arc::new(bytes)),
+        ..ResponseData::default()
     }
 }
 
