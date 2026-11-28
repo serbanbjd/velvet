@@ -2,6 +2,7 @@ pub mod auth_editor;
 pub mod collection_auth;
 pub mod collection_modal;
 pub mod collection_variables;
+pub mod cookie_manager;
 pub mod data_folder_conflict;
 pub mod data_folder_settings;
 pub mod environment_manager;

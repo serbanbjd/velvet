@@ -9,7 +9,10 @@ description = "Velvet's engine, shared by the desktop app and velvet-cli"
 [dependencies]
 anyhow = "1"
 tokio = { version = "1", features = ["fs"] }
-reqwest = { version = "0.13.2", default-features = false, features = ["json", "rustls", "query", "multipart", "form"] }
+reqwest = { version = "0.13.2", default-features = false, features = ["json", "rustls", "query", "multipart", "form", "cookies"] }
+# Same versions reqwest's `cookies` feature uses, for the per-workspace jar.
+cookie_store = "0.22"
+cookie = "0.18"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0", features = ["preserve_order"] }
 serde_yaml = "0.9"
