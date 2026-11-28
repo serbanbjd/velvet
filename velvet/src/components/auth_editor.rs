@@ -3,7 +3,9 @@ use crate::engine::oauth::{self, AuthCodeSettings, TokenStatus};
 use crate::engine::variables::request_scope;
 use crate::icons::*;
 use crate::theme;
+use dioxus::core::{spawn_forever, Task};
 use dioxus::prelude::*;
+use std::collections::HashMap;
 
 /// One change to the edited auth, applied by the owner to its own copy so
 /// edits never race a stale clone.
@@ -278,10 +280,15 @@ fn TextField(
 
 #[derive(Clone, PartialEq)]
 enum Login {
-    Idle,
-    Waiting,
+    Waiting(Task),
     Failed(String),
 }
+
+/// Browser logins in progress or failed, by token ([`AuthCodeSettings::key`]).
+/// Kept outside the Auth tab, and run with `spawn_forever`, so a login goes
+/// on while the user looks at another tab, and its state is there when the
+/// tab is shown again.
+static LOGINS: GlobalSignal<HashMap<String, Login>> = Signal::global(HashMap::new);
 
 /// Authorization Code (PKCE) settings and the Get token button, which logs
 /// in through the browser. The token is kept in memory and sent as Bearer.
@@ -293,15 +300,10 @@ fn AuthCodeFields(
 ) -> Element {
     let app_data = use_context::<Signal<AppData>>();
     let client = use_context::<reqwest::Client>();
-    let mut login = use_signal(|| Login::Idle);
-    let mut login_task = use_signal(|| None::<dioxus::core::Task>);
-    // Bumped after a login so the token status below is read again.
-    let mut logins = use_signal(|| 0u32);
     let edit = move |f: fn(&mut AuthConfig, String), value: String| {
         on_edit.call(Box::new(move |a: &mut AuthConfig| f(a, value)))
     };
 
-    let _ = logins.read();
     let scope = request_scope(&app_data.read(), collection_ref.as_ref());
     let settings = AuthCodeSettings::resolve(&auth, scope.as_ref());
     let status = match &settings {
@@ -325,32 +327,42 @@ fn AuthCodeFields(
         Err(reason) => format!("Can't log in yet: {reason}"),
     };
     let ready = settings.is_ok();
-    let waiting = *login.read() == Login::Waiting;
+    let login = settings
+        .as_ref()
+        .ok()
+        .and_then(|s| LOGINS.read().get(&s.key()).cloned());
+    let waiting = matches!(login, Some(Login::Waiting(_)));
+    let login_key = settings.as_ref().ok().map(|s| s.key());
 
     let get_token = move |_| {
         let Ok(settings) = settings.clone() else {
             return;
         };
         let client = client.clone();
-        login.set(Login::Waiting);
-        login_task.set(Some(spawn(async move {
-            let result = oauth::authorize(&client, &settings, |url| {
-                webbrowser::open(url).map_err(|e| e.to_string())
-            })
-            .await;
-            login.set(match result {
-                Ok(()) => Login::Idle,
-                Err(reason) => Login::Failed(reason),
-            });
-            *logins.write() += 1;
-        })));
+        let key = settings.key();
+        let task = spawn_forever({
+            let key = key.clone();
+            async move {
+                let result = oauth::authorize(&client, &settings, |url| {
+                    webbrowser::open(url).map_err(|e| e.to_string())
+                })
+                .await;
+                // Also re-renders the Auth tab, which reads the new token status.
+                let mut logins = LOGINS.write();
+                match result {
+                    Ok(()) => logins.remove(&key),
+                    Err(reason) => logins.insert(key, Login::Failed(reason)),
+                };
+            }
+        });
+        LOGINS.write().insert(key, Login::Waiting(task));
     };
     // Stops waiting for a login the user abandoned (e.g. closed the tab).
     let cancel_login = move |_| {
-        if let Some(task) = login_task.take() {
+        let Some(key) = &login_key else { return };
+        if let Some(Login::Waiting(task)) = LOGINS.write().remove(key) {
             task.cancel();
         }
-        login.set(Login::Idle);
     };
 
     rsx! {
@@ -413,7 +425,7 @@ fn AuthCodeFields(
             }
             span { class: "text-xs text-slate-400", "{status}" }
         }
-        if let Login::Failed(reason) = &*login.read() {
+        if let Some(Login::Failed(reason)) = &login {
             span {}
             p { class: "flex items-start gap-2 text-xs text-rose-300 whitespace-pre-wrap break-words",
                 AlertCircle { size: 14, class: "shrink-0 mt-px" }
