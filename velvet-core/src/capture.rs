@@ -5,7 +5,7 @@
 use crate::models::{
     AppData, CaptureResult, CaptureSource, EnvVariable, ResponseCapture, ResponseData,
 };
-use crate::variables::{collection_index_for, lookup, variables_of_mut, VarSource};
+use crate::variables::{lookup, variables_of_mut, VarSource};
 use serde_json::Value;
 
 /// Follows a JSON path such as `$.data.items[0].id`, `data.token`,
@@ -116,11 +116,11 @@ fn check_storable(value: String) -> Result<String, String> {
 /// there is nowhere to put it.
 pub fn store_captured(
     app: &mut AppData,
-    collection_ref: Option<&(String, String)>,
+    collection: Option<usize>,
     name: &str,
     value: &str,
 ) -> bool {
-    let source = lookup(app, collection_ref, name)
+    let source = lookup(app, collection, name)
         .map(|info| info.source)
         .or_else(|| {
             app.environments
@@ -128,7 +128,7 @@ pub fn store_captured(
                 .position(|e| e.is_active)
                 .map(VarSource::Environment)
         })
-        .or_else(|| collection_index_for(app, collection_ref).map(VarSource::Collection));
+        .or_else(|| collection.map(VarSource::Collection));
     let Some(vars) = source.and_then(|s| variables_of_mut(app, s)) else {
         return false;
     };
@@ -146,14 +146,14 @@ pub fn store_captured(
 /// each capture did; a value with nowhere to go becomes an error.
 pub fn apply_captures(
     app: &mut AppData,
-    collection_ref: Option<&(String, String)>,
+    collection: Option<usize>,
     captures: &[ResponseCapture],
     response: &ResponseData,
 ) -> Vec<CaptureResult> {
     let mut results = run_captures(captures, response);
     for result in &mut results {
         if let Ok(value) = &result.value {
-            if !store_captured(app, collection_ref, &result.variable, value) {
+            if !store_captured(app, collection, &result.variable, value) {
                 result.value = Err("No active environment to store it in".to_string());
             }
         }
@@ -296,14 +296,8 @@ mod tests {
             }],
             ..AppData::default()
         };
-        let cref = ("Shop".to_string(), "Login".to_string());
         let captures = vec![capture("token", CaptureSource::Body, "token")];
-        let results = apply_captures(
-            &mut app,
-            Some(&cref),
-            &captures,
-            &response(r#"{"token":"x"}"#),
-        );
+        let results = apply_captures(&mut app, Some(0), &captures, &response(r#"{"token":"x"}"#));
         assert_eq!(results[0].value, Ok("x".to_string()));
         match &app.collections[0] {
             CollectionItem::Folder { variables, .. } => {

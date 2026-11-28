@@ -660,7 +660,7 @@ fn run(cli: Cli) -> Result<i32> {
                     collection_name
                 );
             }
-            ws.collections.push(collection);
+            collections::add_collection(ws.collections, collection);
             let env_names: Vec<String> = environments.iter().map(|e| e.name.clone()).collect();
             ws.environments.extend(environments);
             store.save()?;

@@ -168,7 +168,13 @@ fn App() -> Element {
     });
     use_context_provider(|| client.clone());
 
-    let mut app_data = use_signal(load_app_data);
+    // Loaded once for both signals below: loading assigns ids to saved
+    // requests that have none, so two loads would disagree about them.
+    let initial_data = use_hook(|| std::rc::Rc::new(load_app_data()));
+    let mut app_data = use_signal({
+        let initial_data = initial_data.clone();
+        move || (*initial_data).clone()
+    });
     use_context_provider(|| app_data);
     let live_control = live_control::use_live_control(app_data);
 
@@ -203,9 +209,9 @@ fn App() -> Element {
 
     let mut resizing_state = use_signal(|| ResizingState::None);
     let mut workspace = use_signal(|| {
-        // Load independently from app_data: use_signal closures run during component
-        // init before signals are readable, so we can't read app_data here.
-        let (tabs, active_tab_id, next_tab_id) = Workspace::tabs_from(&load_app_data());
+        // From the same load as app_data: use_signal closures run during
+        // component init before signals are readable.
+        let (tabs, active_tab_id, next_tab_id) = Workspace::tabs_from(&initial_data);
         Workspace {
             tabs,
             active_tab_id,

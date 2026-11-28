@@ -353,6 +353,44 @@ pub fn new_workspace_id() -> String {
         .to_string()
 }
 
+impl AppData {
+    /// Brings data from older files up to date: gives every saved request
+    /// an id (and a fresh one to duplicates), and points tabs saved with
+    /// the old `(folder path, name)` reference at the request's id. Run it
+    /// after loading.
+    pub fn upgrade_ids(&mut self) {
+        upgrade_workspace_ids(&mut self.collections, &mut self.tabs);
+        for other in &mut self.other_workspaces {
+            upgrade_workspace_ids(&mut other.collections, &mut other.tabs);
+        }
+    }
+}
+
+fn upgrade_workspace_ids(collections: &mut [CollectionItem], tabs: &mut [Tab]) {
+    crate::collections::ensure_ids(collections);
+    for tab in tabs {
+        if let Some((folder, name)) = tab.legacy_ref.take() {
+            if tab.saved_id.is_none() {
+                tab.saved_id = crate::collections::find_folder_by_name_path(collections, &folder)
+                    .and_then(|folder_path| {
+                        crate::collections::folder_items(collections, &folder_path)?
+                            .iter()
+                            .find_map(|item| match item {
+                                CollectionItem::Request(n, r) if *n == name => Some(r.id.clone()),
+                                _ => None,
+                            })
+                    });
+            }
+        }
+        // A tab whose request is gone is a draft.
+        if let Some(id) = &tab.saved_id {
+            if crate::collections::find_request(collections, id).is_none() {
+                tab.saved_id = None;
+            }
+        }
+    }
+}
+
 impl Default for AppData {
     fn default() -> Self {
         Self {
@@ -411,6 +449,10 @@ impl Default for RequestBody {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RequestState {
+    /// Stable id of a request saved in a collection, which tabs point at
+    /// (see [`Tab::saved_id`]). Empty for drafts; given on save or on load.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub id: String,
     pub name: String,
     pub method: HttpMethod,
     pub url: String,
@@ -477,6 +519,7 @@ pub struct CaptureResult {
 impl RequestState {
     pub fn new(method: HttpMethod) -> Self {
         Self {
+            id: String::new(),
             name: "Untitled Request".to_string(),
             method,
             url: String::new(),
@@ -497,8 +540,31 @@ impl RequestState {
 pub struct Tab {
     pub id: usize,
     pub request: RequestState,
-    /// (full_collection_path, request_name)
-    pub collection_ref: Option<(String, String)>,
+    /// The [`RequestState::id`] of the saved request this tab edits, or
+    /// `None` for a draft. Renaming or moving the request keeps it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saved_id: Option<String>,
+    /// How files before stable ids pointed at the saved request: `(folder
+    /// name path, request name)`. Only read; [`AppData::upgrade_ids`] turns
+    /// it into `saved_id`.
+    #[serde(default, rename = "collection_ref", skip_serializing)]
+    pub legacy_ref: Option<(String, String)>,
+}
+
+impl Tab {
+    pub fn new(id: usize, request: RequestState, saved_id: Option<String>) -> Self {
+        Self {
+            id,
+            request,
+            saved_id,
+            legacy_ref: None,
+        }
+    }
+
+    /// A fresh tab with an empty GET request.
+    pub fn blank(id: usize) -> Self {
+        Self::new(id, RequestState::new(HttpMethod::GET), None)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -570,15 +636,7 @@ impl Workspace {
     /// one blank tab when nothing was saved.
     pub fn tabs_from(data: &AppData) -> (Vec<Tab>, usize, usize) {
         if data.tabs.is_empty() {
-            return (
-                vec![Tab {
-                    id: 1,
-                    request: RequestState::new(HttpMethod::GET),
-                    collection_ref: None,
-                }],
-                1,
-                2,
-            );
+            return (vec![Tab::blank(1)], 1, 2);
         }
         let active_tab_id = if data.tabs.iter().any(|t| t.id == data.active_tab_id) {
             data.active_tab_id
@@ -598,13 +656,13 @@ impl Workspace {
         self.focus_variable = None;
     }
 
-    pub fn add_tab(&mut self, request: RequestState, collection_ref: Option<(String, String)>) {
+    pub fn add_tab(&mut self, request: RequestState, saved_id: Option<String>) {
         // A saved collection request already has a tab open for it: focus
         // that tab instead of opening a duplicate one.
-        if let Some(existing_id) = collection_ref.as_ref().and_then(|wanted_collection_ref| {
+        if let Some(existing_id) = saved_id.as_ref().and_then(|wanted| {
             self.tabs
                 .iter()
-                .find(|tab| tab.collection_ref.as_ref() == Some(wanted_collection_ref))
+                .find(|tab| tab.saved_id.as_ref() == Some(wanted))
                 .map(|tab| tab.id)
         }) {
             self.active_tab_id = existing_id;
@@ -613,11 +671,7 @@ impl Workspace {
 
         let request = normalize_request_url_params(request);
         let id = self.next_tab_id;
-        self.tabs.push(Tab {
-            id,
-            request,
-            collection_ref,
-        });
+        self.tabs.push(Tab::new(id, request, saved_id));
         self.active_tab_id = id;
         self.next_tab_id += 1;
     }
@@ -725,11 +779,7 @@ pub fn switch_workspace(app_data: &mut AppData, workspace: &mut Workspace, targe
         app_data.environments = target.environments;
         app_data.history = target.history;
         workspace.tabs = if target.tabs.is_empty() {
-            vec![Tab {
-                id: 1,
-                request: RequestState::new(HttpMethod::GET),
-                collection_ref: None,
-            }]
+            vec![Tab::blank(1)]
         } else {
             target.tabs
         };
@@ -766,11 +816,7 @@ pub fn create_workspace(app_data: &mut AppData, workspace: &mut Workspace, name:
     app_data.collections = vec![];
     app_data.environments = vec![];
     app_data.history = vec![];
-    workspace.tabs = vec![Tab {
-        id: 1,
-        request: RequestState::new(HttpMethod::GET),
-        collection_ref: None,
-    }];
+    workspace.tabs = vec![Tab::blank(1)];
     workspace.active_tab_id = 1;
     workspace.next_tab_id = 2;
     workspace.selected_env_index = None;
@@ -862,66 +908,48 @@ pub fn build_url_with_params(base: &str, params: &[(String, String)]) -> String 
     format!("{}?{}", base, query)
 }
 
-pub fn update_request_name_at_path(
-    items: &mut [CollectionItem],
-    folder_path: &str,
-    current_path: &str,
-    old_req_name: &str,
-    new_req_name: &str,
-) -> bool {
-    let mut parts = folder_path
-        .strip_prefix(if current_path.is_empty() {
-            ""
-        } else {
-            current_path
-        })
-        .unwrap_or(folder_path)
-        .trim_start_matches('/')
-        .splitn(2, '/');
-    let next_folder = parts.next().unwrap_or("");
-    let remaining_path = parts.next().unwrap_or("");
-
-    for item in items.iter_mut() {
-        if let CollectionItem::Folder {
-            name,
-            items: folder_items,
-            ..
-        } = item
-        {
-            if name == next_folder {
-                if remaining_path.is_empty() {
-                    for child in folder_items.iter_mut() {
-                        if let CollectionItem::Request(n, r) = child {
-                            if *n == old_req_name {
-                                *n = new_req_name.to_string();
-                                r.name = new_req_name.to_string();
-                                return true;
-                            }
-                        }
-                    }
-                } else {
-                    let next_current_path = if current_path.is_empty() {
-                        name.clone()
-                    } else {
-                        format!("{}/{}", current_path, name)
-                    };
-                    return update_request_name_at_path(
-                        folder_items,
-                        folder_path,
-                        &next_current_path,
-                        old_req_name,
-                        new_req_name,
-                    );
-                }
-            }
-        }
-    }
-    false
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_tabs_are_linked_to_their_request_by_id() {
+        let mut get = RequestState::new(HttpMethod::GET);
+        get.name = "Get".to_string();
+        let users = CollectionItem::Folder {
+            name: "Users".to_string(),
+            items: vec![CollectionItem::Request("Get".to_string(), get.clone())],
+            source_url: None,
+            variables: vec![],
+            auth: AuthConfig::default(),
+        };
+        let mut data = AppData {
+            collections: vec![CollectionItem::Folder {
+                name: "Auth".to_string(),
+                items: vec![users],
+                source_url: None,
+                variables: vec![],
+                auth: AuthConfig::default(),
+            }],
+            tabs: vec![Tab::new(1, get.clone(), None), Tab::new(2, get, None)],
+            ..AppData::default()
+        };
+        // Written by a version that linked tabs by folder path and name.
+        let mut json = serde_json::to_value(&data).unwrap();
+        json["tabs"][0]["collection_ref"] = serde_json::json!(["Auth/Users", "Get"]);
+        json["tabs"][1]["collection_ref"] = serde_json::json!(["Auth", "Gone"]);
+        data = serde_json::from_value(json).unwrap();
+        data.upgrade_ids();
+        let id = crate::collections::find_request(
+            &data.collections,
+            data.tabs[0].saved_id.as_deref().unwrap(),
+        );
+        assert_eq!(id, Some(vec![0, 0, 0]));
+        assert_eq!(data.tabs[1].saved_id, None);
+        // The old field is not written back.
+        let written = serde_json::to_string(&data).unwrap();
+        assert!(!written.contains("collection_ref"));
+    }
 
     #[test]
     fn auth_config_deserializes_legacy_json_without_client_credentials_fields() {
@@ -995,11 +1023,7 @@ mod tests {
     #[test]
     fn app_data_tab_fields_roundtrip() {
         let data = AppData {
-            tabs: vec![Tab {
-                id: 3,
-                collection_ref: None,
-                request: RequestState::new(HttpMethod::POST),
-            }],
+            tabs: vec![Tab::new(3, RequestState::new(HttpMethod::POST), None)],
             active_tab_id: 3,
             next_tab_id: 4,
             ..AppData::default()
@@ -1035,11 +1059,7 @@ mod tests {
 
     #[test]
     fn saved_tabs_have_no_response() {
-        let mut tab = Tab {
-            id: 1,
-            collection_ref: None,
-            request: RequestState::new(HttpMethod::GET),
-        };
+        let mut tab = Tab::new(1, RequestState::new(HttpMethod::GET), None);
         tab.request.response = Some(ResponseData {
             status: 200,
             status_text: "OK".to_string(),
@@ -1080,14 +1100,14 @@ mod tests {
     #[test]
     fn add_tab_reuses_existing_tab_for_same_collection_request() {
         let mut workspace = empty_workspace();
-        let collection_ref = Some(("Root/Folder".to_string(), "My Request".to_string()));
+        let saved_id = Some("req-1".to_string());
 
-        workspace.add_tab(RequestState::new(HttpMethod::GET), collection_ref.clone());
+        workspace.add_tab(RequestState::new(HttpMethod::GET), saved_id.clone());
         let first_tab_id = workspace.active_tab_id;
 
         // Clicking the same saved request again should focus the existing
         // tab instead of opening a duplicate one.
-        workspace.add_tab(RequestState::new(HttpMethod::GET), collection_ref);
+        workspace.add_tab(RequestState::new(HttpMethod::GET), saved_id);
 
         assert_eq!(
             workspace.tabs.len(),
@@ -1098,7 +1118,7 @@ mod tests {
     }
 
     #[test]
-    fn add_tab_without_collection_ref_always_opens_new_tab() {
+    fn add_tab_without_saved_id_always_opens_new_tab() {
         let mut workspace = empty_workspace();
 
         workspace.add_tab(RequestState::new(HttpMethod::GET), None);
@@ -1117,11 +1137,11 @@ mod tests {
 
         workspace.add_tab(
             RequestState::new(HttpMethod::GET),
-            Some(("Root".to_string(), "Request A".to_string())),
+            Some("req-a".to_string()),
         );
         workspace.add_tab(
             RequestState::new(HttpMethod::GET),
-            Some(("Root".to_string(), "Request B".to_string())),
+            Some("req-b".to_string()),
         );
 
         assert_eq!(workspace.tabs.len(), 2);

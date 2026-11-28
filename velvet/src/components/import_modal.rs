@@ -1,3 +1,4 @@
+use crate::engine::collections::add_collection;
 use crate::engine::format::parse_json_or_yaml;
 use crate::engine::insomnia::{is_insomnia_collection, parse_insomnia};
 use crate::engine::models::{AppData, Environment};
@@ -52,7 +53,7 @@ pub fn ImportModal(on_close: EventHandler<()>) -> Element {
         match result {
             Ok((collection, environments)) => {
                 let mut data = app_data.write();
-                data.collections.push(collection);
+                add_collection(&mut data.collections, collection);
                 data.environments.extend(environments);
                 drop(data);
                 on_close.call(());

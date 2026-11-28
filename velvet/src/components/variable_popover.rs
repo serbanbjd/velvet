@@ -1,6 +1,6 @@
 use crate::engine::models::{AppData, AppView, EnvVariable, Workspace};
 use crate::engine::resolver::{dynamic_description, is_dynamic_variable};
-use crate::engine::variables::{collection_index_for, lookup, variables_of_mut, VarSource};
+use crate::engine::variables::{lookup, variables_of_mut, VarSource};
 use crate::icons::*;
 use dioxus::prelude::*;
 
@@ -22,13 +22,13 @@ pub struct VarHover {
 pub fn go_to_variable(
     mut app_data: Signal<AppData>,
     mut workspace: Signal<Workspace>,
-    collection_ref: Option<(String, String)>,
+    collection: Option<usize>,
     name: &str,
 ) {
     if is_dynamic_variable(name) {
         return;
     }
-    let found = lookup(&app_data.read(), collection_ref.as_ref(), name).map(|info| info.source);
+    let found = lookup(&app_data.read(), collection, name).map(|info| info.source);
     let source = match found {
         Some(source) => Some(source),
         None => {
@@ -38,9 +38,7 @@ pub fn go_to_variable(
                 .iter()
                 .position(|e| e.is_active)
                 .map(VarSource::Environment)
-                .or_else(|| {
-                    collection_index_for(&data, collection_ref.as_ref()).map(VarSource::Collection)
-                });
+                .or_else(|| collection.map(VarSource::Collection));
             drop(data);
             if let Some(target) = target {
                 if let Some(vars) = variables_of_mut(&mut app_data.write(), target) {
@@ -77,7 +75,7 @@ pub fn go_to_variable(
 #[component]
 pub fn VariablePopover(
     hover: VarHover,
-    collection_ref: Option<(String, String)>,
+    collection: Option<usize>,
     popover_hovered: Signal<bool>,
     on_close: EventHandler<()>,
 ) -> Element {
@@ -85,9 +83,9 @@ pub fn VariablePopover(
     let workspace = use_context::<Signal<Workspace>>();
     let mut reveal = use_signal(|| false);
 
-    let info = lookup(&app_data.read(), collection_ref.as_ref(), &hover.name);
+    let info = lookup(&app_data.read(), collection, &hover.name);
     let has_environment = app_data.read().environments.iter().any(|e| e.is_active);
-    let in_collection = collection_index_for(&app_data.read(), collection_ref.as_ref()).is_some();
+    let in_collection = collection.is_some();
     let name = hover.name.clone();
     let top = hover.top + 6.0;
     let left = hover.left.max(8.0);
@@ -172,7 +170,7 @@ pub fn VariablePopover(
                         onclick: move |_| {
                             popover_hovered.set(false);
                             on_close.call(());
-                            go_to_variable(app_data, workspace, collection_ref.clone(), &hover.name);
+                            go_to_variable(app_data, workspace, collection, &hover.name);
                         },
                         if info.is_some() { "Edit variable" } else { "Define it" }
                         ChevronRight { size: 13 }

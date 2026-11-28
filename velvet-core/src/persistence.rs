@@ -72,7 +72,9 @@ pub fn has_app_data(dir: &Path) -> bool {
 /// Reads and parses the data file in `dir`.
 pub fn load_app_data_from(dir: &Path) -> anyhow::Result<AppData> {
     let text = std::fs::read_to_string(dir.join(DATA_FILE_NAME))?;
-    Ok(serde_json::from_str(&text)?)
+    let mut data: AppData = serde_json::from_str(&text)?;
+    data.upgrade_ids();
+    Ok(data)
 }
 
 /// Points Velvet at `dir` from now on. With `data = Some(..)` the current
@@ -174,11 +176,12 @@ pub fn load_app_data() -> AppData {
     let Ok(text) = std::fs::read_to_string(&path) else {
         return AppData::default();
     };
-    match serde_json::from_str(&text) {
-        Ok(app_data) => {
+    match serde_json::from_str::<AppData>(&text) {
+        Ok(mut app_data) => {
             STARTUP_BACKUP.call_once(|| {
                 let _ = snapshot(&path);
             });
+            app_data.upgrade_ids();
             app_data
         }
         Err(_) => {

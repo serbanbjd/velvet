@@ -1,8 +1,7 @@
 use crate::components::environment_selector::EnvironmentSelector;
 use crate::components::settings_menu::SettingsMenu;
-use crate::engine::models::{
-    update_request_name_at_path, AppData, AppView, CollectionItem, Workspace,
-};
+use crate::engine::collections::{find_request, rename_item_and_tabs, request_location};
+use crate::engine::models::{AppData, AppView, CollectionItem, Workspace};
 use crate::icons::*;
 use dioxus::prelude::*;
 
@@ -48,13 +47,12 @@ pub fn TopBar() -> Element {
         AppView::Collections => match &active_tab {
             Some(tab) => {
                 let mut trail = vec!["Collections".to_string()];
-                match &tab.collection_ref {
-                    Some((folder_path, _)) => trail.extend(
-                        folder_path
-                            .split('/')
-                            .filter(|s| !s.is_empty())
-                            .map(String::from),
-                    ),
+                match tab
+                    .saved_id
+                    .as_deref()
+                    .and_then(|id| request_location(&app_data.read().collections, id))
+                {
+                    Some((folders, _)) => trail.extend(folders),
                     None => trail = vec!["Drafts".to_string()],
                 }
                 (trail, Some(tab.request.name.clone()))
@@ -86,13 +84,17 @@ pub fn TopBar() -> Element {
                                 let new_name = evt.value();
                                 let mut ws = workspace.write();
                                 let active_id = ws.active_tab_id;
-                                if let Some(t) = ws.tabs.iter_mut().find(|t| t.id == active_id) {
-                                    t.request.name = new_name.clone();
-                                    // Keep a saved request's collection entry in sync with its tab.
-                                    if let Some((folder_path, old_req_name)) = t.collection_ref.clone() {
-                                        let mut data = app_data.write();
-                                        update_request_name_at_path(&mut data.collections, &folder_path, "", &old_req_name, &new_name);
-                                        t.collection_ref = Some((folder_path, new_name.clone()));
+                                let Some(t) = ws.tabs.iter_mut().find(|t| t.id == active_id) else {
+                                    return;
+                                };
+                                t.request.name = new_name.clone();
+                                // Keep a saved request's collection entry (and its
+                                // other tabs) in sync. A name a sibling already has
+                                // is left for the next keystroke.
+                                if let Some(id) = t.saved_id.clone() {
+                                    let mut data = app_data.write();
+                                    if let Some(path) = find_request(&data.collections, &id) {
+                                        rename_item_and_tabs(&mut data.collections, &mut ws.tabs, &path, &new_name);
                                     }
                                 }
                             },

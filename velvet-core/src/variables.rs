@@ -45,17 +45,12 @@ pub struct VarInfo {
     pub source_name: String,
 }
 
-/// Index of the collection (top-level folder) a saved request lives in,
-/// from its tab's `(folder path, name)` reference.
-pub fn collection_index_for(
-    app: &AppData,
-    collection_ref: Option<&(String, String)>,
-) -> Option<usize> {
-    let (folder_path, _) = collection_ref?;
-    let root_name = folder_path.split('/').next().filter(|s| !s.is_empty())?;
-    app.collections
-        .iter()
-        .position(|item| matches!(item, CollectionItem::Folder { name, .. } if name == root_name))
+/// Index of the collection (top-level folder) holding the saved request
+/// with id `saved_id`. `None` for drafts.
+pub fn collection_index_for(app: &AppData, saved_id: Option<&str>) -> Option<usize> {
+    crate::collections::find_request(&app.collections, saved_id?)?
+        .first()
+        .copied()
 }
 
 pub fn collection_variables(app: &AppData, collection_index: usize) -> &[EnvVariable] {
@@ -73,18 +68,17 @@ pub fn collection_auth(app: &AppData, collection_index: usize) -> Option<&AuthCo
     }
 }
 
+// The functions below take `collection`, the index of the collection a
+// request is saved in (see `collection_index_for`), or `None` for drafts.
+
 /// The authorization a request is sent with: its own, or its collection's
 /// when set to [`AuthType::Inherit`]. A request outside a collection, or in
 /// one without auth, inherits no auth.
-pub fn request_auth(
-    app: &AppData,
-    collection_ref: Option<&(String, String)>,
-    auth: &AuthConfig,
-) -> AuthConfig {
+pub fn request_auth(app: &AppData, collection: Option<usize>, auth: &AuthConfig) -> AuthConfig {
     if auth.auth_type != AuthType::Inherit {
         return auth.clone();
     }
-    collection_index_for(app, collection_ref)
+    collection
         .and_then(|i| collection_auth(app, i))
         .filter(|a| a.auth_type != AuthType::Inherit)
         .cloned()
@@ -94,12 +88,9 @@ pub fn request_auth(
 /// The single variable set used to resolve a request: collection variables
 /// first, active environment after, so `Environment::value_of` (last
 /// enabled wins) gives the environment precedence.
-pub fn request_scope(
-    app: &AppData,
-    collection_ref: Option<&(String, String)>,
-) -> Option<Environment> {
+pub fn request_scope(app: &AppData, collection: Option<usize>) -> Option<Environment> {
     let active = app.environments.iter().find(|e| e.is_active);
-    let collection_vars = collection_index_for(app, collection_ref)
+    let collection_vars = collection
         .map(|i| collection_variables(app, i))
         .unwrap_or_default();
     if active.is_none() && collection_vars.is_empty() {
@@ -116,11 +107,7 @@ pub fn request_scope(
 
 /// Looks up `name` the way sending would: active environment first, then
 /// the request's collection. Only enabled variables count.
-pub fn lookup(
-    app: &AppData,
-    collection_ref: Option<&(String, String)>,
-    name: &str,
-) -> Option<VarInfo> {
+pub fn lookup(app: &AppData, collection: Option<usize>, name: &str) -> Option<VarInfo> {
     let find = |vars: &[EnvVariable]| {
         vars.iter()
             .rev()
@@ -143,9 +130,9 @@ pub fn lookup(
             });
         }
     }
-    let index = collection_index_for(app, collection_ref)?;
+    let index = collection?;
     let var = find(collection_variables(app, index))?;
-    let source_name = match &app.collections[index] {
+    let source_name = match app.collections.get(index)? {
         CollectionItem::Folder { name, .. } => name.clone(),
         CollectionItem::Request(name, _) => name.clone(),
     };
@@ -195,15 +182,27 @@ mod tests {
         }
     }
 
-    fn cref(folder: &str) -> (String, String) {
-        (folder.to_string(), "Req".to_string())
+    const USERS: Option<usize> = Some(0);
+    const ORDERS: Option<usize> = Some(1);
+
+    #[test]
+    fn collection_index_comes_from_the_request_id() {
+        let mut app = app();
+        let mut request = crate::models::RequestState::new(crate::models::HttpMethod::GET);
+        request.id = "r1".to_string();
+        if let CollectionItem::Folder { items, .. } = &mut app.collections[1] {
+            items.push(CollectionItem::Request("Req".into(), request));
+        }
+        assert_eq!(collection_index_for(&app, Some("r1")), ORDERS);
+        assert_eq!(collection_index_for(&app, Some("nope")), None);
+        assert_eq!(collection_index_for(&app, None), None);
     }
 
     #[test]
     fn each_collection_resolves_its_own_base_url() {
         let app = app();
-        let users = request_scope(&app, Some(&cref("Users/Admin"))).unwrap();
-        let orders = request_scope(&app, Some(&cref("Orders"))).unwrap();
+        let users = request_scope(&app, USERS).unwrap();
+        let orders = request_scope(&app, ORDERS).unwrap();
         assert_eq!(users.value_of("baseUrl"), Some("https://users.example.com"));
         assert_eq!(
             orders.value_of("baseUrl"),
@@ -214,11 +213,11 @@ mod tests {
     #[test]
     fn environment_overrides_collection() {
         let app = app();
-        let scope = request_scope(&app, Some(&cref("Users"))).unwrap();
+        let scope = request_scope(&app, USERS).unwrap();
         assert_eq!(scope.value_of("token"), Some("from-env"));
-        let info = lookup(&app, Some(&cref("Users")), "token").unwrap();
+        let info = lookup(&app, USERS, "token").unwrap();
         assert_eq!(info.source, VarSource::Environment(0));
-        let info = lookup(&app, Some(&cref("Users")), "baseUrl").unwrap();
+        let info = lookup(&app, USERS, "baseUrl").unwrap();
         assert_eq!(info.source, VarSource::Collection(0));
         assert_eq!(info.source_name, "Users");
     }
@@ -236,7 +235,7 @@ mod tests {
     #[test]
     fn inherit_uses_the_collection_auth() {
         let app = app();
-        let auth = request_auth(&app, Some(&cref("Users/Admin")), &AuthConfig::inherit());
+        let auth = request_auth(&app, USERS, &AuthConfig::inherit());
         assert_eq!(auth.auth_type, AuthType::Bearer);
         assert_eq!(auth.bearer_token, "{{token}}");
     }
@@ -245,7 +244,7 @@ mod tests {
     fn inherit_without_collection_auth_sends_none() {
         let app = app();
         assert_eq!(
-            request_auth(&app, Some(&cref("Orders")), &AuthConfig::inherit()).auth_type,
+            request_auth(&app, ORDERS, &AuthConfig::inherit()).auth_type,
             AuthType::None
         );
         assert_eq!(
@@ -262,11 +261,8 @@ mod tests {
             basic_username: "u".to_string(),
             ..AuthConfig::default()
         };
-        assert_eq!(request_auth(&app, Some(&cref("Users")), &own), own);
+        assert_eq!(request_auth(&app, USERS, &own), own);
         let none = AuthConfig::default();
-        assert_eq!(
-            request_auth(&app, Some(&cref("Users")), &none).auth_type,
-            AuthType::None
-        );
+        assert_eq!(request_auth(&app, USERS, &none).auth_type, AuthType::None);
     }
 }
