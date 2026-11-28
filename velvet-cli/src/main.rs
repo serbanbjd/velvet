@@ -882,6 +882,9 @@ fn describe_auth(auth: &AuthConfig, reveal: bool) -> String {
             secret(&auth.basic_password)
         ),
         AuthType::ClientCredentials => format!("oauth2 client credentials ({})", auth.cc_token_url),
+        AuthType::AuthorizationCode => {
+            format!("oauth2 authorization code ({})", auth.ac_auth_url)
+        }
         AuthType::ApiKey => format!(
             "api key {}={} ({})",
             auth.api_key_name,

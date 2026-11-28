@@ -88,6 +88,22 @@ fn parse_auth(auth_val: &Value) -> Option<AuthConfig> {
                 auth.api_key_in = ApiKeyLocation::Query;
             }
         }
+        "oauth2"
+            if matches!(
+                field("grant_type").as_str(),
+                "authorization_code" | "authorization_code_with_pkce"
+            ) =>
+        {
+            auth.auth_type = AuthType::AuthorizationCode;
+            auth.ac_auth_url = field("authUrl");
+            auth.cc_token_url = field("accessTokenUrl");
+            auth.cc_client_id = field("clientId");
+            auth.cc_client_secret = field("clientSecret");
+            auth.cc_scope = field("scope");
+            if field("client_authentication") == "body" {
+                auth.cc_client_auth = ClientAuthMethod::Body;
+            }
+        }
         "oauth2" if field("grant_type") == "client_credentials" => {
             auth.auth_type = AuthType::ClientCredentials;
             auth.cc_token_url = field("accessTokenUrl");
@@ -390,6 +406,29 @@ mod tests {
             }
             other => panic!("expected folder, got {:?}", other),
         }
+    }
+
+    #[test]
+    fn test_authorization_code_auth() {
+        let json = r#"{
+            "info": {"name": "API", "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"},
+            "auth": {"type": "oauth2", "oauth2": [
+                {"key": "grant_type", "value": "authorization_code_with_pkce"},
+                {"key": "authUrl", "value": "https://id/authorize"},
+                {"key": "accessTokenUrl", "value": "https://id/token"},
+                {"key": "clientId", "value": "app"},
+                {"key": "scope", "value": "openid"}
+            ]},
+            "item": []
+        }"#;
+        let CollectionItem::Folder { auth, .. } = parse_postman(json).unwrap() else {
+            panic!("expected folder")
+        };
+        assert_eq!(auth.auth_type, AuthType::AuthorizationCode);
+        assert_eq!(auth.ac_auth_url, "https://id/authorize");
+        assert_eq!(auth.cc_token_url, "https://id/token");
+        assert_eq!(auth.cc_client_id, "app");
+        assert_eq!(auth.cc_scope, "openid");
     }
 
     #[test]

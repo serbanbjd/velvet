@@ -6156,6 +6156,7 @@ dependencies = [
  "serde_json",
  "tokio",
  "velvet-core",
+ "webbrowser",
 ]
 
 [[package]]
@@ -6175,6 +6176,7 @@ name = "velvet-core"
 version = "0.8.0"
 dependencies = [
  "anyhow",
+ "base64",
  "cookie",
  "cookie_store",
  "directories",
@@ -6185,6 +6187,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_yaml",
+ "sha2",
  "tokio",
  "web-time",
 ]

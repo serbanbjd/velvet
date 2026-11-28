@@ -8,7 +8,7 @@ description = "Velvet's engine, shared by the desktop app and velvet-cli"
 # velvet-core` must build without the desktop libraries.
 [dependencies]
 anyhow = "1"
-tokio = { version = "1", features = ["fs"] }
+tokio = { version = "1", features = ["fs", "net", "io-util", "time"] }
 reqwest = { version = "0.13.2", default-features = false, features = ["json", "rustls", "query", "multipart", "form", "cookies"] }
 # Same versions reqwest's `cookies` feature uses, for the per-workspace jar.
 cookie_store = "0.22"
@@ -21,6 +21,8 @@ once_cell = "1.21.3"
 web-time = "1.1"
 directories = "6.0.0"
 fastrand = "2"
+base64 = "0.22"
+sha2 = "0.10"
 
 [dev-dependencies]
-tokio = { version = "1", features = ["macros", "rt"] }
+tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread"] }

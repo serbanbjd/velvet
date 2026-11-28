@@ -12,6 +12,7 @@ pub mod format;
 pub mod insomnia;
 pub mod models;
 pub mod networking;
+pub mod oauth;
 pub mod openapi;
 pub mod persistence;
 pub mod postman;
