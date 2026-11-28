@@ -198,11 +198,12 @@ fn store(settings: &AuthCodeSettings, token: StoredToken) {
 
 /// Runs the browser login: listens on a free loopback port, calls
 /// `open_browser` with the authorization URL, waits for the redirect and
-/// exchanges the code for tokens, which are then stored for sending.
+/// exchanges the code for tokens, which are then stored for sending. Fails
+/// at once if the browser can't be opened.
 pub async fn authorize(
     client: &reqwest::Client,
     settings: &AuthCodeSettings,
-    open_browser: impl FnOnce(&str),
+    open_browser: impl FnOnce(&str) -> Result<(), String>,
 ) -> Result<(), String> {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
@@ -212,7 +213,7 @@ pub async fn authorize(
     let verifier = random_string(64);
     let state = random_string(24);
     let url = authorization_url(settings, &redirect_uri, &verifier, &state)?;
-    open_browser(&url);
+    open_browser(&url).map_err(|e| format!("could not open the browser: {e}"))?;
 
     let code = tokio::time::timeout(LOGIN_TIMEOUT, wait_for_code(&listener, &state))
         .await
@@ -544,9 +545,16 @@ mod tests {
             tokio::spawn(async move {
                 reqwest::get(callback).await.unwrap();
             });
+            Ok(())
         })
         .await
         .unwrap();
+
+        let failed = authorize(&client, &s, |_| Err("no browser".to_string())).await;
+        assert_eq!(
+            failed,
+            Err("could not open the browser: no browser".to_string())
+        );
 
         assert_eq!(token_status(&s), TokenStatus::Refreshable);
         assert_eq!(access_token(&client, &s).await.unwrap(), "second");
