@@ -163,6 +163,7 @@ mod tests {
                     bearer_token: "{{token}}".to_string(),
                     ..AuthConfig::default()
                 },
+                path: None,
             },
             CollectionItem::Folder {
                 name: "Orders".to_string(),
@@ -170,6 +171,7 @@ mod tests {
                 source_url: None,
                 variables: vec![EnvVariable::new("baseUrl", "https://orders.example.com")],
                 auth: AuthConfig::default(),
+                path: None,
             },
         ];
         let mut env = Environment::new("Prod");

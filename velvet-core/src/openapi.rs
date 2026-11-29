@@ -40,6 +40,7 @@ impl FolderBuilder {
             source_url,
             variables: vec![],
             auth: Default::default(),
+            path: None,
         }
     }
 }

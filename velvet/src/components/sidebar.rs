@@ -74,6 +74,12 @@ pub fn Sidebar(on_resize: EventHandler<MouseEvent>) -> Element {
             "Delete Folder"
         };
         let path_for_delete = path.clone();
+        let linked_dir = target
+            .as_ref()
+            .filter(|_| path.len() == 1)
+            .and_then(crate::engine::collection_files::linked_dir)
+            .map(|dir| dir.display().to_string());
+        let is_linked = linked_dir.is_some();
         rsx! {
             div {
                 class: theme::MODAL_BACKDROP,
@@ -86,10 +92,20 @@ pub fn Sidebar(on_resize: EventHandler<MouseEvent>) -> Element {
                             div { class: "size-10 rounded-full bg-rose-500/15 text-rose-400 flex items-center justify-center", Trash2 { size: 20 } }
                             h3 { class: "font-bold text-lg text-slate-100", "{delete_title}" }
                         }
-                        p { class: "text-sm text-slate-400",
-                            "Are you sure you want to delete '"
-                            span { class: "text-slate-200 font-medium", "{col_name}" }
-                            "'? This action cannot be undone."
+                        if let Some(dir) = linked_dir.clone() {
+                            p { class: "text-sm text-slate-400",
+                                "Remove '"
+                                span { class: "text-slate-200 font-medium", "{col_name}" }
+                                "' from Velvet? Its folder stays on disk at "
+                                span { class: "text-slate-200 font-mono text-xs break-all", "{dir}" }
+                                ", and you can open it again."
+                            }
+                        } else {
+                            p { class: "text-sm text-slate-400",
+                                "Are you sure you want to delete '"
+                                span { class: "text-slate-200 font-medium", "{col_name}" }
+                                "'? This action cannot be undone."
+                            }
                         }
                     }
                     div { class: "px-6 py-4 bg-panel border-t border-edge flex justify-end gap-3",
@@ -105,7 +121,7 @@ pub fn Sidebar(on_resize: EventHandler<MouseEvent>) -> Element {
                                 item_to_delete.set(None);
                                 renaming_item.set(None);
                             },
-                            "Delete"
+                            if is_linked { "Remove" } else { "Delete" }
                         }
                     }
                 }
@@ -142,7 +158,7 @@ pub fn Sidebar(on_resize: EventHandler<MouseEvent>) -> Element {
                 on_close: move |_| is_creating_collection.set(false),
                 on_create: move |name: String| {
                     let new_idx = app_data.read().collections.len();
-                    app_data.write().collections.push(CollectionItem::Folder { name: name.clone(), items: vec![], source_url: None, variables: vec![], auth: Default::default() });
+                    app_data.write().collections.push(CollectionItem::Folder { name: name.clone(), items: vec![], source_url: None, variables: vec![], auth: Default::default(), path: None });
                     expanded_collections.write().insert(format!("{}:{}", new_idx, name));
                     is_creating_collection.set(false);
                 }
@@ -163,7 +179,7 @@ pub fn Sidebar(on_resize: EventHandler<MouseEvent>) -> Element {
                 button_label: "Create Folder".to_string(),
                 on_close: move |_| is_creating_nested_folder.set(None),
                 on_create: move |name: String| {
-                    let new_item = CollectionItem::Folder { name: name.clone(), items: vec![], source_url: None, variables: vec![], auth: Default::default() };
+                    let new_item = CollectionItem::Folder { name: name.clone(), items: vec![], source_url: None, variables: vec![], auth: Default::default(), path: None };
                     let mut data = app_data.write();
                     add_item_to_path(&mut data.collections, &nav_path_clone, "", new_item);
                     expanded_collections.write().insert(format!("{}/{}", state_key_clone, name));
@@ -271,6 +287,21 @@ pub fn Sidebar(on_resize: EventHandler<MouseEvent>) -> Element {
                                         },
                                         Upload { size: 16 }
                                         "Import Collection"
+                                    }
+                                    button {
+                                        class: theme::MENU_ITEM,
+                                        title: "Open a collection kept as a folder of files, such as one in a git repository",
+                                        onclick: move |e| {
+                                            e.stop_propagation();
+                                            is_collection_menu_open.set(false);
+                                            spawn(async move {
+                                                if let Err(e) = crate::collection_sync::open_collection_folder(app_data).await {
+                                                    update_error.set(Some(e));
+                                                }
+                                            });
+                                        },
+                                        FolderSync { size: 16 }
+                                        "Open Collection Folder…"
                                     }
                                 }
                             }

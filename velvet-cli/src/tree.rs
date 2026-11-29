@@ -54,6 +54,7 @@ pub fn ensure_folder(
                     source_url: None,
                     variables: Vec::new(),
                     auth: Default::default(),
+                    path: None,
                 };
                 collections::append_to_folder(items, &index_path, folder)
                     .ok_or_else(|| anyhow!("could not create folder '{}'", segment))?
@@ -88,6 +89,20 @@ pub fn collection_auth_mut<'a>(
         .iter_mut()
         .find_map(|item| match item {
             CollectionItem::Folder { name: n, auth, .. } if n == name => Some(auth),
+            _ => None,
+        })
+        .ok_or_else(|| anyhow!("no collection named '{}'", name))
+}
+
+/// Where the collection `name` is kept as a folder of files, if it is.
+pub fn collection_path_mut<'a>(
+    items: &'a mut [CollectionItem],
+    name: &str,
+) -> Result<&'a mut Option<String>> {
+    items
+        .iter_mut()
+        .find_map(|item| match item {
+            CollectionItem::Folder { name: n, path, .. } if n == name => Some(path),
             _ => None,
         })
         .ok_or_else(|| anyhow!("no collection named '{}'", name))

@@ -1,0 +1,1058 @@
+//! Collections kept as folders of YAML files, so a team can commit a
+//! collection next to its code and review changes to it in pull requests.
+//!
+//! A linked collection is a top-level [`CollectionItem::Folder`] whose
+//! `path` names its folder. The folder holds `collection.yaml` (name,
+//! variables, auth and the order of its items), one `<request name>.yaml`
+//! per request, and a subfolder with a `folder.yaml` for each folder:
+//!
+//! ```text
+//! my-api/
+//!   collection.yaml
+//!   Get user.yaml
+//!   users/
+//!     folder.yaml
+//!     List users.yaml
+//! ```
+//!
+//! Responses are never written, and neither are the current values of
+//! collection variables, which are local: those stay in the data file's
+//! stub for the collection. Secrets go through the keychain like the rest
+//! of the data (see [`crate::secrets`]), so the files hold references,
+//! never secret values.
+//!
+//! Velvet remembers what it last read or wrote in each folder. A save only
+//! writes a folder that hasn't changed since, so a `git pull` or an editor
+//! is never overwritten: [`refresh`] picks those changes up instead, and if
+//! both sides changed the folder is left alone until the user picks one
+//! (see [`keep_app_version`], or [`open`] for the folder's version).
+
+use crate::models::{
+    AuthConfig, BodyType, CollectionItem, EnvVariable, HttpMethod, MultipartField, RequestBody,
+    RequestState, ResponseCapture,
+};
+use once_cell::sync::Lazy;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+pub const COLLECTION_FILE: &str = "collection.yaml";
+pub const FOLDER_FILE: &str = "folder.yaml";
+const EXTENSION: &str = "yaml";
+
+/// The YAML files of one collection folder, by path relative to it.
+type Files = BTreeMap<PathBuf, Vec<u8>>;
+
+/// How a linked collection's folder stands, for the sidebar.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum LinkStatus {
+    /// The folder and the app agree.
+    #[default]
+    Synced,
+    /// The folder or its `collection.yaml` isn't there, e.g. on a drive
+    /// that isn't plugged in. Nothing is written until it is back.
+    Missing,
+    /// The folder changed on disk while the app had changes of its own.
+    /// Neither is overwritten until the user picks one.
+    Conflict,
+    /// The files couldn't be read or written.
+    Error(String),
+}
+
+#[derive(Default)]
+struct Link {
+    /// The files as Velvet last read or wrote them; `None` until then.
+    synced: Option<Files>,
+    status: LinkStatus,
+}
+
+static LINKS: Lazy<Mutex<HashMap<PathBuf, Link>>> = Lazy::new(Mutex::default);
+
+fn links() -> std::sync::MutexGuard<'static, HashMap<PathBuf, Link>> {
+    LINKS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+pub fn status(dir: &Path) -> LinkStatus {
+    links()
+        .get(dir)
+        .map(|link| link.status.clone())
+        .unwrap_or_default()
+}
+
+fn set_status(dir: &Path, status: LinkStatus) {
+    links().entry(dir.to_path_buf()).or_default().status = status;
+}
+
+fn record(dir: &Path, files: Files) {
+    let mut links = links();
+    let link = links.entry(dir.to_path_buf()).or_default();
+    link.synced = Some(files);
+    link.status = LinkStatus::Synced;
+}
+
+// ---------------------------------------------------------------- reading
+
+/// Reads the collection in `dir`, as it is on disk.
+pub fn load(dir: &Path) -> anyhow::Result<CollectionItem> {
+    let result = scan(dir).and_then(|files| Ok((parse(&files, dir)?, files)));
+    match result {
+        Ok((item, files)) => {
+            record(dir, files);
+            Ok(item)
+        }
+        Err(e) => {
+            let status = if dir.join(COLLECTION_FILE).is_file() {
+                LinkStatus::Error(e.to_string())
+            } else {
+                LinkStatus::Missing
+            };
+            set_status(dir, status);
+            Err(e)
+        }
+    }
+}
+
+/// The folder's collection if it changed on disk since Velvet last read or
+/// wrote it, and the app has no changes of its own waiting there.
+pub fn refresh(dir: &Path) -> Option<CollectionItem> {
+    let (synced, status) = {
+        let links = links();
+        let link = links.get(dir)?;
+        (link.synced.clone(), link.status.clone())
+    };
+    if status == LinkStatus::Conflict {
+        return None;
+    }
+    let files = scan(dir).ok()?;
+    if synced.as_ref() == Some(&files) {
+        return None;
+    }
+    if !dir.join(COLLECTION_FILE).is_file() {
+        set_status(dir, LinkStatus::Missing);
+        return None;
+    }
+    load(dir).ok()
+}
+
+/// Resolves a [`LinkStatus::Conflict`] for the app's version: the next
+/// save overwrites the folder.
+pub fn keep_app_version(dir: &Path) {
+    if let Ok(files) = scan(dir) {
+        record(dir, files);
+    }
+}
+
+/// The YAML files under `dir`. Hidden files and folders (such as `.git`)
+/// are skipped, as is anything that isn't YAML.
+fn scan(dir: &Path) -> anyhow::Result<Files> {
+    fn walk(root: &Path, rel: &Path, files: &mut Files) -> std::io::Result<()> {
+        for entry in std::fs::read_dir(root.join(rel))? {
+            let entry = entry?;
+            let name = entry.file_name();
+            if name.to_string_lossy().starts_with('.') {
+                continue;
+            }
+            let rel = rel.join(&name);
+            let kind = entry.file_type()?;
+            if kind.is_dir() {
+                walk(root, &rel, files)?;
+            } else if kind.is_file() && is_yaml(&rel) {
+                files.insert(rel.clone(), std::fs::read(root.join(&rel))?);
+            }
+        }
+        Ok(())
+    }
+    let mut files = Files::new();
+    walk(dir, Path::new(""), &mut files)
+        .map_err(|e| anyhow::anyhow!("could not read {}: {e}", dir.display()))?;
+    Ok(files)
+}
+
+fn is_yaml(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("yaml") || ext.eq_ignore_ascii_case("yml"))
+}
+
+/// The collection that `files` describe.
+fn parse(files: &Files, dir: &Path) -> anyhow::Result<CollectionItem> {
+    let read = |rel: &Path| -> anyhow::Result<&[u8]> {
+        files
+            .get(rel)
+            .map(Vec::as_slice)
+            .ok_or_else(|| anyhow::anyhow!("{} has no {}", dir.display(), rel.display()))
+    };
+    let collection: CollectionFile = from_yaml(read(Path::new(COLLECTION_FILE))?, COLLECTION_FILE)?;
+    let items = parse_items(files, Path::new(""), &collection.order)?;
+    Ok(CollectionItem::Folder {
+        name: collection.name,
+        items,
+        source_url: collection.source_url,
+        variables: collection
+            .variables
+            .into_iter()
+            .map(VariableFile::into_variable)
+            .collect(),
+        auth: collection.auth,
+        path: Some(dir.to_string_lossy().into_owned()),
+    })
+}
+
+fn from_yaml<'a, T: Deserialize<'a>>(bytes: &'a [u8], rel: impl AsRef<Path>) -> anyhow::Result<T> {
+    serde_yaml::from_slice(bytes)
+        .map_err(|e| anyhow::anyhow!("{} is not valid: {e}", rel.as_ref().display()))
+}
+
+/// The items of the folder at `rel`: its request files and its subfolders
+/// that hold any YAML, in `order` and then by name.
+fn parse_items(files: &Files, rel: &Path, order: &[String]) -> anyhow::Result<Vec<CollectionItem>> {
+    let mut entries: BTreeSet<String> = BTreeSet::new();
+    for path in files.keys() {
+        let Ok(inner) = path.strip_prefix(rel) else {
+            continue;
+        };
+        let mut parts = inner.components();
+        let Some(first) = parts.next() else { continue };
+        let first = first.as_os_str().to_string_lossy().into_owned();
+        let nested = parts.next().is_some();
+        let own_file = rel.as_os_str().is_empty() && first == COLLECTION_FILE
+            || !rel.as_os_str().is_empty() && first == FOLDER_FILE;
+        if nested || !own_file {
+            entries.insert(first);
+        }
+    }
+    let mut sorted: Vec<String> = order
+        .iter()
+        .filter(|name| entries.contains(*name))
+        .cloned()
+        .collect();
+    let mut seen: BTreeSet<String> = sorted.iter().cloned().collect();
+    for name in &entries {
+        if seen.insert(name.clone()) {
+            sorted.push(name.clone());
+        }
+    }
+    let mut items = Vec::new();
+    for entry in sorted {
+        let path = rel.join(&entry);
+        if let Some(bytes) = files.get(&path) {
+            let request: RequestFile = from_yaml(bytes, &path)?;
+            let request = request.into_request(&entry);
+            items.push(CollectionItem::Request(request.name.clone(), request));
+        } else {
+            let folder: FolderFile = match files.get(&path.join(FOLDER_FILE)) {
+                Some(bytes) => from_yaml(bytes, path.join(FOLDER_FILE))?,
+                None => FolderFile::default(),
+            };
+            let name = if folder.name.is_empty() {
+                entry.clone()
+            } else {
+                folder.name
+            };
+            items.push(CollectionItem::Folder {
+                name,
+                items: parse_items(files, &path, &folder.order)?,
+                source_url: None,
+                variables: vec![],
+                auth: AuthConfig::default(),
+                path: None,
+            });
+        }
+    }
+    Ok(items)
+}
+
+// ---------------------------------------------------------------- writing
+
+/// Starts a folder for the collection `name` at `dir`, which must not exist
+/// yet or be empty, so nothing already there is overwritten. Only
+/// `collection.yaml` is written here: give the collection `path: dir` and
+/// the next save writes the rest, with secrets in the keychain.
+pub fn link(dir: &Path, name: &str) -> anyhow::Result<()> {
+    if dir.exists() {
+        let empty = std::fs::read_dir(dir)?.next().is_none();
+        anyhow::ensure!(empty, "{} is not empty", dir.display());
+    }
+    std::fs::create_dir_all(dir)?;
+    let mut files = Files::new();
+    let file = CollectionFile {
+        name: name.to_string(),
+        ..CollectionFile::default()
+    };
+    files.insert(PathBuf::from(COLLECTION_FILE), to_yaml(&file));
+    write_files(dir, &Files::new(), &files)?;
+    record(dir, files);
+    Ok(())
+}
+
+/// Where "Save as folder" puts the collection `name` inside `parent`.
+pub fn folder_for(parent: &Path, name: &str) -> PathBuf {
+    parent.join(file_stem(name))
+}
+
+/// Writes `collection`, as it should be stored, to its linked `dir`, unless
+/// the folder is gone or changed on disk since Velvet last read or wrote
+/// it. Returns the folder's status afterwards.
+pub fn save(dir: &Path, collection: &CollectionItem) -> LinkStatus {
+    let status = match try_save(dir, collection) {
+        Ok(status) => status,
+        Err(e) => LinkStatus::Error(e.to_string()),
+    };
+    set_status(dir, status.clone());
+    status
+}
+
+fn try_save(dir: &Path, collection: &CollectionItem) -> anyhow::Result<LinkStatus> {
+    if !dir.join(COLLECTION_FILE).is_file() {
+        return Ok(LinkStatus::Missing);
+    }
+    let synced = links().get(dir).and_then(|link| link.synced.clone());
+    let on_disk = scan(dir)?;
+    let files = render(collection);
+    if on_disk == files {
+        record(dir, files);
+        return Ok(LinkStatus::Synced);
+    }
+    if synced.as_ref() != Some(&on_disk) {
+        // Changed outside Velvet. With nothing new to write, `refresh`
+        // takes the change; otherwise both sides changed.
+        return Ok(if synced.as_ref() == Some(&files) {
+            LinkStatus::Synced
+        } else {
+            LinkStatus::Conflict
+        });
+    }
+    write_files(dir, &on_disk, &files)?;
+    record(dir, files);
+    Ok(LinkStatus::Synced)
+}
+
+/// Brings the files in `dir` from `old` (what is there) to `new`: writes
+/// what changed, then deletes the YAML files `new` doesn't have, and any
+/// folder that leaves empty.
+fn write_files(dir: &Path, old: &Files, new: &Files) -> anyhow::Result<()> {
+    for (rel, contents) in new {
+        if old.get(rel) == Some(contents) {
+            continue;
+        }
+        let path = dir.join(rel);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        crate::persistence::write_atomically(&path, contents)?;
+    }
+    for rel in old.keys().filter(|rel| !new.contains_key(*rel)) {
+        std::fs::remove_file(dir.join(rel))?;
+        let mut parent = rel.parent();
+        while let Some(folder) = parent.filter(|p| !p.as_os_str().is_empty()) {
+            if std::fs::remove_dir(dir.join(folder)).is_err() {
+                break;
+            }
+            parent = folder.parent();
+        }
+    }
+    Ok(())
+}
+
+/// The files that store `collection`.
+fn render(collection: &CollectionItem) -> Files {
+    let mut files = Files::new();
+    let CollectionItem::Folder {
+        name,
+        items,
+        source_url,
+        variables,
+        auth,
+        ..
+    } = collection
+    else {
+        return files;
+    };
+    let order = render_items(items, Path::new(""), &mut files);
+    let file = CollectionFile {
+        name: name.clone(),
+        source_url: source_url.clone(),
+        variables: variables.iter().map(VariableFile::from_variable).collect(),
+        auth: auth.clone(),
+        order,
+    };
+    files.insert(PathBuf::from(COLLECTION_FILE), to_yaml(&file));
+    files
+}
+
+/// Adds the files of `items`, in the folder at `rel`, to `files`. Returns
+/// their entry names in order.
+fn render_items(items: &[CollectionItem], rel: &Path, files: &mut Files) -> Vec<String> {
+    let mut taken: BTreeSet<String> = BTreeSet::new();
+    taken.insert(if rel.as_os_str().is_empty() {
+        COLLECTION_FILE.into()
+    } else {
+        FOLDER_FILE.into()
+    });
+    let mut order = Vec::new();
+    for item in items {
+        match item {
+            CollectionItem::Request(name, request) => {
+                let entry = unique_name(&taken, &file_stem(name), Some(EXTENSION));
+                taken.insert(entry.to_lowercase());
+                let file = RequestFile::from_request(name, request);
+                files.insert(rel.join(&entry), to_yaml(&file));
+                order.push(entry);
+            }
+            CollectionItem::Folder { name, items, .. } => {
+                let entry = unique_name(&taken, &file_stem(name), None);
+                taken.insert(entry.to_lowercase());
+                let path = rel.join(&entry);
+                let inner = render_items(items, &path, files);
+                let folder = FolderFile {
+                    name: name.clone(),
+                    order: inner,
+                };
+                files.insert(path.join(FOLDER_FILE), to_yaml(&folder));
+                order.push(entry);
+            }
+        }
+    }
+    order
+}
+
+fn to_yaml<T: Serialize>(value: &T) -> Vec<u8> {
+    serde_yaml::to_string(value)
+        .unwrap_or_default()
+        .into_bytes()
+}
+
+/// `stem` (plus `extension`), or `stem 2`, `stem 3`... if a name that
+/// differs only in case is taken: some file systems ignore case.
+fn unique_name(taken: &BTreeSet<String>, stem: &str, extension: Option<&str>) -> String {
+    let with = |stem: String| match extension {
+        Some(ext) => format!("{stem}.{ext}"),
+        None => stem,
+    };
+    let mut name = with(stem.to_string());
+    let mut n = 2;
+    while taken.contains(&name.to_lowercase()) {
+        name = with(format!("{stem} {n}"));
+        n += 1;
+    }
+    name
+}
+
+/// A file or folder name for an item called `name`: characters that some
+/// file systems refuse become `-`, and Windows device names get a `_`.
+fn file_stem(name: &str) -> String {
+    let mut stem: String = name
+        .chars()
+        .map(|c| {
+            if c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') {
+                '-'
+            } else {
+                c
+            }
+        })
+        .collect();
+    stem = stem
+        .trim()
+        .trim_end_matches('.')
+        .trim_start_matches('.')
+        .trim()
+        .to_string();
+    if stem.chars().count() > 80 {
+        stem = stem
+            .chars()
+            .take(80)
+            .collect::<String>()
+            .trim_end()
+            .to_string();
+    }
+    if stem.is_empty() {
+        stem = "untitled".into();
+    }
+    const RESERVED: [&str; 22] = [
+        "con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8",
+        "com9", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
+    ];
+    if RESERVED.contains(&stem.to_lowercase().as_str()) {
+        stem.push('_');
+    }
+    stem
+}
+
+// --------------------------------------------------- the data file's stub
+
+/// What the data file keeps of a linked collection: its name and folder,
+/// and the local current values of its variables.
+pub fn stub(collection: &CollectionItem) -> CollectionItem {
+    match collection {
+        CollectionItem::Folder {
+            name,
+            variables,
+            path,
+            ..
+        } => CollectionItem::Folder {
+            name: name.clone(),
+            items: vec![],
+            source_url: None,
+            variables: variables
+                .iter()
+                .filter(|v| !v.current_value.is_empty())
+                .map(|v| EnvVariable {
+                    key: v.key.clone(),
+                    current_value: v.current_value.clone(),
+                    ..EnvVariable::default()
+                })
+                .collect(),
+            auth: AuthConfig::default(),
+            path: path.clone(),
+        },
+        other => other.clone(),
+    }
+}
+
+/// `loaded`, read from the folder, with the local values kept in `stub`.
+pub fn with_local_values(mut loaded: CollectionItem, stub: &CollectionItem) -> CollectionItem {
+    if let (
+        CollectionItem::Folder { variables, .. },
+        CollectionItem::Folder {
+            variables: local, ..
+        },
+    ) = (&mut loaded, stub)
+    {
+        for var in variables {
+            if let Some(value) = local.iter().find(|l| l.key == var.key) {
+                var.current_value = value.current_value.clone();
+            }
+        }
+    }
+    loaded
+}
+
+/// Reads every linked collection in `collections` from its folder. A
+/// collection whose folder can't be read keeps its stub, and its status
+/// says why.
+pub fn load_linked(collections: &mut [CollectionItem]) {
+    for collection in collections {
+        let CollectionItem::Folder {
+            path: Some(path), ..
+        } = &*collection
+        else {
+            continue;
+        };
+        if let Ok(loaded) = load(Path::new(path)) {
+            *collection = with_local_values(loaded, collection);
+        }
+    }
+}
+
+/// The folder of a linked collection, if `collection` is one.
+pub fn linked_dir(collection: &CollectionItem) -> Option<&Path> {
+    match collection {
+        CollectionItem::Folder {
+            path: Some(path), ..
+        } => Some(Path::new(path)),
+        _ => None,
+    }
+}
+
+/// Reads again the linked collections in `dirs` that changed on disk, with
+/// their secrets resolved. Blocks on the disk and the keychain.
+pub fn read_changed(dirs: &[PathBuf]) -> Vec<(PathBuf, CollectionItem)> {
+    dirs.iter()
+        .filter_map(|dir| Some((dir.clone(), open_secrets(refresh(dir)?))))
+        .collect()
+}
+
+/// Reads the collection in `dir` to add it to the app, with its secrets
+/// resolved.
+pub fn open(dir: &Path) -> anyhow::Result<CollectionItem> {
+    Ok(open_secrets(load(dir)?))
+}
+
+fn open_secrets(collection: CollectionItem) -> CollectionItem {
+    let mut data = crate::models::AppData {
+        collections: vec![collection],
+        ..Default::default()
+    };
+    crate::secrets::vault().open_part(&mut data);
+    data.collections.remove(0)
+}
+
+/// Puts `loaded`, read again from `dir`, in place of the collection linked
+/// to `dir`, keeping its local values. Tabs on requests that are gone
+/// become drafts.
+pub fn apply_changed(
+    collections: &mut [CollectionItem],
+    tabs: &mut [crate::models::Tab],
+    dir: &Path,
+    loaded: CollectionItem,
+) {
+    let Some(slot) = collections.iter_mut().find(|c| linked_dir(c) == Some(dir)) else {
+        return;
+    };
+    *slot = with_local_values(loaded, slot);
+    crate::collections::ensure_ids(collections);
+    crate::collections::detach_missing_tabs(collections, tabs);
+}
+
+/// The folders of the linked collections in `collections`.
+pub fn linked_dirs(collections: &[CollectionItem]) -> Vec<PathBuf> {
+    collections
+        .iter()
+        .filter_map(linked_dir)
+        .map(Path::to_path_buf)
+        .collect()
+}
+
+// ------------------------------------------------------------ file shapes
+
+#[derive(Serialize, Deserialize, Default)]
+struct CollectionFile {
+    name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    variables: Vec<VariableFile>,
+    #[serde(default, skip_serializing_if = "is_default_auth", with = "auth_yaml")]
+    auth: AuthConfig,
+    /// Request files and folders in the order the sidebar shows them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    order: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize, Default)]
+struct FolderFile {
+    #[serde(default)]
+    name: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    order: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct VariableFile {
+    key: String,
+    #[serde(default)]
+    value: String,
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    enabled: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    secret: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    description: String,
+}
+
+impl VariableFile {
+    fn from_variable(var: &EnvVariable) -> Self {
+        Self {
+            key: var.key.clone(),
+            value: var.initial_value.clone(),
+            enabled: var.enabled,
+            secret: var.secret,
+            description: var.description.clone(),
+        }
+    }
+
+    fn into_variable(self) -> EnvVariable {
+        EnvVariable {
+            key: self.key,
+            initial_value: self.value,
+            current_value: String::new(),
+            enabled: self.enabled,
+            secret: self.secret,
+            description: self.description,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq)]
+struct Pair {
+    name: String,
+    #[serde(default)]
+    value: String,
+}
+
+fn pairs(list: &[(String, String)]) -> Vec<Pair> {
+    list.iter()
+        .map(|(name, value)| Pair {
+            name: name.clone(),
+            value: value.clone(),
+        })
+        .collect()
+}
+
+fn tuples(list: Vec<Pair>) -> Vec<(String, String)> {
+    list.into_iter().map(|p| (p.name, p.value)).collect()
+}
+
+#[derive(Serialize, Deserialize)]
+struct RequestFile {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    id: String,
+    #[serde(default)]
+    name: String,
+    method: HttpMethod,
+    #[serde(default)]
+    url: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    params: Vec<Pair>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    path_params: Vec<Pair>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    headers: Vec<Pair>,
+    #[serde(default, skip_serializing_if = "BodyFile::is_empty")]
+    body: BodyFile,
+    #[serde(default, skip_serializing_if = "is_default_auth", with = "auth_yaml")]
+    auth: AuthConfig,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    captures: Vec<ResponseCapture>,
+}
+
+impl RequestFile {
+    fn from_request(name: &str, request: &RequestState) -> Self {
+        Self {
+            id: request.id.clone(),
+            name: name.to_string(),
+            method: request.method.clone(),
+            url: request.url.clone(),
+            params: pairs(&request.params),
+            path_params: pairs(&request.path_params),
+            headers: pairs(&request.headers),
+            body: BodyFile::from_body(&request.body),
+            auth: request.auth.clone(),
+            captures: request.captures.clone(),
+        }
+    }
+
+    /// The request, named after its file (`entry`) if the file has no name.
+    fn into_request(self, entry: &str) -> RequestState {
+        let name = if self.name.is_empty() {
+            Path::new(entry)
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        } else {
+            self.name
+        };
+        RequestState {
+            id: self.id,
+            name,
+            method: self.method,
+            url: self.url,
+            params: tuples(self.params),
+            path_params: tuples(self.path_params),
+            headers: tuples(self.headers),
+            body: self.body.into_body(),
+            auth: self.auth,
+            captures: self.captures,
+            response: None,
+            capture_results: vec![],
+            is_loading: false,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Default)]
+struct BodyFile {
+    #[serde(rename = "type", default)]
+    body_type: BodyType,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    raw: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    multipart: Vec<MultipartField>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    form: Vec<Pair>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    file: String,
+}
+
+impl BodyFile {
+    fn is_empty(&self) -> bool {
+        self.body_type == BodyType::None
+            && self.raw.is_empty()
+            && self.multipart.is_empty()
+            && self.form.is_empty()
+            && self.file.is_empty()
+    }
+
+    fn from_body(body: &RequestBody) -> Self {
+        Self {
+            body_type: body.body_type.clone(),
+            raw: body.raw_content.clone(),
+            multipart: body.multipart_fields.clone(),
+            form: pairs(&body.url_encoded_fields),
+            file: body.binary_file_path.clone(),
+        }
+    }
+
+    fn into_body(self) -> RequestBody {
+        RequestBody {
+            body_type: self.body_type,
+            raw_content: self.raw,
+            multipart_fields: self.multipart,
+            url_encoded_fields: tuples(self.form),
+            binary_file_path: self.file,
+        }
+    }
+}
+
+fn is_default_auth(auth: &AuthConfig) -> bool {
+    *auth == AuthConfig::default()
+}
+
+fn yes() -> bool {
+    true
+}
+
+fn is_true(value: &bool) -> bool {
+    *value
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+/// Auth with its default fields left out, so a Bearer request's file shows
+/// just its type and token.
+mod auth_yaml {
+    use crate::models::AuthConfig;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub fn serialize<S: Serializer>(auth: &AuthConfig, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut value = serde_yaml::to_value(auth).map_err(serde::ser::Error::custom)?;
+        let default =
+            serde_yaml::to_value(AuthConfig::default()).map_err(serde::ser::Error::custom)?;
+        if let serde_yaml::Value::Mapping(fields) = &mut value {
+            fields.retain(|k, v| default.get(k) != Some(v));
+        }
+        value.serialize(serializer)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<AuthConfig, D::Error> {
+        AuthConfig::deserialize(deserializer)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::AuthType;
+
+    fn request(name: &str, url: &str) -> CollectionItem {
+        let mut request = RequestState::new(HttpMethod::POST);
+        request.id = format!("id-{name}");
+        request.name = name.into();
+        request.url = url.into();
+        request.headers = vec![("Accept".into(), "application/json".into())];
+        request.body.body_type = BodyType::Raw;
+        request.body.raw_content = "{\n  \"name\": \"Ada\"\n}".into();
+        request.auth = AuthConfig {
+            auth_type: AuthType::Bearer,
+            bearer_token: "{{token}}".into(),
+            ..AuthConfig::default()
+        };
+        CollectionItem::Request(name.into(), request)
+    }
+
+    fn collection(dir: &Path) -> CollectionItem {
+        CollectionItem::Folder {
+            name: "My API".into(),
+            items: vec![
+                request("Get user", "{{base}}/users/1"),
+                CollectionItem::Folder {
+                    name: "Users / admin".into(),
+                    items: vec![request("List: all?", "{{base}}/users")],
+                    source_url: None,
+                    variables: vec![],
+                    auth: AuthConfig::default(),
+                    path: None,
+                },
+                request("A", "{{base}}/a"),
+                request("a", "{{base}}/b"),
+            ],
+            source_url: None,
+            variables: vec![EnvVariable {
+                key: "base".into(),
+                initial_value: "https://example.com".into(),
+                current_value: "http://localhost:8080".into(),
+                ..EnvVariable::default()
+            }],
+            auth: AuthConfig::default(),
+            path: Some(dir.to_string_lossy().into_owned()),
+        }
+    }
+
+    /// The collection as it comes back from its files: no local values.
+    fn without_local_values(mut item: CollectionItem) -> CollectionItem {
+        if let CollectionItem::Folder { variables, .. } = &mut item {
+            for var in variables {
+                var.current_value.clear();
+            }
+        }
+        item
+    }
+
+    fn temp_dir() -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "velvet-collection-test-{}",
+            crate::collections::new_id()
+        ));
+        dir.join("My API")
+    }
+
+    #[test]
+    fn a_collection_survives_its_files() {
+        let dir = temp_dir();
+        let original = collection(&dir);
+        let files = render(&original);
+        let names: Vec<_> = files
+            .keys()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "A.yaml",
+                "Get user.yaml",
+                "Users - admin/List- all-.yaml",
+                "Users - admin/folder.yaml",
+                "a 2.yaml",
+                "collection.yaml",
+            ]
+        );
+        assert_eq!(parse(&files, &dir).unwrap(), without_local_values(original));
+    }
+
+    #[test]
+    fn request_files_are_readable() {
+        let files = render(&collection(Path::new("/x")));
+        let text = String::from_utf8(files[Path::new("Get user.yaml")].clone()).unwrap();
+        assert_eq!(
+            text,
+            "id: id-Get user
+name: Get user
+method: POST
+url: '{{base}}/users/1'
+headers:
+- name: Accept
+  value: application/json
+body:
+  type: Raw
+  raw: |-
+    {
+      \"name\": \"Ada\"
+    }
+auth:
+  auth_type: Bearer
+  bearer_token: '{{token}}'
+"
+        );
+        let collection = String::from_utf8(files[Path::new(COLLECTION_FILE)].clone()).unwrap();
+        assert!(!collection.contains("localhost"), "{collection}");
+    }
+
+    #[test]
+    fn hand_written_files_load_in_name_order() {
+        let mut files = Files::new();
+        files.insert(COLLECTION_FILE.into(), b"name: Hand made\n".to_vec());
+        files.insert("b.yaml".into(), b"method: GET\nurl: https://b\n".to_vec());
+        files.insert("a.yml".into(), b"method: GET\nurl: https://a\n".to_vec());
+        files.insert("sub/c.yaml".into(), b"method: DELETE\n".to_vec());
+        let CollectionItem::Folder { name, items, .. } = parse(&files, Path::new("/x")).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(name, "Hand made");
+        let names: Vec<_> = items
+            .iter()
+            .map(|item| match item {
+                CollectionItem::Request(name, _) => name.clone(),
+                CollectionItem::Folder { name, items, .. } => format!("{name}/{}", items.len()),
+            })
+            .collect();
+        assert_eq!(names, ["a", "b", "sub/1"]);
+    }
+
+    #[test]
+    fn saving_follows_the_collection_and_never_overwrites_changes_on_disk() {
+        let dir = temp_dir();
+        let mut original = collection(&dir);
+        link(&dir, "My API").unwrap();
+        assert!(link(&dir, "My API").is_err(), "linking to a used folder");
+        assert_eq!(save(&dir, &original), LinkStatus::Synced);
+        assert!(dir.join("Users - admin/folder.yaml").is_file());
+
+        // Renaming and removing requests renames and removes their files.
+        if let CollectionItem::Folder { items, .. } = &mut original {
+            items.retain(|item| !matches!(item, CollectionItem::Folder { .. }));
+            if let CollectionItem::Request(name, request) = &mut items[0] {
+                *name = "Renamed".into();
+                request.name = "Renamed".into();
+            }
+        }
+        assert_eq!(save(&dir, &original), LinkStatus::Synced);
+        assert!(dir.join("Renamed.yaml").is_file());
+        assert!(!dir.join("Get user.yaml").exists());
+        assert!(!dir.join("Users - admin").exists());
+        assert_eq!(load(&dir).unwrap(), without_local_values(original.clone()));
+        assert_eq!(refresh(&dir), None);
+
+        // A teammate's change comes in with a pull.
+        std::fs::write(dir.join("New.yaml"), "method: GET\nurl: https://new\n").unwrap();
+        // A save with nothing new leaves it for refresh.
+        assert_eq!(save(&dir, &original), LinkStatus::Synced);
+        assert!(dir.join("New.yaml").is_file());
+        let pulled = refresh(&dir).expect("the change on disk");
+        let CollectionItem::Folder { items, .. } = &pulled else {
+            panic!()
+        };
+        assert_eq!(items.len(), 4);
+
+        // Both sides change: nothing is written until the user picks one.
+        std::fs::write(dir.join("Other.yaml"), "method: GET\n").unwrap();
+        assert_eq!(save(&dir, &original), LinkStatus::Conflict);
+        assert!(dir.join("Other.yaml").is_file());
+        assert_eq!(refresh(&dir), None);
+        keep_app_version(&dir);
+        assert_eq!(save(&dir, &original), LinkStatus::Synced);
+        assert!(!dir.join("Other.yaml").exists());
+        assert!(!dir.join("New.yaml").exists());
+
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    #[test]
+    fn a_missing_folder_is_not_recreated() {
+        let dir = temp_dir();
+        let original = collection(&dir);
+        assert!(load(&dir).is_err());
+        assert_eq!(status(&dir), LinkStatus::Missing);
+        assert_eq!(save(&dir, &original), LinkStatus::Missing);
+        assert!(!dir.exists());
+    }
+
+    #[test]
+    fn local_values_stay_in_the_stub() {
+        let dir = temp_dir();
+        let original = collection(&dir);
+        let stub = stub(&original);
+        let CollectionItem::Folder {
+            items, variables, ..
+        } = &stub
+        else {
+            panic!()
+        };
+        assert!(items.is_empty());
+        assert_eq!(variables[0].current_value, "http://localhost:8080");
+        assert_eq!(variables[0].initial_value, "");
+        let loaded = parse(&render(&original), &dir).unwrap();
+        assert_eq!(with_local_values(loaded, &stub), original);
+    }
+
+    #[test]
+    fn file_names_are_safe_everywhere() {
+        assert_eq!(file_stem("a/b\\c:d"), "a-b-c-d");
+        assert_eq!(file_stem("  ..hidden. "), "hidden");
+        assert_eq!(file_stem(""), "untitled");
+        assert_eq!(file_stem("CON"), "CON_");
+        assert_eq!(file_stem(&"x".repeat(200)).len(), 80);
+    }
+}

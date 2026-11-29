@@ -53,6 +53,7 @@ pub fn parse_postman(content: &str) -> Result<CollectionItem, String> {
         source_url: None,
         variables,
         auth: parse_auth(&v["auth"]).unwrap_or_default(),
+        path: None,
     })
 }
 
@@ -131,6 +132,7 @@ fn parse_items(items: &[Value]) -> Vec<CollectionItem> {
                 source_url: None,
                 variables: vec![],
                 auth: Default::default(),
+                path: None,
             });
         } else if let Some(request_val) = item.get("request") {
             let request_name = item["name"].as_str().unwrap_or("Request").to_string();
