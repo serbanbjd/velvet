@@ -354,7 +354,19 @@ fn App() -> Element {
             } else {
                 data
             };
-            save_app_data_to(&path, &data);
+            // Saving stores secrets in the system keychain, which can block
+            // (an unlock prompt, a slow D-Bus call): keep it off the UI
+            // thread. Saves queued behind a slow one can get the lock in any
+            // order, so one older than the last written is dropped.
+            static SAVING: std::sync::Mutex<u64> = std::sync::Mutex::new(0);
+            let _ = tokio::task::spawn_blocking(move || {
+                let mut written = SAVING.lock().unwrap_or_else(|e| e.into_inner());
+                if *written < generation {
+                    save_app_data_to(&path, &data);
+                    *written = generation;
+                }
+            })
+            .await;
         });
     });
 

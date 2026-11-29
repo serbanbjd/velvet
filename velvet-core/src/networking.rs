@@ -27,6 +27,9 @@ pub enum SendError {
     },
     /// An OAuth 2 access token could not be obtained.
     Token(String),
+    /// A value the request uses is a reference to a keychain entry that
+    /// isn't on this computer (see [`crate::secrets`]).
+    MissingSecret,
     /// The request was sent but failed (DNS, connection, TLS, timeout...).
     Network {
         message: String,
@@ -57,6 +60,7 @@ impl std::fmt::Display for SendError {
             SendError::FileRead { path, reason } => {
                 write!(f, "failed to read file '{}': {}", path, reason)
             }
+            SendError::MissingSecret => write!(f, "{}", crate::secrets::MISSING_SECRET_MESSAGE),
             SendError::Token(message) | SendError::Network { message, .. } => {
                 write!(f, "{}", message)
             }
@@ -114,7 +118,13 @@ fn resolve_request_url(
 }
 
 fn resolve_or_error(value: &str, active_env: Option<&Environment>) -> Result<String, SendError> {
-    resolve_variables(value, active_env).map_err(SendError::MissingVariables)
+    let resolved = resolve_variables(value, active_env).map_err(SendError::MissingVariables)?;
+    // Only what the request actually sends gets here, so a missing secret
+    // it doesn't use never stops it.
+    if crate::secrets::is_unresolved(&resolved) {
+        return Err(SendError::MissingSecret);
+    }
+    Ok(resolved)
 }
 
 /// Client Credentials settings after `{{env_var}}` interpolation. Doubles as
@@ -821,6 +831,26 @@ mod tests {
             .unwrap();
         assert_eq!(built.url().query(), Some("page=2&X-API-Key=s3cret"));
         assert_eq!(built.headers()["x-api-key"], "stale");
+    }
+
+    #[tokio::test]
+    async fn only_secrets_the_request_uses_must_be_in_the_keychain() {
+        let client = Clients::default();
+        let mut env = env_with(&[("base", "https://api.example.com"), ("unused", "x")]);
+        env.variables[1].initial_value = format!("{}gone", crate::secrets::REFERENCE_PREFIX);
+        let mut req = RequestState::new(HttpMethod::GET);
+        req.url = "{{base}}/health".into();
+        // An unused secret, and a stale password under another auth type.
+        req.auth.basic_password = format!("{}old", crate::secrets::REFERENCE_PREFIX);
+        assert!(build_request(&client, &req, Some(&env)).await.is_ok());
+
+        req.auth.auth_type = AuthType::Bearer;
+        req.auth.bearer_token = "{{unused}}".into();
+        let err = build_request(&client, &req, Some(&env))
+            .await
+            .err()
+            .unwrap();
+        assert!(matches!(err, SendError::MissingSecret));
     }
 
     #[test]

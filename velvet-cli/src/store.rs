@@ -86,6 +86,23 @@ impl Store {
         };
         let mut data: AppData = data;
         data.upgrade_ids();
+        let missing = crate::engine::secrets::vault().open(&mut data);
+        // Once per run: a command can open the store more than once.
+        static WARNED: std::sync::Once = std::sync::Once::new();
+        if missing > 0 {
+            WARNED.call_once(|| {
+                let why = match crate::engine::secrets::status() {
+                    crate::engine::secrets::Status::InFile { reason } => reason,
+                    crate::engine::secrets::Status::Off => {
+                        "the keychain is turned off with VELVET_KEYCHAIN=off".to_string()
+                    }
+                    _ => "they were saved on another computer".to_string(),
+                };
+                eprintln!(
+                    "warning: {missing} secret value(s) could not be read from the keychain ({why}); requests that use them will fail"
+                );
+            });
+        }
         Ok(Self {
             path,
             data,
@@ -239,6 +256,8 @@ mod tests {
     use super::*;
 
     fn temp_file(name: &str) -> PathBuf {
+        // Keep tests out of the developer's real keychain.
+        crate::engine::secrets::init(crate::engine::secrets::Vault::disabled());
         let dir =
             std::env::temp_dir().join(format!("velvet-cli-store-{}-{}", name, std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
