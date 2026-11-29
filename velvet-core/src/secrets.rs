@@ -435,6 +435,18 @@ fn workspace_secrets(
     }
 }
 
+/// Whether `collection` still holds a secret value itself, rather than a
+/// keychain reference or a `{{variable}}`: what a save leaves when there is
+/// no keychain to put it in.
+pub fn holds_secret_values(collection: &CollectionItem) -> bool {
+    let mut copy = [collection.clone()];
+    let mut found = false;
+    collection_secrets(&mut copy, &mut |value: &mut String| {
+        found |= worth_storing(value);
+    });
+    found
+}
+
 fn collection_secrets(items: &mut [CollectionItem], f: &mut dyn FnMut(&mut String)) {
     for item in items {
         match item {

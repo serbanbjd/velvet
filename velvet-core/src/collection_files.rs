@@ -38,6 +38,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 pub const COLLECTION_FILE: &str = "collection.yaml";
+/// Why a collection with secret values isn't written to its folder.
+pub const SECRETS_WITHOUT_KEYCHAIN: &str = "This collection has secret values and there is no keychain to keep them out of its files. Velvet keeps it in its own data until there is one; or use {{variables}} from an environment for secrets.";
 pub const FOLDER_FILE: &str = "folder.yaml";
 const EXTENSION: &str = "yaml";
 
@@ -357,12 +359,24 @@ fn try_save(dir: &Path, collection: &CollectionItem) -> anyhow::Result<LinkStatu
     if !dir.join(COLLECTION_FILE).is_file() {
         return Ok(LinkStatus::Missing);
     }
-    let synced = links().get(dir).and_then(|link| link.synced.clone());
+    if crate::secrets::holds_secret_values(collection) {
+        // Without a keychain they would end up in files meant for git.
+        return Ok(LinkStatus::Error(SECRETS_WITHOUT_KEYCHAIN.into()));
+    }
+    let (synced, in_conflict) = links()
+        .get(dir)
+        .map(|link| (link.synced.clone(), link.status == LinkStatus::Conflict))
+        .unwrap_or_default();
     let on_disk = scan(dir)?;
     let files = render(collection);
     if on_disk == files {
         record(dir, files);
         return Ok(LinkStatus::Synced);
+    }
+    // Only the user ends a conflict (`keep_app_version`, or taking the
+    // folder's version).
+    if in_conflict {
+        return Ok(LinkStatus::Conflict);
     }
     if synced.as_ref() != Some(&on_disk) {
         // Changed outside Velvet. With nothing new to write, `refresh`
@@ -1125,6 +1139,24 @@ auth:
         assert!(!dir.join("Other.yaml").exists());
         assert!(!dir.join("New.yaml").exists());
 
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    #[test]
+    fn secret_values_never_reach_the_folder() {
+        let dir = temp_dir();
+        let mut original = collection(&dir);
+        link(&dir, "My API").unwrap();
+        if let CollectionItem::Folder { items, .. } = &mut original {
+            if let CollectionItem::Request(_, request) = &mut items[0] {
+                request.auth.bearer_token = "a-real-token".into();
+            }
+        }
+        assert_eq!(
+            save(&dir, &original),
+            LinkStatus::Error(SECRETS_WITHOUT_KEYCHAIN.into())
+        );
+        assert!(!dir.join("Get user.yaml").exists());
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
 

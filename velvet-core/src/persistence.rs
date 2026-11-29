@@ -792,9 +792,13 @@ mod tests {
         assert_eq!(status(&folder), LinkStatus::Conflict);
         assert!(folder.join("Pulled.yaml").is_file());
 
-        // After a restart the app still has its version, still in conflict.
+        // After a restart the app still has its version, still in conflict,
+        // and saving doesn't touch the folder until the user picks one.
         assert_eq!(read_data_file(&file).unwrap(), data);
         assert_eq!(status(&folder), LinkStatus::Conflict);
+        write_data_file(&file, &data).unwrap();
+        assert!(folder.join("Pulled.yaml").is_file());
+        assert_eq!(read_data_file(&file).unwrap(), data);
         let _ = std::fs::remove_dir_all(dir);
     }
 
