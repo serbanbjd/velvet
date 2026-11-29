@@ -99,12 +99,33 @@ fn record(dir: &Path, files: Files) {
 
 /// Reads the collection in `dir`, as it is on disk.
 pub fn load(dir: &Path) -> anyhow::Result<CollectionItem> {
+    let (item, files) = read(dir)?;
+    record(dir, files);
+    Ok(item)
+}
+
+/// A collection read again from its folder. Velvet counts the folder as
+/// synced only once the app takes it ([`Reread::accept`]): until then a
+/// save still sees the folder as changed on disk.
+pub struct Reread {
+    pub dir: PathBuf,
+    pub collection: CollectionItem,
+    files: Files,
+}
+
+impl Reread {
+    /// The collection, now that the app has it in place of its own.
+    pub fn accept(self) -> CollectionItem {
+        record(&self.dir, self.files);
+        self.collection
+    }
+}
+
+/// Reads the collection in `dir` without counting it as synced.
+fn read(dir: &Path) -> anyhow::Result<(CollectionItem, Files)> {
     let result = scan(dir).and_then(|files| Ok((parse(&files, dir)?, files)));
     match result {
-        Ok((item, files)) => {
-            record(dir, files);
-            Ok(item)
-        }
+        Ok(read) => Ok(read),
         Err(e) => {
             let status = if dir.join(COLLECTION_FILE).is_file() {
                 LinkStatus::Error(e.to_string())
@@ -119,7 +140,7 @@ pub fn load(dir: &Path) -> anyhow::Result<CollectionItem> {
 
 /// The folder's collection if it changed on disk since Velvet last read or
 /// wrote it, and the app has no changes of its own waiting there.
-pub fn refresh(dir: &Path) -> Option<CollectionItem> {
+pub fn refresh(dir: &Path) -> Option<Reread> {
     let (synced, status, placeholder) = {
         let links = links();
         let link = links.get(dir)?;
@@ -138,7 +159,24 @@ pub fn refresh(dir: &Path) -> Option<CollectionItem> {
         set_status(dir, LinkStatus::Missing);
         return None;
     }
-    load(dir).ok()
+    reread_raw(dir).ok()
+}
+
+fn reread_raw(dir: &Path) -> anyhow::Result<Reread> {
+    let (collection, files) = read(dir)?;
+    Ok(Reread {
+        dir: dir.to_path_buf(),
+        collection,
+        files,
+    })
+}
+
+/// Reads the collection in `dir` again, with its secrets resolved, e.g. to
+/// take the folder's version in a conflict.
+pub fn reread(dir: &Path) -> anyhow::Result<Reread> {
+    let mut reread = reread_raw(dir)?;
+    reread.collection = open_secrets(reread.collection);
+    Ok(reread)
 }
 
 /// Resolves a [`LinkStatus::Conflict`] for the app's version: the next
@@ -611,9 +649,13 @@ pub fn linked_dir(collection: &CollectionItem) -> Option<&Path> {
 
 /// Reads again the linked collections in `dirs` that changed on disk, with
 /// their secrets resolved. Blocks on the disk and the keychain.
-pub fn read_changed(dirs: &[PathBuf]) -> Vec<(PathBuf, CollectionItem)> {
+pub fn read_changed(dirs: &[PathBuf]) -> Vec<Reread> {
     dirs.iter()
-        .filter_map(|dir| Some((dir.clone(), open_secrets(refresh(dir)?))))
+        .filter_map(|dir| {
+            let mut reread = refresh(dir)?;
+            reread.collection = open_secrets(reread.collection);
+            Some(reread)
+        })
         .collect()
 }
 
@@ -632,19 +674,21 @@ fn open_secrets(collection: CollectionItem) -> CollectionItem {
     data.collections.remove(0)
 }
 
-/// Puts `loaded`, read again from `dir`, in place of the collection linked
-/// to `dir`, keeping its local values. Tabs on requests that are gone
+/// Puts a collection read again from its folder in place of the one linked
+/// to that folder, keeping its local values. Tabs on requests that are gone
 /// become drafts.
 pub fn apply_changed(
     collections: &mut [CollectionItem],
     tabs: &mut [crate::models::Tab],
-    dir: &Path,
-    loaded: CollectionItem,
+    reread: Reread,
 ) {
-    let Some(slot) = collections.iter_mut().find(|c| linked_dir(c) == Some(dir)) else {
+    let Some(slot) = collections
+        .iter_mut()
+        .find(|c| linked_dir(c) == Some(&reread.dir))
+    else {
         return;
     };
-    *slot = with_local_values(loaded, slot);
+    *slot = with_local_values(reread.accept(), slot);
     crate::collections::ensure_ids(collections);
     crate::collections::detach_missing_tabs(collections, tabs);
 }
@@ -1048,7 +1092,7 @@ auth:
         assert!(!dir.join("Get user.yaml").exists());
         assert!(!dir.join("Users - admin").exists());
         assert_eq!(load(&dir).unwrap(), without_local_values(original.clone()));
-        assert_eq!(refresh(&dir), None);
+        assert!(refresh(&dir).is_none());
 
         // A teammate's change comes in with a pull.
         std::fs::write(dir.join("New.yaml"), "method: GET\nurl: https://new\n").unwrap();
@@ -1056,6 +1100,10 @@ auth:
         assert_eq!(save(&dir, &original), LinkStatus::Synced);
         assert!(dir.join("New.yaml").is_file());
         let pulled = refresh(&dir).expect("the change on disk");
+        // Read but not taken yet: a save still sees the change on disk.
+        assert_eq!(save(&dir, &original), LinkStatus::Synced);
+        assert!(dir.join("New.yaml").is_file());
+        let pulled = pulled.accept();
         let CollectionItem::Folder { items, .. } = &pulled else {
             panic!()
         };
@@ -1065,7 +1113,7 @@ auth:
         std::fs::write(dir.join("Other.yaml"), "method: GET\n").unwrap();
         assert_eq!(save(&dir, &original), LinkStatus::Conflict);
         assert!(dir.join("Other.yaml").is_file());
-        assert_eq!(refresh(&dir), None);
+        assert!(refresh(&dir).is_none());
         keep_app_version(&dir);
         assert_eq!(save(&dir, &original), LinkStatus::Synced);
         assert!(!dir.join("Other.yaml").exists());
