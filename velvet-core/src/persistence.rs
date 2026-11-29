@@ -1,11 +1,15 @@
 //! Where Velvet keeps its data, and saving it safely.
 //!
-//! Everything lives in one `app_data.json`. Its folder defaults to the
-//! platform data directory and can be moved (e.g. into a synced or backed-up
-//! folder); the choice is kept in `settings.json` in the config directory so
-//! it survives the data moving. Each launch snapshots the file into
-//! `backups/`, and a file that fails to parse is set aside instead of being
-//! overwritten.
+//! `app_data.json` holds the app's own state (window, theme, network
+//! settings, which workspace is open) and lists the workspaces; each
+//! workspace's collections, environments, history and tabs are in
+//! `workspaces/<id>.json` next to it. Files written before this layout kept
+//! everything in `app_data.json`; they still load, and the next save splits
+//! them. The folder defaults to the platform data directory and can be moved
+//! (e.g. into a synced or backed-up folder); the choice is kept in
+//! `settings.json` in the config directory so it survives the data moving.
+//! Each launch snapshots the data into `backups/` as one file, and a file
+//! that fails to parse is set aside instead of being overwritten.
 
 use crate::models::AppData;
 use once_cell::sync::Lazy;
@@ -13,6 +17,20 @@ use std::path::{Path, PathBuf};
 use std::sync::RwLock;
 
 pub const DATA_FILE_NAME: &str = "app_data.json";
+pub const WORKSPACES_DIR_NAME: &str = "workspaces";
+/// `format` in an `app_data.json` that lists its workspaces' files.
+const SPLIT_FORMAT: u64 = 2;
+/// The fields of [`AppData`] that belong to the open workspace, with the
+/// names they have in a workspace file.
+const ACTIVE_WORKSPACE_FIELDS: [(&str, &str); 7] = [
+    ("active_workspace_name", "name"),
+    ("collections", "collections"),
+    ("environments", "environments"),
+    ("history", "history"),
+    ("tabs", "tabs"),
+    ("active_tab_id", "active_tab_id"),
+    ("next_tab_id", "next_tab_id"),
+];
 const BACKUP_DIR_NAME: &str = "backups";
 const BACKUPS_KEPT: usize = 10;
 
@@ -69,12 +87,162 @@ pub fn has_app_data(dir: &Path) -> bool {
     dir.join(DATA_FILE_NAME).is_file()
 }
 
-/// Reads and parses the data file in `dir`.
+/// Reads and parses the data in `dir`.
 pub fn load_app_data_from(dir: &Path) -> anyhow::Result<AppData> {
-    let text = std::fs::read_to_string(dir.join(DATA_FILE_NAME))?;
-    let mut data: AppData = serde_json::from_str(&text)?;
+    let mut data = read_data_file(&dir.join(DATA_FILE_NAME))?;
     data.upgrade_ids();
     Ok(data)
+}
+
+/// Reads `data_file` (an `app_data.json`) and the workspace files it lists,
+/// as they are on disk. Fails if any of them is missing or doesn't parse.
+pub fn read_data_file(data_file: &Path) -> anyhow::Result<AppData> {
+    let text = std::fs::read_to_string(data_file)?;
+    let mut value: serde_json::Value = serde_json::from_str(&text)?;
+    if value.get("format").and_then(|f| f.as_u64()) == Some(SPLIT_FORMAT) {
+        join_workspaces(&mut value, &workspaces_dir(data_file))?;
+    }
+    Ok(serde_json::from_value(value)?)
+}
+
+fn workspaces_dir(data_file: &Path) -> PathBuf {
+    data_file
+        .parent()
+        .unwrap_or(Path::new("."))
+        .join(WORKSPACES_DIR_NAME)
+}
+
+/// The file of workspace `id`, which must be a plain name: it comes from a
+/// file that could have been edited by hand.
+fn workspace_file(dir: &Path, id: &str) -> anyhow::Result<PathBuf> {
+    let plain = !id.is_empty()
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    anyhow::ensure!(plain, "workspace id {id:?} can't be a file name");
+    Ok(dir.join(format!("{id}.json")))
+}
+
+/// Turns a split `app_data.json` value back into the single-file shape
+/// [`AppData`] reads, pulling in each listed workspace file.
+fn join_workspaces(value: &mut serde_json::Value, dir: &Path) -> anyhow::Result<()> {
+    use serde_json::Value;
+    let index = value
+        .as_object_mut()
+        .ok_or_else(|| anyhow::anyhow!("app_data.json is not an object"))?;
+    let ids: Vec<String> = match index.remove("workspaces") {
+        Some(Value::Array(ids)) => ids
+            .into_iter()
+            .filter_map(|id| id.as_str().map(str::to_string))
+            .collect(),
+        _ => anyhow::bail!("app_data.json doesn't list its workspaces"),
+    };
+    index.remove("format");
+    let active = index
+        .get("active_workspace_id")
+        .and_then(|id| id.as_str())
+        .map(str::to_string);
+    let mut others = Vec::new();
+    for id in ids {
+        let path = workspace_file(dir, &id)?;
+        let text = std::fs::read_to_string(&path)
+            .map_err(|e| anyhow::anyhow!("could not read {}: {e}", path.display()))?;
+        let mut workspace: Value = serde_json::from_str(&text)
+            .map_err(|e| anyhow::anyhow!("{} is not valid JSON: {e}", path.display()))?;
+        let fields = workspace
+            .as_object_mut()
+            .ok_or_else(|| anyhow::anyhow!("{} is not an object", path.display()))?;
+        fields.insert("id".into(), Value::String(id.clone()));
+        if Some(&id) == active.as_ref() {
+            for (top, inner) in ACTIVE_WORKSPACE_FIELDS {
+                if let Some(field) = fields.remove(inner) {
+                    index.insert(top.into(), field);
+                }
+            }
+        } else {
+            others.push(workspace);
+        }
+    }
+    index.insert("other_workspaces".into(), Value::Array(others));
+    // Required by the single-file shape; a missing active workspace file
+    // would have failed above.
+    for field in ["collections", "environments", "history"] {
+        index.entry(field).or_insert_with(|| Value::Array(vec![]));
+    }
+    Ok(())
+}
+
+/// Splits the single-file value of `data` into the `app_data.json` value
+/// and one value per workspace file, by id.
+fn split_workspaces(
+    mut value: serde_json::Value,
+) -> (serde_json::Value, Vec<(String, serde_json::Value)>) {
+    use serde_json::{Map, Value};
+    let Some(index) = value.as_object_mut() else {
+        return (value, vec![]);
+    };
+    let mut active = Map::new();
+    let active_id = index
+        .get("active_workspace_id")
+        .cloned()
+        .unwrap_or(Value::Null);
+    active.insert("id".into(), active_id.clone());
+    for (top, inner) in ACTIVE_WORKSPACE_FIELDS {
+        if let Some(field) = index.remove(top) {
+            active.insert(inner.into(), field);
+        }
+    }
+    let mut workspaces = vec![Value::Object(active)];
+    if let Some(Value::Array(others)) = index.remove("other_workspaces") {
+        workspaces.extend(others);
+    }
+    let mut files = Vec::new();
+    for mut workspace in workspaces {
+        let Some(id) = workspace
+            .as_object_mut()
+            .and_then(|w| w.remove("id"))
+            .and_then(|id| id.as_str().map(str::to_string))
+        else {
+            continue;
+        };
+        files.push((id, workspace));
+    }
+    index.insert("format".into(), Value::from(SPLIT_FORMAT));
+    index.insert(
+        "workspaces".into(),
+        Value::Array(
+            files
+                .iter()
+                .map(|(id, _)| Value::String(id.clone()))
+                .collect(),
+        ),
+    );
+    (value, files)
+}
+
+/// Writes `data` to `data_file` and its workspace files. Workspace files
+/// go first and `app_data.json` last, so it never lists a file that isn't
+/// written yet; unchanged files aren't rewritten, which keeps sync tools
+/// and version control quiet. Workspace files are never deleted here.
+pub fn write_data_file(data_file: &Path, data: &AppData) -> anyhow::Result<()> {
+    let (index, workspaces) = split_workspaces(app_data_value(data)?);
+    let dir = workspaces_dir(data_file);
+    if !workspaces.is_empty() {
+        std::fs::create_dir_all(&dir)?;
+    }
+    for (id, workspace) in workspaces {
+        let path = workspace_file(&dir, &id)?;
+        write_if_changed(&path, serde_json::to_string_pretty(&workspace)?.as_bytes())?;
+    }
+    write_if_changed(data_file, serde_json::to_string_pretty(&index)?.as_bytes())?;
+    Ok(())
+}
+
+fn write_if_changed(path: &Path, contents: &[u8]) -> std::io::Result<()> {
+    if std::fs::read(path).is_ok_and(|old| old == contents) {
+        return Ok(());
+    }
+    write_atomically(path, contents)
 }
 
 /// Points Velvet at `dir` from now on. With `data = Some(..)` the current
@@ -87,7 +255,7 @@ pub fn set_data_dir(dir: &Path, data: Option<&AppData>) -> anyhow::Result<()> {
         if has_app_data(dir) {
             snapshot(&dir.join(DATA_FILE_NAME))?;
         }
-        write_atomically(&dir.join(DATA_FILE_NAME), app_data_json(data)?.as_bytes())?;
+        write_data_file(&dir.join(DATA_FILE_NAME), data)?;
     }
     let settings_path = settings_file_path()
         .ok_or_else(|| anyhow::anyhow!("No config directory on this system"))?;
@@ -127,18 +295,26 @@ fn unix_seconds() -> u64 {
         .unwrap_or_default()
 }
 
-/// Copies the data file into `backups/app_data-<unix time>.json` and prunes
-/// all but the newest [`BACKUPS_KEPT`].
+/// Saves the data as one file, `backups/app_data-<unix time>.json` (the
+/// single-file layout, which loads like any `app_data.json`), and prunes
+/// all but the newest [`BACKUPS_KEPT`]. Data that can't be read is copied
+/// as it is.
 fn snapshot(data_file: &Path) -> std::io::Result<()> {
     let Some(dir) = data_file.parent() else {
         return Ok(());
     };
     let backups = dir.join(BACKUP_DIR_NAME);
     std::fs::create_dir_all(&backups)?;
-    std::fs::copy(
-        data_file,
-        backups.join(format!("app_data-{:012}.json", unix_seconds())),
-    )?;
+    let backup = backups.join(format!("app_data-{:012}.json", unix_seconds()));
+    match read_data_file(data_file)
+        .ok()
+        .and_then(|data| serde_json::to_string_pretty(&data).ok())
+    {
+        Some(whole) => std::fs::write(&backup, whole)?,
+        None => {
+            std::fs::copy(data_file, &backup)?;
+        }
+    }
     prune_backups(&backups, BACKUPS_KEPT)
 }
 
@@ -173,10 +349,10 @@ pub fn load_app_data() -> AppData {
     let Some(path) = get_app_data_file_path() else {
         return AppData::default();
     };
-    let Ok(text) = std::fs::read_to_string(&path) else {
+    if !path.exists() {
         return AppData::default();
-    };
-    match serde_json::from_str::<AppData>(&text) {
+    }
+    match read_data_file(&path) {
         Ok(mut app_data) => {
             STARTUP_BACKUP.call_once(|| {
                 let _ = snapshot(&path);
@@ -216,6 +392,10 @@ fn truncate_history_body(body: &mut String) -> bool {
 /// responses cut (see [`HISTORY_BODY_SAVE_LIMIT`]). The data in memory keeps
 /// the full responses until the app quits.
 pub fn app_data_json(data: &AppData) -> serde_json::Result<String> {
+    serde_json::to_string_pretty(&app_data_value(data)?)
+}
+
+fn app_data_value(data: &AppData) -> serde_json::Result<serde_json::Value> {
     let mut value = serde_json::to_value(data)?;
     trim_history(value.get_mut("history"));
     // Other workspaces are stored whole, each with its own history.
@@ -227,7 +407,7 @@ pub fn app_data_json(data: &AppData) -> serde_json::Result<String> {
             trim_history(workspace.get_mut("history"));
         }
     }
-    serde_json::to_string_pretty(&value)
+    Ok(value)
 }
 
 fn trim_history(history: Option<&mut serde_json::Value>) {
@@ -250,9 +430,7 @@ fn trim_history(history: Option<&mut serde_json::Value>) {
 /// Saves to a path captured earlier, so a save queued before the data
 /// folder changed doesn't land in the new folder.
 pub fn save_app_data_to(path: &Path, data: &AppData) {
-    if let Ok(json) = app_data_json(data) {
-        let _ = write_atomically(path, json.as_bytes());
-    }
+    let _ = write_data_file(path, data);
 }
 
 /// Writes `contents` to a sibling temp file, flushes it, then renames it over
@@ -375,5 +553,120 @@ mod tests {
         assert!(body(&saved.other_workspaces[0].history[0]).ends_with(TRUNCATED_NOTE));
         // The data in memory is untouched.
         assert!(body(&data.history[0]).len() > HISTORY_BODY_SAVE_LIMIT);
+    }
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "velvet-split-{name}-{}-{}",
+            std::process::id(),
+            crate::collections::new_id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn two_workspaces() -> AppData {
+        use crate::models::{Environment, WorkspaceEntry};
+        AppData {
+            active_workspace_id: "w1".into(),
+            active_workspace_name: "Work".into(),
+            environments: vec![Environment::new("Dev")],
+            next_tab_id: 3,
+            other_workspaces: vec![WorkspaceEntry {
+                id: "w2".into(),
+                name: "Home".into(),
+                collections: vec![],
+                environments: vec![Environment::new("Prod")],
+                history: vec![],
+                tabs: vec![],
+                active_tab_id: 0,
+                next_tab_id: 1,
+                selected_env_index: Some(0),
+            }],
+            ..AppData::default()
+        }
+    }
+
+    #[test]
+    fn each_workspace_gets_its_own_file() {
+        let dir = temp_dir("roundtrip");
+        let file = dir.join(DATA_FILE_NAME);
+        let data = two_workspaces();
+        write_data_file(&file, &data).unwrap();
+
+        let index: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(index["format"], 2);
+        assert_eq!(index["workspaces"], serde_json::json!(["w1", "w2"]));
+        assert!(index.get("environments").is_none());
+        let w2 = std::fs::read_to_string(dir.join("workspaces/w2.json")).unwrap();
+        assert!(w2.contains("Prod") && !w2.contains("\"id\""));
+
+        assert_eq!(read_data_file(&file).unwrap(), data);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn single_file_data_still_loads_and_is_split_on_save() {
+        let dir = temp_dir("legacy");
+        let file = dir.join(DATA_FILE_NAME);
+        let data = two_workspaces();
+        std::fs::write(&file, serde_json::to_string(&data).unwrap()).unwrap();
+        assert_eq!(read_data_file(&file).unwrap(), data);
+
+        write_data_file(&file, &data).unwrap();
+        assert!(dir.join("workspaces/w1.json").is_file());
+        assert_eq!(read_data_file(&file).unwrap(), data);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn unchanged_workspace_files_are_left_alone() {
+        let dir = temp_dir("unchanged");
+        let file = dir.join(DATA_FILE_NAME);
+        let mut data = two_workspaces();
+        write_data_file(&file, &data).unwrap();
+        let w2 = dir.join("workspaces/w2.json");
+        let before = std::fs::metadata(&w2).unwrap().modified().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        data.environments
+            .push(crate::models::Environment::new("Staging"));
+        write_data_file(&file, &data).unwrap();
+        assert_eq!(std::fs::metadata(&w2).unwrap().modified().unwrap(), before);
+        assert_eq!(read_data_file(&file).unwrap(), data);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_missing_workspace_file_or_a_bad_id_is_an_error() {
+        let dir = temp_dir("missing");
+        let file = dir.join(DATA_FILE_NAME);
+        write_data_file(&file, &two_workspaces()).unwrap();
+        std::fs::remove_file(dir.join("workspaces/w2.json")).unwrap();
+        let err = read_data_file(&file).unwrap_err().to_string();
+        assert!(err.contains("w2.json"), "{err}");
+
+        std::fs::write(&file, r#"{"format":2,"workspaces":["../../etc/x"],"active_workspace_id":"x","window_state":null}"#).unwrap();
+        assert!(read_data_file(&file).is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn backups_hold_all_workspaces_in_one_file() {
+        let dir = temp_dir("backup");
+        let file = dir.join(DATA_FILE_NAME);
+        let data = two_workspaces();
+        write_data_file(&file, &data).unwrap();
+        snapshot(&file).unwrap();
+        let backup = std::fs::read_dir(dir.join(BACKUP_DIR_NAME))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let restored: AppData =
+            serde_json::from_str(&std::fs::read_to_string(backup).unwrap()).unwrap();
+        assert_eq!(restored, data);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
