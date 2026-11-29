@@ -828,6 +828,15 @@ fn execute(
     env: Option<Environment>,
     network: &engine::network::NetworkSettings,
 ) -> Result<ResponseData> {
+    // A secret the keychain couldn't give back is still a reference; sending
+    // it would only get a confusing 401.
+    let used = serde_json::to_string(&(&request.auth, &env))?;
+    if used.contains(engine::secrets::REFERENCE_PREFIX) {
+        bail!(
+            "this request uses a secret that could not be read from the keychain; \
+             open Velvet on this computer and re-enter it, or run where the keychain is available"
+        );
+    }
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;

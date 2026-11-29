@@ -88,7 +88,16 @@ impl Store {
         };
         let mut data: AppData = data;
         data.upgrade_ids();
-        crate::engine::secrets::vault().open(&mut data);
+        let missing = crate::engine::secrets::vault().open(&mut data);
+        if missing > 0 {
+            let why = match crate::engine::secrets::status() {
+                crate::engine::secrets::Status::InFile { reason } => reason,
+                _ => "they are not in this keychain".to_string(),
+            };
+            eprintln!(
+                "warning: {missing} secret value(s) could not be read from the keychain ({why}); requests that use them will fail"
+            );
+        }
         Ok(Self {
             path,
             data,
