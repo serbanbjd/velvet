@@ -1,8 +1,10 @@
 use dioxus::desktop::muda::accelerator::{Accelerator, Code, CMD_OR_CTRL};
 use dioxus::desktop::muda::{Menu, MenuItem, PredefinedMenuItem, Submenu};
 use dioxus::prelude::*;
+use std::sync::atomic::Ordering;
 
 mod cli_install;
+mod collection_sync;
 mod components;
 // The engine lives in its own crate; `crate::engine::...` paths resolve here.
 use velvet_core as engine;
@@ -246,6 +248,7 @@ fn App() -> Element {
         }
     });
     use_context_provider(|| workspace);
+    collection_sync::use_collection_sync(app_data, workspace);
 
     dioxus::desktop::use_muda_event_handler(move |event| {
         if event.id().0 == CLOSE_TAB_MENU_ID {
@@ -337,6 +340,7 @@ fn App() -> Element {
         let live_control = live_control.clone();
         let generation = pending_saves.get() + 1;
         pending_saves.set(generation);
+        let queued = collection_sync::SAVE_QUEUED.fetch_add(1, Ordering::SeqCst) + 1;
         let pending_saves = pending_saves.clone();
         spawn(async move {
             tokio::time::sleep(std::time::Duration::from_millis(500)).await;
@@ -344,6 +348,7 @@ fn App() -> Element {
                 return;
             }
             if !live_control.window_may_save() {
+                collection_sync::SAVE_WRITTEN.fetch_max(queued, Ordering::SeqCst);
                 return;
             }
             // A CLI change applied since the snapshot is already on disk;
@@ -367,6 +372,7 @@ fn App() -> Element {
                 }
             })
             .await;
+            collection_sync::SAVE_WRITTEN.fetch_max(queued, Ordering::SeqCst);
         });
     });
 

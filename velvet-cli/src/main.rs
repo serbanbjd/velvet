@@ -21,11 +21,11 @@ mod tree;
 
 use anyhow::{anyhow, bail, Context, Result};
 use clap::{Parser, Subcommand};
-use engine::collections;
 use engine::models::{
     ApiKeyLocation, AuthConfig, AuthType, CollectionItem, EnvVariable, Environment, RequestState,
     ResponseData,
 };
+use engine::{collection_files, collections};
 use request_spec::RequestArgs;
 use serde_json::{json, Value};
 use std::path::PathBuf;
@@ -62,7 +62,7 @@ enum Command {
     List { path: Option<String> },
     /// Print a saved request as JSON
     Show { path: String },
-    /// Create a collection (a top-level folder)
+    /// Create a collection (a top-level folder), or keep one as a folder of files
     #[command(subcommand)]
     Collection(CollectionCommand),
     /// Create folders inside a collection
@@ -146,6 +146,19 @@ enum CollectionCommand {
         name: String,
         #[command(flatten)]
         auth: AuthArgs,
+    },
+    /// Add the collection kept in a folder of YAML files (e.g. in a git repo)
+    Open {
+        dir: PathBuf,
+    },
+    /// Keep a collection as a folder of YAML files from now on; DIR must not exist or be empty
+    Link {
+        name: String,
+        dir: PathBuf,
+    },
+    /// Keep a collection in Velvet's own data again; its folder stays on disk
+    Unlink {
+        name: String,
     },
 }
 
@@ -412,6 +425,51 @@ fn run(cli: Cli) -> Result<i32> {
         }
         Command::Collection(CollectionCommand::Create { name }) => {
             create_folder(&mut store, ws_name.as_deref(), &name, out)?;
+        }
+        Command::Collection(CollectionCommand::Open { dir }) => {
+            let dir = std::path::absolute(&dir)?;
+            let ws = store.workspace(ws_name.as_deref())?;
+            if collection_files::linked_dirs(ws.collections).contains(&dir) {
+                bail!("{} is already open", dir.display());
+            }
+            let collection = collection_files::open(&dir)
+                .map_err(|e| anyhow!("could not open {}: {e}", dir.display()))?;
+            let name = collections::item_name(&collection).to_string();
+            ws.collections.push(collection);
+            collections::ensure_ids(ws.collections);
+            store.save()?;
+            emit(out, json!({ "collection": name, "path": dir }), || {
+                say!("Opened {} from {}", name, dir.display())
+            });
+        }
+        Command::Collection(CollectionCommand::Link { name, dir }) => {
+            let dir = std::path::absolute(&dir)?;
+            let ws = store.workspace(ws_name.as_deref())?;
+            let path = tree::collection_path_mut(ws.collections, &name)?;
+            if let Some(current) = path {
+                bail!("'{}' is already kept in {}", name, current);
+            }
+            collection_files::link(&dir, &name)?;
+            *path = Some(dir.to_string_lossy().into_owned());
+            store.save()?;
+            emit(out, json!({ "collection": name, "path": dir }), || {
+                say!("{} is now kept in {}", name, dir.display())
+            });
+        }
+        Command::Collection(CollectionCommand::Unlink { name }) => {
+            let ws = store.workspace(ws_name.as_deref())?;
+            let path = tree::collection_path_mut(ws.collections, &name)?;
+            let Some(dir) = path.take() else {
+                bail!("'{}' isn't kept in a folder", name);
+            };
+            store.save()?;
+            emit(out, json!({ "collection": name, "path": dir }), || {
+                say!(
+                    "{} is kept in Velvet's data again; {} is left as it is",
+                    name,
+                    dir
+                )
+            });
         }
         Command::Collection(CollectionCommand::Show { name, reveal }) => {
             let ws = store.workspace(ws_name.as_deref())?;

@@ -94,6 +94,20 @@ pub fn collection_auth_mut<'a>(
         .ok_or_else(|| anyhow!("no collection named '{}'", name))
 }
 
+/// Where the collection `name` is kept as a folder of files, if it is.
+pub fn collection_path_mut<'a>(
+    items: &'a mut [CollectionItem],
+    name: &str,
+) -> Result<&'a mut Option<String>> {
+    items
+        .iter_mut()
+        .find_map(|item| match item {
+            CollectionItem::Folder { name: n, path, .. } if n == name => Some(path),
+            _ => None,
+        })
+        .ok_or_else(|| anyhow!("no collection named '{}'", name))
+}
+
 /// The auth a request saved at `path` is sent with: its own, or its
 /// collection's when it inherits (like the app's `variables::request_auth`).
 pub fn effective_auth(
