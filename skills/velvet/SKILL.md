@@ -89,7 +89,7 @@ Add `--json` to any command for machine-readable output. Errors go to stderr
 | `collection show / set / unset <name> ...` | Collection variables and auth |
 | `collection auth <name> --bearer T / --basic u:p / --api-key name=v [--api-key-in-query] / --none` | Auth its requests inherit |
 | `collection open <dir>` | Add a collection kept as a folder of YAML files (e.g. in a git repo) |
-| `collection link <name> <dir>` / `collection unlink <name>` | Keep a collection in a folder of YAML files from now on, or stop (`open` and `link` need the app closed; in the app use its sidebar) |
+| `collection link <name> <dir>` / `collection unlink <name>` | Keep a collection in a folder of YAML files from now on, or stop (all three need the app closed; in the app use its sidebar) |
 | `request auth <path> --inherit / --bearer T / --basic u:p / --api-key name=v [--api-key-in-query] / --none` | One request's auth |
 | `request add <path> --url ... [--force]` | Save without sending |
 | `send --url ... [--save-as <path>] [--force]` | Send now, optionally save |

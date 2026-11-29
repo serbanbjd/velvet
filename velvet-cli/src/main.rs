@@ -467,6 +467,10 @@ fn run(cli: Cli) -> Result<i32> {
             });
         }
         Command::Collection(CollectionCommand::Unlink { name }) => {
+            if store.is_live() {
+                // Only the app knows whether it could read the folder.
+                bail!("Velvet is open: use \"Stop Syncing Folder\" in its sidebar instead");
+            }
             let ws = store.workspace(ws_name.as_deref())?;
             let path = tree::collection_path_mut(ws.collections, &name)?;
             let Some(current) = path.clone() else {
