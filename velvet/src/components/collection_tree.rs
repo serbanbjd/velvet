@@ -377,11 +377,12 @@ pub fn CollectionEntry(
                                                 onclick: move |e| {
                                                     e.stop_propagation();
                                                     menu_open_collection.set(None);
-                                                    if let Some(dir) = linked_for_keep.clone() {
-                                                        collection_files::keep_app_version(&dir);
+                                                    let Some(dir) = linked_for_keep.clone() else { return };
+                                                    spawn(async move {
+                                                        let _ = tokio::task::spawn_blocking(move || collection_files::keep_app_version(&dir)).await;
                                                         // Save again so the folder gets this version now.
                                                         app_data.write();
-                                                    }
+                                                    });
                                                 },
                                                 SaveIcon { size: 14 }
                                                 "Keep Velvet's Version"
@@ -425,6 +426,7 @@ pub fn CollectionEntry(
                                                 FolderOpen { size: 14 }
                                                 "Show Folder"
                                             }
+                                            if !collection_files::is_placeholder(&dir) {
                                             button {
                                                 class: theme::MENU_ITEM,
                                                 title: "Keep this collection in Velvet's own data only. The folder stays on disk.",
@@ -437,6 +439,7 @@ pub fn CollectionEntry(
                                                 },
                                                 X { size: 14 }
                                                 "Stop Syncing Folder"
+                                            }
                                             }
                                         } else {
                                             button {

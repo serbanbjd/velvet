@@ -469,9 +469,17 @@ fn run(cli: Cli) -> Result<i32> {
         Command::Collection(CollectionCommand::Unlink { name }) => {
             let ws = store.workspace(ws_name.as_deref())?;
             let path = tree::collection_path_mut(ws.collections, &name)?;
-            let Some(dir) = path.take() else {
+            let Some(current) = path.clone() else {
                 bail!("'{}' isn't kept in a folder", name);
             };
+            if collection_files::is_placeholder(std::path::Path::new(&current)) {
+                bail!(
+                    "{} couldn't be read, so Velvet has none of '{}' to keep; fix or restore the folder first",
+                    current,
+                    name
+                );
+            }
+            let dir = path.take().unwrap_or_default();
             store.save()?;
             emit(out, json!({ "collection": name, "path": dir }), || {
                 say!(
