@@ -145,6 +145,8 @@ struct VaultState {
     /// Set once the store has failed; secrets then stay in the file.
     failed: Option<String>,
     used: bool,
+    /// Entries the last [`Vault::seal`] put references to in the data.
+    sealed: HashSet<String>,
     /// Whether a keychain call has worked yet. Until one has, the status
     /// doesn't claim that secrets are kept there.
     reached: bool,
@@ -225,8 +227,9 @@ impl Vault {
     }
 
     /// The data as it should be written: a copy of `data` with each secret
-    /// value replaced by a reference to its keychain entry. Entries this
-    /// vault wrote or read earlier that the data no longer uses are deleted.
+    /// value replaced by a reference to its keychain entry. Nothing is
+    /// deleted here: once the sealed data is on disk, call
+    /// [`Vault::release_unused`].
     pub fn seal(&self, data: &AppData) -> AppData {
         let mut sealed = data.clone();
         let Some(store) = &self.store else {
@@ -286,10 +289,22 @@ impl Vault {
             .into_iter()
             .map(|(value, id)| (id, value))
             .collect();
+        state.sealed = used;
+        sealed
+    }
+
+    /// Deletes the entries this vault wrote since the last [`Vault::open`]
+    /// that the last sealed data no longer uses. Call it only after that
+    /// data is written, so the file on disk never points at a deleted entry.
+    pub fn release_unused(&self) {
+        let Some(store) = &self.store else {
+            return;
+        };
+        let mut state = self.lock();
         let stale: Vec<String> = state
             .fresh
             .iter()
-            .filter(|id| !used.contains(*id))
+            .filter(|id| !state.sealed.contains(*id))
             .cloned()
             .collect();
         for id in stale {
@@ -298,7 +313,6 @@ impl Vault {
                 state.fresh.remove(&id);
             }
         }
-        sealed
     }
 
     /// Replaces references in data read from the file with their values.
@@ -558,6 +572,9 @@ mod tests {
 
         data.environments[0].variables[1].initial_value = "changed".into();
         vault.seal(&data);
+        // The old entry stays until the data that dropped it is written.
+        assert_eq!(store.len(), 3);
+        vault.release_unused();
         assert_eq!(store.len(), 2);
         assert!(!store.0.lock().unwrap().values().any(|v| v == "hunter2"));
     }
