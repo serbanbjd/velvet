@@ -52,7 +52,8 @@ pub fn use_collection_sync(mut app_data: Signal<AppData>, mut workspace: Signal<
             if dirs.is_empty() {
                 continue;
             }
-            if SAVE_QUEUED.load(Ordering::SeqCst) != SAVE_WRITTEN.load(Ordering::SeqCst) {
+            let queued = SAVE_QUEUED.load(Ordering::SeqCst);
+            if queued != SAVE_WRITTEN.load(Ordering::SeqCst) {
                 continue;
             }
             let Ok(changed) =
@@ -60,13 +61,14 @@ pub fn use_collection_sync(mut app_data: Signal<AppData>, mut workspace: Signal<
             else {
                 continue;
             };
-            // A change made while the folders were read wins over them.
-            // Dropped rereads aren't counted as synced, so the save that
-            // change queued finds the folders changed and won't overwrite
-            // them.
-            if !changed.is_empty()
-                && SAVE_QUEUED.load(Ordering::SeqCst) == SAVE_WRITTEN.load(Ordering::SeqCst)
-            {
+            // A change made while the folders were read, even one already
+            // saved, wins over them. Dropped rereads aren't counted as
+            // synced, so that save found the folders changed and didn't
+            // overwrite them: the next poll reads them again, or the
+            // collection shows the conflict.
+            let unchanged = SAVE_QUEUED.load(Ordering::SeqCst) == queued
+                && SAVE_WRITTEN.load(Ordering::SeqCst) == queued;
+            if !changed.is_empty() && unchanged {
                 let mut data = app_data.write();
                 let mut ws = workspace.write();
                 for reread in changed {
