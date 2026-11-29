@@ -1,6 +1,9 @@
+use crate::collection_sync::{save_collection_as_folder, LinkStatuses};
+use crate::engine::collection_files::{self, LinkStatus};
 use crate::engine::collections::{duplicate_item, rename_item_and_tabs, replace_collection};
 use crate::engine::models::{AppData, AppView, CollectionItem, Workspace};
 use crate::engine::openapi::parse_openapi;
+use crate::engine::persistence::reveal_in_file_manager;
 use crate::icons::*;
 use crate::theme;
 use dioxus::prelude::*;
@@ -53,13 +56,54 @@ pub fn CollectionEntry(
         mut rename_value,
         mut move_target,
     } = use_context::<TreeState>();
+    let statuses = use_context::<LinkStatuses>();
     match item {
         CollectionItem::Folder {
             name: folder_name,
             items: folder_items,
             source_url,
+            path: folder_path,
             ..
         } => {
+            let linked = folder_path
+                .filter(|_| root_idx.is_some())
+                .map(std::path::PathBuf::from);
+            let link_status = linked.as_deref().map(|dir| statuses.get(dir));
+            let link_badge: Element = match (&linked, &link_status) {
+                (Some(dir), Some(LinkStatus::Conflict)) => rsx! {
+                    span {
+                        class: "shrink-0 text-amber-400",
+                        title: "Changed in Velvet and in {dir.display()}. Velvet isn't saving to the folder until you pick a version in this menu.",
+                        AlertCircle { size: 13 }
+                    }
+                },
+                (Some(dir), Some(LinkStatus::Missing)) => rsx! {
+                    span {
+                        class: "shrink-0 text-slate-600",
+                        title: "{dir.display()} isn't there. Velvet saves to it again once it is back.",
+                        FolderSync { size: 13 }
+                    }
+                },
+                (Some(dir), Some(LinkStatus::Error(error))) => rsx! {
+                    span {
+                        class: "shrink-0 text-rose-400",
+                        title: "{dir.display()}: {error}",
+                        AlertCircle { size: 13 }
+                    }
+                },
+                (Some(dir), _) => rsx! {
+                    span {
+                        class: "shrink-0 text-slate-500",
+                        title: "Kept in sync with {dir.display()}",
+                        FolderSync { size: 13 }
+                    }
+                },
+                _ => rsx! {},
+            };
+            let in_conflict = link_status == Some(LinkStatus::Conflict);
+            let linked_for_reveal = linked.clone();
+            let linked_for_disk = linked.clone();
+            let linked_for_keep = linked.clone();
             let nav_path = if parent_path.is_empty() {
                 folder_name.clone()
             } else {
@@ -161,6 +205,7 @@ pub fn CollectionEntry(
                             Folder { size: 16, class: "text-slate-400 shrink-0" }
                         }
                         {name_element}
+                        {link_badge}
 
                         div { class: "relative",
                             if is_updating {
@@ -320,6 +365,97 @@ pub fn CollectionEntry(
                                                 },
                                                 RotateCw { size: 14 }
                                                 "Update"
+                                            }
+                                        }
+                                    }
+                                    if let Some(idx) = root_idx {
+                                        div { class: "border-t border-edge my-1" }
+                                        if in_conflict {
+                                            button {
+                                                class: format!("{} text-amber-300", theme::MENU_ITEM),
+                                                title: "Write Velvet's version to the folder, replacing the changes made there",
+                                                onclick: move |e| {
+                                                    e.stop_propagation();
+                                                    menu_open_collection.set(None);
+                                                    let Some(dir) = linked_for_keep.clone() else { return };
+                                                    spawn(async move {
+                                                        let _ = tokio::task::spawn_blocking(move || collection_files::keep_app_version(&dir)).await;
+                                                        // Save again so the folder gets this version now.
+                                                        app_data.write();
+                                                    });
+                                                },
+                                                SaveIcon { size: 14 }
+                                                "Keep Velvet's Version"
+                                            }
+                                            button {
+                                                class: format!("{} text-amber-300", theme::MENU_ITEM),
+                                                title: "Replace Velvet's version with what is in the folder",
+                                                onclick: move |e| {
+                                                    e.stop_propagation();
+                                                    menu_open_collection.set(None);
+                                                    let Some(dir) = linked_for_disk.clone() else { return };
+                                                    spawn(async move {
+                                                        let read = {
+                                                            let dir = dir.clone();
+                                                            tokio::task::spawn_blocking(move || collection_files::reread(&dir)).await
+                                                        };
+                                                        match read {
+                                                            Ok(Ok(reread)) => {
+                                                                let mut data = app_data.write();
+                                                                collection_files::apply_changed(&mut data.collections, &mut workspace.write().tabs, reread);
+                                                            }
+                                                            Ok(Err(e)) => update_error.set(Some(format!("Could not read {}: {e}", dir.display()))),
+                                                            _ => {}
+                                                        }
+                                                    });
+                                                },
+                                                Download { size: 14 }
+                                                "Use the Folder's Version"
+                                            }
+                                        }
+                                        if let Some(dir) = linked_for_reveal.clone() {
+                                            button {
+                                                class: theme::MENU_ITEM,
+                                                onclick: move |e| {
+                                                    e.stop_propagation();
+                                                    menu_open_collection.set(None);
+                                                    if let Err(err) = reveal_in_file_manager(&dir) {
+                                                        update_error.set(Some(format!("Could not open {}: {err}", dir.display())));
+                                                    }
+                                                },
+                                                FolderOpen { size: 14 }
+                                                "Show Folder"
+                                            }
+                                            if !collection_files::is_placeholder(&dir) {
+                                            button {
+                                                class: theme::MENU_ITEM,
+                                                title: "Keep this collection in Velvet's own data only. The folder stays on disk.",
+                                                onclick: move |e| {
+                                                    e.stop_propagation();
+                                                    menu_open_collection.set(None);
+                                                    if let Some(CollectionItem::Folder { path, .. }) = app_data.write().collections.get_mut(idx) {
+                                                        *path = None;
+                                                    }
+                                                },
+                                                X { size: 14 }
+                                                "Stop Syncing Folder"
+                                            }
+                                            }
+                                        } else {
+                                            button {
+                                                class: theme::MENU_ITEM,
+                                                title: "Keep this collection as a folder of YAML files, one per request, that you can commit to git",
+                                                onclick: move |e| {
+                                                    e.stop_propagation();
+                                                    menu_open_collection.set(None);
+                                                    spawn(async move {
+                                                        if let Err(e) = save_collection_as_folder(app_data, idx).await {
+                                                            update_error.set(Some(e));
+                                                        }
+                                                    });
+                                                },
+                                                FolderSync { size: 14 }
+                                                "Save as Folder…"
                                             }
                                         }
                                     }

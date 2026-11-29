@@ -44,6 +44,12 @@ Variable Resolver: Before any network call, strings must pass through the Resolv
    `velvet-core/src/persistence.rs`: where the folder is, backups on launch, setting an
    unreadable file aside, and atomic writes. velvet-cli uses the same module, and talks to
    a running app through `velvet-core/src/control.rs`.
+   A top-level collection with a `path` is kept in that folder as YAML files instead
+   (`collection.yaml`, one `<request>.yaml` per request, a subfolder with `folder.yaml` per
+   folder) so teams can commit it to git; the workspace file keeps only a stub. See
+   `velvet-core/src/collection_files.rs`: a save never overwrites a folder that changed on
+   disk since Velvet last read or wrote it, and the app (`velvet/src/collection_sync.rs`)
+   reads changed folders again every 2 seconds.
 
 Schema: Use the recursive CollectionItem enum for infinite folder nesting.
 
