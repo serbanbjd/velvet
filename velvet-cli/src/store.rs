@@ -202,12 +202,12 @@ fn same_file(path: &Path) -> PathBuf {
     std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn send(request: &ControlRequest) -> Result<Option<Value>> {
     control::send(request).context("could not talk to the running Velvet app")
 }
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 fn send(_request: &ControlRequest) -> Result<Option<Value>> {
     Ok(None)
 }

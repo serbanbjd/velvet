@@ -1,4 +1,5 @@
-//! Live control of a running Velvet app over a local Unix socket.
+//! Live control of a running Velvet app over a local Unix socket, or on
+//! Windows a loopback TCP port.
 //!
 //! While Velvet is open it keeps its data in memory and writes it back on
 //! every change, so anything that edits `app_data.json` behind its back is
@@ -17,8 +18,7 @@
 //!   `{"ok":false,"error":"conflict"}` and the client starts over.
 //!
 //! A Unix socket is only reachable by the user who owns it, so no token is
-//! needed. On other platforms there is no live mode and the CLI writes the
-//! data file directly.
+//! needed. Windows uses loopback TCP with a token instead (see `tcp`).
 
 use crate::models::{AppData, CollectionItem, Environment, RequestState, WorkspaceEntry};
 use serde::{Deserialize, Serialize};
@@ -143,6 +143,9 @@ pub enum ControlRequest {
     },
     /// Bring the window to the front; sent by a second launch of the app.
     Focus,
+    /// Answers `{"ok":true}`: tells a starting app that another one is
+    /// already listening.
+    Ping,
 }
 
 /// The app's data as the socket thread sees it. The window keeps it in step
@@ -239,28 +242,70 @@ pub fn handle(
             library.apply_to(data);
             (json!({ "ok": true, "revision": revision(data) }), true)
         }
-        ControlRequest::Focus => (json!({ "ok": true }), false),
+        ControlRequest::Focus | ControlRequest::Ping => (json!({ "ok": true }), false),
     }
+}
+
+/// How long either side waits for the other before giving up.
+#[cfg(any(unix, windows, test))]
+const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+/// How often a Velvet that found live control taken tries again.
+#[cfg(any(unix, windows, test))]
+const RETRY_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Answers one request line from a client.
+#[cfg(any(unix, windows, test))]
+fn answer(line: &str, mirror: &std::sync::Mutex<Mirror>, notify: &dyn Fn(WindowEvent)) -> Value {
+    match serde_json::from_str::<ControlRequest>(line) {
+        Err(err) => json!({ "ok": false, "error": format!("bad request: {}", err) }),
+        Ok(request) => {
+            let (response, event) = serve_request(mirror, request);
+            if let Some(event) = event {
+                notify(event);
+            }
+            response
+        }
+    }
+}
+
+/// Writes `lines` to the app and reads its one-line answer.
+#[cfg(any(unix, windows, test))]
+fn exchange<S>(stream: S, lines: &[String]) -> std::io::Result<Value>
+where
+    S: std::io::Read + std::io::Write,
+{
+    use std::io::{BufRead, BufReader};
+    let mut reader = BufReader::new(stream);
+    for line in lines {
+        writeln!(reader.get_mut(), "{}", line)?;
+    }
+    reader.get_mut().flush()?;
+    let mut answer = String::new();
+    reader.read_line(&mut answer)?;
+    serde_json::from_str(&answer).map_err(|err| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("bad response from Velvet: {}", err),
+        )
+    })
 }
 
 #[cfg(unix)]
 #[allow(unused_imports)] // the CLI only sends, the app only listens
 pub use unix::{listen, send};
 
+#[cfg(windows)]
+#[allow(unused_imports)] // the CLI only sends, the app only listens
+pub use tcp::{listen, send};
+
 #[cfg(unix)]
 mod unix {
-    use super::{serve_request, socket_path, ControlRequest, Mirror, WindowEvent};
-    use serde_json::json;
+    use super::{answer, exchange, socket_path, ControlRequest, Mirror, WindowEvent};
+    use super::{RETRY_EVERY, TIMEOUT};
     use serde_json::Value;
     use std::io::{BufRead, BufReader, ErrorKind, Write};
     use std::os::unix::net::{UnixListener, UnixStream};
     use std::sync::{Arc, Mutex};
-    use std::time::Duration;
-
-    /// How long either side waits for the other before giving up.
-    const TIMEOUT: Duration = Duration::from_secs(10);
-    /// How often a Velvet that found the socket taken tries again.
-    const RETRY_EVERY: Duration = Duration::from_secs(2);
 
     /// Answers requests on [`socket_path`] from `mirror` on background
     /// threads, passing what the window must do to `notify`. If another
@@ -322,16 +367,7 @@ mod unix {
         if BufReader::new(&stream).read_line(&mut line).is_err() {
             return;
         }
-        let response = match serde_json::from_str::<ControlRequest>(&line) {
-            Err(err) => json!({ "ok": false, "error": format!("bad request: {}", err) }),
-            Ok(request) => {
-                let (response, event) = serve_request(mirror, request);
-                if let Some(event) = event {
-                    notify(event);
-                }
-                response
-            }
-        };
+        let response = answer(&line, mirror, notify);
         let mut writer = &stream;
         let _ = writeln!(writer, "{}", response);
     }
@@ -356,17 +392,249 @@ mod unix {
         };
         stream.set_read_timeout(Some(TIMEOUT))?;
         stream.set_write_timeout(Some(TIMEOUT))?;
-        let mut writer = &stream;
-        writeln!(writer, "{}", serde_json::to_string(request)?)?;
+        exchange(&stream, &[serde_json::to_string(request)?]).map(Some)
+    }
+}
+
+/// Live control where there are no Unix sockets (Windows): the app listens
+/// on a loopback TCP port and writes the port and a random token to
+/// [`ENDPOINT_FILE_NAME`] in its config directory, which only this user can
+/// read. A client sends the token on the first line and the request on the
+/// second; a connection with the wrong token is closed unanswered, so other
+/// users on the machine can't reach the app even though they can reach the
+/// port.
+#[cfg(any(windows, test))]
+mod tcp {
+    use super::{answer, exchange, ControlRequest, Mirror, WindowEvent};
+    use super::{RETRY_EVERY, TIMEOUT};
+    use serde::{Deserialize, Serialize};
+    use serde_json::Value;
+    use std::io::{BufRead, BufReader, ErrorKind, Write};
+    use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+    use std::path::{Path, PathBuf};
+    use std::sync::{Arc, Mutex};
+
+    pub const ENDPOINT_FILE_NAME: &str = "velvet-control.json";
+
+    #[derive(Serialize, Deserialize)]
+    struct Endpoint {
+        port: u16,
+        token: String,
+    }
+
+    #[allow(dead_code)] // only the Windows build uses the default location
+    fn endpoint_path() -> Option<PathBuf> {
+        directories::ProjectDirs::from("com", "velvet", "Velvet")
+            .map(|dirs| dirs.config_dir().join(ENDPOINT_FILE_NAME))
+    }
+
+    #[allow(dead_code)]
+    pub fn listen(
+        mirror: Arc<Mutex<Mirror>>,
+        notify: impl Fn(WindowEvent) + Send + Sync + 'static,
+    ) -> std::io::Result<()> {
+        let path = endpoint_path()
+            .ok_or_else(|| std::io::Error::new(ErrorKind::NotFound, "no config directory"))?;
+        listen_at(path, mirror, notify)
+    }
+
+    #[allow(dead_code)]
+    pub fn send(request: &ControlRequest) -> std::io::Result<Option<Value>> {
+        match endpoint_path() {
+            Some(path) => send_to(&path, request),
+            None => Ok(None),
+        }
+    }
+
+    /// Like the Unix `listen`, with the endpoint written to `path`.
+    pub fn listen_at(
+        path: PathBuf,
+        mirror: Arc<Mutex<Mirror>>,
+        notify: impl Fn(WindowEvent) + Send + Sync + 'static,
+    ) -> std::io::Result<()> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let notify = Arc::new(notify);
+        std::thread::Builder::new()
+            .name("velvet-control".into())
+            .spawn(move || {
+                // Another Velvet answering on the endpoint keeps it; wait
+                // for it to quit.
+                while matches!(send_to(&path, &ControlRequest::Ping), Ok(Some(_))) {
+                    std::thread::sleep(RETRY_EVERY);
+                }
+                let (listener, token) = match bind(&path) {
+                    Ok(bound) => bound,
+                    Err(err) => {
+                        eprintln!("velvet: live control is off: {}", err);
+                        return;
+                    }
+                };
+                let token = Arc::new(token);
+                for stream in listener.incoming().flatten() {
+                    let (mirror, notify, token) = (mirror.clone(), notify.clone(), token.clone());
+                    std::thread::spawn(move || serve(stream, &token, &mirror, &*notify));
+                }
+            })?;
+        Ok(())
+    }
+
+    fn bind(path: &Path) -> std::io::Result<(TcpListener, String)> {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        let mut bytes = [0u8; 32];
+        getrandom::fill(&mut bytes).map_err(|e| std::io::Error::other(e.to_string()))?;
+        let token: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+        let endpoint = Endpoint {
+            port: listener.local_addr()?.port(),
+            token: token.clone(),
+        };
+        // Written whole and then renamed, so a client never reads half of it.
+        let partial = path.with_extension("json.partial");
+        write_private(&partial, serde_json::to_string(&endpoint)?.as_bytes())?;
+        std::fs::rename(&partial, path)?;
+        Ok((listener, token))
+    }
+
+    #[cfg(unix)]
+    fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(path)?;
+        file.write_all(bytes)
+    }
+
+    /// The config directory under %APPDATA% is readable by this user only.
+    #[cfg(not(unix))]
+    fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+        std::fs::write(path, bytes)
+    }
+
+    fn serve(stream: TcpStream, token: &str, mirror: &Mutex<Mirror>, notify: &dyn Fn(WindowEvent)) {
+        let _ = stream.set_read_timeout(Some(TIMEOUT));
+        let _ = stream.set_write_timeout(Some(TIMEOUT));
+        let mut reader = BufReader::new(&stream);
+        let mut sent_token = String::new();
+        if reader.read_line(&mut sent_token).is_err() || !same(sent_token.trim_end(), token) {
+            return;
+        }
         let mut line = String::new();
-        BufReader::new(&stream).read_line(&mut line)?;
-        let value = serde_json::from_str(&line).map_err(|err| {
-            std::io::Error::new(
-                ErrorKind::InvalidData,
-                format!("bad response from Velvet: {}", err),
-            )
-        })?;
-        Ok(Some(value))
+        if reader.read_line(&mut line).is_err() {
+            return;
+        }
+        let response = answer(&line, mirror, notify);
+        let mut writer = &stream;
+        let _ = writeln!(writer, "{}", response);
+    }
+
+    /// Compares in time that doesn't depend on where they differ.
+    fn same(a: &str, b: &str) -> bool {
+        a.len() == b.len()
+            && a.bytes()
+                .zip(b.bytes())
+                .fold(0, |acc, (x, y)| acc | (x ^ y))
+                == 0
+    }
+
+    /// Like the Unix `send`, reading the endpoint from `path`. A missing
+    /// file or a port nobody answers on means the app is closed.
+    pub fn send_to(path: &Path, request: &ControlRequest) -> std::io::Result<Option<Value>> {
+        let endpoint: Endpoint = match std::fs::read(path) {
+            Ok(bytes) => match serde_json::from_slice(&bytes) {
+                Ok(endpoint) => endpoint,
+                Err(_) => return Ok(None),
+            },
+            Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(err) => return Err(err),
+        };
+        let address = SocketAddr::from((Ipv4Addr::LOCALHOST, endpoint.port));
+        let stream = match TcpStream::connect_timeout(&address, TIMEOUT) {
+            Ok(stream) => stream,
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    ErrorKind::ConnectionRefused | ErrorKind::TimedOut
+                ) =>
+            {
+                return Ok(None)
+            }
+            Err(err) => return Err(err),
+        };
+        stream.set_read_timeout(Some(TIMEOUT))?;
+        stream.set_write_timeout(Some(TIMEOUT))?;
+        let lines = [endpoint.token, serde_json::to_string(request)?];
+        match exchange(&stream, &lines) {
+            Ok(value) => Ok(Some(value)),
+            // Something else took the port after the app quit, and closed
+            // the connection when it got our lines.
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    ErrorKind::InvalidData
+                        | ErrorKind::UnexpectedEof
+                        | ErrorKind::ConnectionReset
+                        | ErrorKind::ConnectionAborted
+                ) =>
+            {
+                Ok(None)
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use crate::models::Environment;
+
+        #[test]
+        fn requests_need_the_token_and_reach_the_mirror() {
+            let dir =
+                std::env::temp_dir().join(format!("velvet-tcp-{}", crate::collections::new_id()));
+            let path = dir.join(ENDPOINT_FILE_NAME);
+            // Nothing listening yet.
+            assert!(send_to(&path, &ControlRequest::Get).unwrap().is_none());
+
+            let mirror = Arc::new(Mutex::new(Mirror::default()));
+            let (sender, events) = std::sync::mpsc::channel();
+            listen_at(path.clone(), mirror.clone(), move |event| {
+                let _ = sender.send(event);
+            })
+            .unwrap();
+            let started = std::time::Instant::now();
+            while !path.exists() && started.elapsed() < TIMEOUT {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+
+            let got = send_to(&path, &ControlRequest::Get).unwrap().unwrap();
+            assert_eq!(got["ok"], true);
+            let mut library = crate::control::Library::of(&mirror.lock().unwrap().data);
+            library.environments.push(Environment::new("Dev"));
+            let put = ControlRequest::Put {
+                revision: got["revision"].as_str().unwrap().to_string(),
+                library,
+            };
+            assert_eq!(send_to(&path, &put).unwrap().unwrap()["ok"], true);
+            assert_eq!(mirror.lock().unwrap().data.environments[0].name, "Dev");
+            assert!(matches!(
+                events.recv_timeout(TIMEOUT).unwrap(),
+                WindowEvent::Apply { .. }
+            ));
+
+            // A client without the token gets no answer.
+            let endpoint: Endpoint =
+                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            let stream = TcpStream::connect((Ipv4Addr::LOCALHOST, endpoint.port)).unwrap();
+            stream.set_read_timeout(Some(TIMEOUT)).unwrap();
+            let lines = ["wrong".to_string(), r#"{"op":"get"}"#.to_string()];
+            assert!(exchange(&stream, &lines).is_err());
+
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 }
 
