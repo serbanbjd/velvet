@@ -1,58 +1,32 @@
 use crate::components::auth_editor::{AuthEdit, AuthEditor};
+use crate::components::body_editor::BodyEditor;
 use crate::components::capture_editor::CaptureEditor;
+use crate::components::headers_editor::HeadersEditor;
 use crate::components::inherited_auth_note::InheritedAuthNote;
-use crate::components::kv_table::{KvField, KvTable};
-use crate::components::response_viewer::highlight_json;
+use crate::components::path_params::PathParams;
+use crate::components::query_params::QueryParams;
 use crate::components::save_request_modal::SaveRequestModal;
+use crate::components::url_bar::UrlBar;
 use crate::components::variable_popover::{go_to_variable, VarHover, VariablePopover};
 use crate::engine::capture::apply_captures;
 use crate::engine::collections::{find_request, replace_request};
 use crate::engine::models::{
-    build_url_with_params, split_url, sync_path_params, AppData, AuthConfig, AuthType, BodyType,
-    CollectionItem, HttpMethod, MultipartField, ResponseCapture, Tab, Workspace,
+    AppData, AuthConfig, AuthType, BodyType, CollectionItem, ResponseCapture, Tab, Workspace,
 };
 use crate::engine::networking::send_request;
 use crate::engine::resolver::is_dynamic_variable;
 use crate::engine::variables::{collection_index_for, lookup, request_auth, request_scope};
-use crate::icons::*;
 use crate::theme;
 use crate::theme::VarState;
-use dioxus::document::eval;
 use dioxus::prelude::*;
 
-pub fn detect_json_mode(headers: &[(String, String)]) -> bool {
-    headers.iter().any(|(key, value)| {
-        key.eq_ignore_ascii_case("content-type")
-            && value.to_lowercase().contains("application/json")
-    })
-}
-
-pub fn beautify_json(input: &str) -> Option<String> {
-    serde_json::from_str::<serde_json::Value>(input)
-        .ok()
-        .and_then(|value| serde_json::to_string_pretty(&value).ok())
-}
-
 /// Applies `f` to the active tab, if there is one.
-fn update_active(mut workspace: Signal<Workspace>, f: impl FnOnce(&mut Tab)) {
+pub fn update_active(mut workspace: Signal<Workspace>, f: impl FnOnce(&mut Tab)) {
     let mut ws = workspace.write();
     let active_id = ws.active_tab_id;
     if let Some(t) = ws.tabs.iter_mut().find(|t| t.id == active_id) {
         f(t);
     }
-}
-
-/// Replaces smart quotes that macOS text substitution inserts while typing.
-fn straighten_quotes(raw: &str) -> String {
-    raw.replace(['\u{201C}', '\u{201D}'], "\"")
-        .replace(['\u{2018}', '\u{2019}'], "'")
-}
-
-/// Keeps the highlighted overlay behind the URL input scrolled with it.
-fn sync_url_overlay(tab_id: usize) {
-    let _ = eval(&format!(
-        "const i = document.getElementById('url-input-{tab_id}'); const o = document.getElementById('url-overlay-{tab_id}'); if (i && o) o.scrollLeft = i.scrollLeft;"
-    ));
 }
 
 /// Reports which `{{variable}}` in a URL input (`id="url-input-…"`) the
@@ -102,9 +76,6 @@ document.addEventListener('mousedown', down, true);
 
 const SUB_TABS: [&str; 6] = ["Params", "Path", "Auth", "Headers", "Body", "Capture"];
 
-const SEGMENT_ON: &str = "px-3 py-1.5 rounded-md text-xs font-semibold bg-accent text-white shadow";
-const SEGMENT_OFF: &str = "px-3 py-1.5 rounded-md text-xs font-medium text-slate-400 hover:text-slate-100 transition-colors";
-
 #[component]
 pub fn Workbench() -> Element {
     let mut workspace = use_context::<Signal<Workspace>>();
@@ -113,7 +84,7 @@ pub fn Workbench() -> Element {
     let mut is_save_open = use_signal(|| false);
     let mut just_saved = use_signal(|| false);
     let mut active_sub_tab = use_signal(|| "Params");
-    let mut raw_format = use_signal(|| (usize::MAX, None::<bool>));
+    let raw_format = use_signal(|| (usize::MAX, None::<bool>));
     let ws_read = workspace.read();
     let selected_tab = ws_read
         .tabs
@@ -274,10 +245,8 @@ pub fn Workbench() -> Element {
     };
 
     let tab_id = tab.id;
-    let method = tab.request.method.clone();
-    let method_value = theme::method_label(&method);
-    let method_text = theme::method_text_class(&method);
-    let method_bg = theme::method_bg_class(&method);
+    let _method = tab.request.method.clone();
+
     let hovered = var_hover.read().clone();
     let collection = collection_index_for(&app_data.read(), tab.saved_id.as_deref());
     let url_html = {
@@ -308,91 +277,16 @@ pub fn Workbench() -> Element {
     rsx! {
         div { class: "flex-1 flex flex-col min-h-0",
             // Request bar: method + URL, Send, Save
-            div { class: "flex items-stretch gap-2 px-5 pt-4 pb-3",
-                div { class: "flex-1 flex items-stretch h-10 min-w-0 rounded-lg border border-edge bg-raised transition-colors focus-within:border-accent focus-within:ring-2 focus-within:ring-accent/20",
-                    div { class: "relative shrink-0 border-r border-edge rounded-l-lg {method_bg}",
-                        select {
-                            class: "h-full appearance-none bg-transparent pl-3 pr-8 font-mono text-sm font-bold outline-none cursor-pointer {method_text}",
-                            value: method_value,
-                            onchange: move |evt| {
-                                update_active(workspace, |t| {
-                                    t.request.method = match evt.value().as_str() {
-                                        "GET" => HttpMethod::GET,
-                                        "POST" => HttpMethod::POST,
-                                        "PUT" => HttpMethod::PUT,
-                                        "DELETE" => HttpMethod::DELETE,
-                                        "PATCH" => HttpMethod::PATCH,
-                                        _ => HttpMethod::GET,
-                                    };
-                                });
-                            },
-                            for m in ["GET", "POST", "PUT", "PATCH", "DELETE"] {
-                                option { key: "{m}", value: "{m}", class: "bg-raised text-slate-200", "{m}" }
-                            }
-                        }
-                        ChevronDown { size: 14, class: "absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none {method_text}" }
-                    }
-                    div { class: "relative flex-1 min-w-0",
-                        div {
-                            id: "url-overlay-{tab_id}",
-                            class: "absolute inset-0 flex items-center px-3 font-mono text-sm text-slate-200 whitespace-pre overflow-hidden pointer-events-none",
-                            dangerous_inner_html: "{url_html} "
-                        }
-                        input {
-                            id: "url-input-{tab_id}",
-                            autocorrect: "off",
-                            autocapitalize: "off",
-                            spellcheck: false,
-                            class: "absolute inset-0 w-full h-full bg-transparent px-3 font-mono text-sm text-transparent caret-slate-100 placeholder:text-slate-500 outline-none",
-                            placeholder: "Enter a URL, e.g. {{{{base_url}}}}/users",
-                            value: "{tab.request.url}",
-                            oninput: move |evt| {
-                                let new_url = evt.value();
-                                let (_, new_params) = split_url(&new_url);
-                                update_active(workspace, |t| {
-                                    t.request.path_params = sync_path_params(&new_url, &t.request.path_params);
-                                    t.request.url = new_url;
-                                    t.request.params = new_params;
-                                });
-                                sync_url_overlay(tab_id);
-                            },
-                            onkeydown: move |evt| {
-                                if evt.key() == Key::Enter {
-                                    send.call(());
-                                }
-                            },
-                            onkeyup: move |_| sync_url_overlay(tab_id),
-                            onscroll: move |_| sync_url_overlay(tab_id),
-                            onclick: move |_| sync_url_overlay(tab_id),
-                        }
-                    }
-                }
-
-                button {
-                    class: "{theme::BUTTON_PRIMARY} h-10 px-5 min-w-[104px]",
-                    disabled: is_loading,
-                    onclick: move |_| send.call(()),
-                    if is_loading {
-                        span { class: "size-4 rounded-full border-2 border-white/30 border-t-white animate-spin" }
-                        "Sending"
-                    } else {
-                        "Send"
-                        SendIcon { size: 16 }
-                    }
-                }
-
-                button {
-                    class: "{theme::BUTTON_SECONDARY} h-10",
-                    title: if is_saved { "Save changes to the collection (Ctrl/Cmd+S)" } else { "Save to a collection (Ctrl/Cmd+S)" },
-                    onclick: move |_| save.call(()),
-                    if *just_saved.read() {
-                        "Saved"
-                        Check { size: 16, class: "text-emerald-400" }
-                    } else {
-                        "Save"
-                        SaveIcon { size: 16 }
-                    }
-                }
+            UrlBar {
+                tab_id,
+                method: tab.request.method.clone(),
+                url: tab.request.url.clone(),
+                url_html,
+                is_loading,
+                is_saved,
+                just_saved: *just_saved.read(),
+                on_send: send,
+                on_save: save,
             }
 
             if *is_save_open.read() {
@@ -453,56 +347,8 @@ pub fn Workbench() -> Element {
 
             div { class: "flex-1 min-h-0 overflow-y-auto px-5 py-4 text-sm text-slate-400",
                 match *active_sub_tab.read() {
-                    "Params" => {
-                        let params = tab.request.params.clone();
-                        rsx! {
-                            div { class: "flex flex-col gap-3",
-                                div { class: theme::SECTION_LABEL, "Query parameters" }
-                                KvTable {
-                                    rows: params,
-                                    add_label: "Add parameter",
-                                    on_edit: move |(i, field, value): (usize, KvField, String)| {
-                                        update_active(workspace, |t| {
-                                            match field {
-                                                KvField::Key => t.request.params[i].0 = value,
-                                                KvField::Value => t.request.params[i].1 = value,
-                                            }
-                                            let (base, _) = split_url(&t.request.url);
-                                            t.request.url = build_url_with_params(&base, &t.request.params);
-                                        });
-                                    },
-                                    on_remove: move |i: usize| {
-                                        update_active(workspace, |t| {
-                                            t.request.params.remove(i);
-                                            let (base, _) = split_url(&t.request.url);
-                                            t.request.url = build_url_with_params(&base, &t.request.params);
-                                        });
-                                    },
-                                    on_add: move |_| {
-                                        update_active(workspace, |t| t.request.params.push((String::new(), String::new())));
-                                    },
-                                }
-                            }
-                        }
-                    },
-                    "Path" => {
-                        let path_params = tab.request.path_params.clone();
-                        rsx! {
-                            div { class: "flex flex-col gap-3",
-                                div { class: theme::SECTION_LABEL, "Path variables" }
-                                KvTable {
-                                    rows: path_params,
-                                    readonly_keys: true,
-                                    empty_note: "No path variables. Use {{{{name}}}} in the URL path to add one.",
-                                    on_edit: move |(i, field, value): (usize, KvField, String)| {
-                                        if field == KvField::Value {
-                                            update_active(workspace, |t| t.request.path_params[i].1 = value);
-                                        }
-                                    },
-                                }
-                            }
-                        }
-                    },
+                    "Params" => rsx! { QueryParams { params: tab.request.params.clone() } },
+                    "Path" => rsx! { PathParams { path_params: tab.request.path_params.clone() } },
                     "Auth" => {
                         let inherited = request_auth(&app_data.read(), collection, &AuthConfig::inherit());
                         let collection_name = collection.and_then(|i| match app_data.read().collections.get(i) {
@@ -520,32 +366,12 @@ pub fn Workbench() -> Element {
                         }
                     },
                     "Headers" => {
-                        let headers = tab.request.headers.clone();
                         // Headers the Auth tab sets are overridden while it is set.
-                        let locked: Vec<usize> = headers.iter().enumerate()
+                        let locked: Vec<usize> = tab.request.headers.iter().enumerate()
                             .filter(|(_, (k, _))| effective_auth.overrides_header(k))
                             .map(|(i, _)| i)
                             .collect();
-                        rsx! {
-                            div { class: "flex flex-col gap-3",
-                                div { class: theme::SECTION_LABEL, "Headers" }
-                                KvTable {
-                                    rows: headers,
-                                    key_label: "Header",
-                                    add_label: "Add header",
-                                    locked_rows: locked,
-                                    locked_note: "Managed by the Auth tab",
-                                    on_edit: move |(i, field, value): (usize, KvField, String)| {
-                                        update_active(workspace, |t| match field {
-                                            KvField::Key => t.request.headers[i].0 = value,
-                                            KvField::Value => t.request.headers[i].1 = value,
-                                        });
-                                    },
-                                    on_remove: move |i: usize| update_active(workspace, |t| { t.request.headers.remove(i); }),
-                                    on_add: move |_| update_active(workspace, |t| t.request.headers.push((String::new(), String::new()))),
-                                }
-                            }
-                        }
+                        rsx! { HeadersEditor { headers: tab.request.headers.clone(), locked } }
                     },
                     "Capture" => rsx! {
                         CaptureEditor {
@@ -554,381 +380,17 @@ pub fn Workbench() -> Element {
                             on_change: move |captures: Vec<ResponseCapture>| update_active(workspace, |t| t.request.captures = captures),
                         }
                     },
-                    "Body" => {
-                        let current_body_type = tab.request.body.body_type.clone();
-                        rsx! {
-                            div { class: "h-full flex flex-col gap-4",
-                                div { class: "flex items-center gap-1 p-1 rounded-lg bg-panel border border-edge self-start",
-                                    for (bt, label) in [
-                                        (BodyType::None, "None"),
-                                        (BodyType::Raw, "Raw"),
-                                        (BodyType::Multipart, "Form Data"),
-                                        (BodyType::UrlEncoded, "URL Encoded"),
-                                        (BodyType::Binary, "Binary"),
-                                    ] {
-                                        {
-                                            let is_active = current_body_type == bt;
-                                            rsx! {
-                                                button {
-                                                    key: "{label}",
-                                                    class: if is_active { SEGMENT_ON } else { SEGMENT_OFF },
-                                                    onclick: move |_| {
-                                                        let bt = bt.clone();
-                                                        update_active(workspace, |t| t.request.body.body_type = bt);
-                                                    },
-                                                    "{label}"
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-
-                                match current_body_type {
-                                    BodyType::None => rsx! {
-                                        div { class: "flex-1 flex flex-col items-center justify-center gap-2 text-slate-500",
-                                            Inbox { size: 28, class: "text-slate-600" }
-                                            "This request does not have a body"
-                                        }
-                                    },
-                                    BodyType::Raw => {
-                                        let raw_content = tab.request.body.raw_content.clone();
-                                        let tab_headers = tab.request.headers.clone();
-
-                                        let (last_tab_id, user_override) = *raw_format.read();
-                                        let is_json_mode = if last_tab_id == tab_id {
-                                            user_override.unwrap_or_else(|| detect_json_mode(&tab_headers))
-                                        } else {
-                                            detect_json_mode(&tab_headers)
-                                        };
-                                        let highlighted = if is_json_mode {
-                                            highlight_json(&raw_content)
-                                        } else {
-                                            String::new()
-                                        };
-                                        let raw_content_for_mount = raw_content.clone();
-
-                                        rsx! {
-                                            div { class: "flex-1 flex flex-col min-h-[200px] rounded-lg border border-edge bg-panel overflow-hidden focus-within:border-accent/60",
-                                                // Sub-toolbar
-                                                div { class: "flex items-center justify-between px-2 py-1.5 border-b border-edge bg-raised/60",
-                                                    div { class: "flex gap-1",
-                                                        button {
-                                                            class: if is_json_mode { SEGMENT_ON } else { SEGMENT_OFF },
-                                                            onclick: move |_| { raw_format.set((tab_id, Some(true))); },
-                                                            "JSON"
-                                                        }
-                                                        button {
-                                                            class: if !is_json_mode { SEGMENT_ON } else { SEGMENT_OFF },
-                                                            onclick: move |_| { raw_format.set((tab_id, Some(false))); },
-                                                            "Text"
-                                                        }
-                                                    }
-                                                    if is_json_mode {
-                                                        button {
-                                                            class: "flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium text-slate-400 hover:text-slate-100 hover:bg-hover transition-colors",
-                                                            onclick: move |_| {
-                                                                let current = {
-                                                                    let ws = workspace.read();
-                                                                    let active_id = ws.active_tab_id;
-                                                                    ws.tabs.iter()
-                                                                        .find(|t| t.id == active_id)
-                                                                        .map(|t| t.request.body.raw_content.clone())
-                                                                        .unwrap_or_default()
-                                                                };
-                                                                if let Some(pretty) = beautify_json(&current) {
-                                                                    update_active(workspace, |t| t.request.body.raw_content = pretty.clone());
-                                                                    let js_value = serde_json::to_string(&pretty)
-                                                                        .unwrap_or_else(|_| "\"\"".to_string());
-                                                                    let _ = eval(&format!(
-                                                                        "const ta = document.getElementById('raw-body-textarea-{tab_id}'); if (ta) ta.value = {js_value};"
-                                                                    ));
-                                                                }
-                                                            },
-                                                            CodeIcon { size: 14 }
-                                                            "Beautify"
-                                                        }
-                                                    }
-                                                }
-                                                // Editor: overlay (JSON mode) or plain textarea (Text mode)
-                                                if is_json_mode {
-                                                    div {
-                                                        key: "overlay-{tab_id}",
-                                                        class: "relative flex-1 min-h-0",
-                                                        pre {
-                                                            id: "raw-body-pre-{tab_id}",
-                                                            class: "absolute inset-0 px-4 py-3 font-mono text-[13px] leading-relaxed overflow-hidden pointer-events-none whitespace-pre-wrap break-words text-slate-300",
-                                                            dangerous_inner_html: "{highlighted}"
-                                                        }
-                                                        textarea {
-                                                            id: "raw-body-textarea-{tab_id}",
-                                                            autocorrect: "off",
-                                                            autocapitalize: "off",
-                                                            spellcheck: false,
-                                                            class: "absolute inset-0 px-4 py-3 font-mono text-[13px] leading-relaxed bg-transparent text-transparent caret-slate-100 resize-none overflow-y-auto outline-none z-10",
-                                                            onmounted: move |_| {
-                                                                let js_value = serde_json::to_string(&raw_content_for_mount)
-                                                                    .unwrap_or_else(|_| "\"\"".to_string());
-                                                                let _ = eval(&format!(
-                                                                    "const ta = document.getElementById('raw-body-textarea-{tab_id}'); if (ta) ta.value = {js_value};"
-                                                                ));
-                                                            },
-                                                            oninput: move |evt| {
-                                                                let raw = evt.value();
-                                                                let fixed = straighten_quotes(&raw);
-                                                                update_active(workspace, |t| t.request.body.raw_content = fixed.clone());
-
-                                                                if fixed != raw {
-                                                                    let js_value = serde_json::to_string(&fixed)
-                                                                        .unwrap_or_else(|_| "\"\"".to_string());
-                                                                    let _ = eval(&format!(
-                                                                        "const ta = document.getElementById('raw-body-textarea-{tab_id}'); if (ta) {{ const pos = ta.selectionStart; ta.value = {js_value}; ta.setSelectionRange(pos, pos); }}"
-                                                                    ));
-                                                                }
-                                                            },
-                                                            onscroll: move |_| {
-                                                                let _ = eval(&format!(r"
-                                                                    const ta = document.getElementById('raw-body-textarea-{tab_id}');
-                                                                    const pre = document.getElementById('raw-body-pre-{tab_id}');
-                                                                    if (ta && pre) {{
-                                                                        pre.scrollTop = ta.scrollTop;
-                                                                        pre.scrollLeft = ta.scrollLeft;
-                                                                    }}
-                                                                "));
-                                                            }
-                                                        }
-                                                    }
-                                                } else {
-                                                    textarea {
-                                                        key: "text-{tab_id}",
-                                                        id: "raw-body-textarea-text-{tab_id}",
-                                                        autocorrect: "off",
-                                                        autocapitalize: "off",
-                                                        spellcheck: false,
-                                                        class: "flex-1 min-h-0 bg-transparent text-slate-200 px-4 py-3 outline-none font-mono text-[13px] leading-relaxed resize-none placeholder:text-slate-600",
-                                                        placeholder: "Request body…",
-                                                        onmounted: move |_| {
-                                                            let js_value = serde_json::to_string(&raw_content)
-                                                                .unwrap_or_else(|_| "\"\"".to_string());
-                                                            let _ = eval(&format!(
-                                                                "const ta = document.getElementById('raw-body-textarea-text-{tab_id}'); if (ta) ta.value = {js_value};"
-                                                            ));
-                                                        },
-                                                        oninput: move |evt| {
-                                                            let raw = evt.value();
-                                                            let fixed = straighten_quotes(&raw);
-                                                            update_active(workspace, |t| t.request.body.raw_content = fixed.clone());
-                                                            if fixed != raw {
-                                                                let js_value = serde_json::to_string(&fixed)
-                                                                    .unwrap_or_else(|_| "\"\"".to_string());
-                                                                let _ = eval(&format!(
-                                                                    "const ta = document.getElementById('raw-body-textarea-text-{tab_id}'); if (ta) {{ const pos = ta.selectionStart; ta.value = {js_value}; ta.setSelectionRange(pos, pos); }}"
-                                                                ));
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    },
-                                    BodyType::Multipart => {
-                                        let fields = tab.request.body.multipart_fields.clone();
-                                        rsx! {
-                                            div { class: "rounded-lg border border-edge bg-panel overflow-hidden",
-                                                div { class: "grid grid-cols-[minmax(0,2fr)_96px_minmax(0,3fr)_40px] border-b border-edge bg-raised/60 text-xs font-medium text-slate-400",
-                                                    div { class: "px-4 py-2", "Key" }
-                                                    div { class: "px-4 py-2 border-l border-edge-soft", "Type" }
-                                                    div { class: "px-4 py-2 border-l border-edge-soft", "Value" }
-                                                    div {}
-                                                }
-                                                for (i, field) in fields.iter().enumerate() {
-                                                    div {
-                                                        key: "multipart-{i}",
-                                                        class: "grid grid-cols-[minmax(0,2fr)_96px_minmax(0,3fr)_40px] items-center border-b border-edge-soft group hover:bg-raised/40 transition-colors",
-                                                        div { class: "px-1 py-0.5",
-                                                            input {
-                                                                autocorrect: "off",
-                                                                autocapitalize: "off",
-                                                                spellcheck: false,
-                                                                class: theme::CELL_INPUT,
-                                                                placeholder: "Key",
-                                                                value: "{field.key}",
-                                                                oninput: move |evt| update_active(workspace, |t| t.request.body.multipart_fields[i].key = evt.value()),
-                                                            }
-                                                        }
-                                                        div { class: "px-1 py-0.5 border-l border-edge-soft relative",
-                                                            select {
-                                                                class: "w-full appearance-none bg-transparent text-slate-300 pl-3 pr-6 py-2.5 text-sm outline-none cursor-pointer",
-                                                                value: if field.is_file { "File" } else { "Text" },
-                                                                onchange: move |evt| {
-                                                                    update_active(workspace, |t| {
-                                                                        t.request.body.multipart_fields[i].is_file = evt.value() == "File";
-                                                                        // Clear value when switching types to avoid confusion
-                                                                        t.request.body.multipart_fields[i].value = String::new();
-                                                                    });
-                                                                },
-                                                                option { value: "Text", "Text" }
-                                                                option { value: "File", "File" }
-                                                            }
-                                                            ChevronDown { size: 12, class: "absolute right-2 top-1/2 -translate-y-1/2 pointer-events-none text-slate-500" }
-                                                        }
-                                                        div { class: "px-1 py-0.5 border-l border-edge-soft",
-                                                            if field.is_file {
-                                                                button {
-                                                                    class: "w-full flex items-center gap-2 px-3 py-2 rounded text-left text-sm font-mono truncate text-slate-300 hover:bg-hover transition-colors",
-                                                                    onclick: move |_| {
-                                                                        spawn(async move {
-                                                                            if let Some(handle) = rfd::AsyncFileDialog::new().pick_file().await {
-                                                                                let path = handle.path().to_string_lossy().to_string();
-                                                                                update_active(workspace, |t| {
-                                                                                    if let Some(f) = t.request.body.multipart_fields.get_mut(i) {
-                                                                                        f.value = path;
-                                                                                    }
-                                                                                });
-                                                                            }
-                                                                        });
-                                                                    },
-                                                                    Upload { size: 14, class: "shrink-0 text-slate-500" }
-                                                                    span { class: "truncate", if field.value.is_empty() { "Select file…" } else { "{field.value}" } }
-                                                                }
-                                                            } else {
-                                                                input {
-                                                                    autocorrect: "off",
-                                                                    autocapitalize: "off",
-                                                                    spellcheck: false,
-                                                                    class: theme::CELL_INPUT,
-                                                                    placeholder: "Value",
-                                                                    value: "{field.value}",
-                                                                    oninput: move |evt| update_active(workspace, |t| t.request.body.multipart_fields[i].value = evt.value()),
-                                                                }
-                                                            }
-                                                        }
-                                                        button {
-                                                            class: "mx-auto p-1.5 rounded text-slate-500 hover:text-rose-400 hover:bg-rose-500/10 opacity-0 group-hover:opacity-100 transition",
-                                                            title: "Remove",
-                                                            onclick: move |_| update_active(workspace, |t| { t.request.body.multipart_fields.remove(i); }),
-                                                            Trash2 { size: 14 }
-                                                        }
-                                                    }
-                                                }
-                                                button {
-                                                    class: "w-full flex items-center gap-2 px-4 py-2.5 text-sm text-slate-500 hover:text-accent-ink hover:bg-raised/40 transition-colors",
-                                                    onclick: move |_| {
-                                                        update_active(workspace, |t| {
-                                                            t.request.body.multipart_fields.push(MultipartField {
-                                                                key: String::new(),
-                                                                value: String::new(),
-                                                                is_file: false,
-                                                            });
-                                                        });
-                                                    },
-                                                    Plus { size: 14 }
-                                                    "Add field"
-                                                }
-                                            }
-                                        }
-                                    },
-                                    BodyType::UrlEncoded => {
-                                        let fields = tab.request.body.url_encoded_fields.clone();
-                                        rsx! {
-                                            KvTable {
-                                                rows: fields,
-                                                add_label: "Add field",
-                                                on_edit: move |(i, field, value): (usize, KvField, String)| {
-                                                    update_active(workspace, |t| match field {
-                                                        KvField::Key => t.request.body.url_encoded_fields[i].0 = value,
-                                                        KvField::Value => t.request.body.url_encoded_fields[i].1 = value,
-                                                    });
-                                                },
-                                                on_remove: move |i: usize| update_active(workspace, |t| { t.request.body.url_encoded_fields.remove(i); }),
-                                                on_add: move |_| update_active(workspace, |t| t.request.body.url_encoded_fields.push((String::new(), String::new()))),
-                                            }
-                                        }
-                                    },
-                                    BodyType::Binary => rsx! {
-                                        button {
-                                            class: "flex flex-col items-center justify-center gap-3 py-10 rounded-lg border-2 border-dashed border-edge hover:border-accent/60 hover:bg-accent/5 transition-colors",
-                                            onclick: move |_| {
-                                                spawn(async move {
-                                                    if let Some(handle) = rfd::AsyncFileDialog::new().pick_file().await {
-                                                        let path = handle.path().to_string_lossy().to_string();
-                                                        update_active(workspace, |t| t.request.body.binary_file_path = path);
-                                                    }
-                                                });
-                                            },
-                                            div { class: "size-12 rounded-full bg-accent/15 text-accent flex items-center justify-center",
-                                                Upload { size: 22 }
-                                            }
-                                            if tab.request.body.binary_file_path.is_empty() {
-                                                span { class: "text-slate-200 font-medium", "Select a file to send" }
-                                                span { class: "text-xs text-slate-500", "The file's bytes are sent as the request body" }
-                                            } else {
-                                                span { class: "text-slate-200 font-mono text-sm break-all px-6", "{tab.request.body.binary_file_path}" }
-                                                span { class: "text-xs text-slate-500", "Click to choose a different file" }
-                                            }
-                                        }
-                                    },
-                                }
-                            }
+                    "Body" => rsx! {
+                        BodyEditor {
+                            tab_id,
+                            body: tab.request.body.clone(),
+                            headers: tab.request.headers.clone(),
+                            raw_format,
                         }
                     },
                     _ => rsx! { div {} },
                 }
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn detect_json_mode_matches_application_json() {
-        let headers = vec![("Content-Type".to_string(), "application/json".to_string())];
-        assert!(detect_json_mode(&headers));
-    }
-
-    #[test]
-    fn detect_json_mode_is_case_insensitive() {
-        let headers = vec![(
-            "content-type".to_string(),
-            "Application/JSON; charset=utf-8".to_string(),
-        )];
-        assert!(detect_json_mode(&headers));
-    }
-
-    #[test]
-    fn detect_json_mode_returns_false_for_other_content_types() {
-        let headers = vec![
-            ("Content-Type".to_string(), "text/plain".to_string()),
-            ("Accept".to_string(), "application/json".to_string()),
-        ];
-        assert!(!detect_json_mode(&headers));
-    }
-
-    #[test]
-    fn detect_json_mode_returns_false_for_empty_headers() {
-        assert!(!detect_json_mode(&[]));
-    }
-
-    #[test]
-    fn beautify_json_formats_compact_json() {
-        let result = beautify_json(r#"{"a":1,"b":"hello"}"#).unwrap();
-        assert!(result.contains("  \"a\": 1"));
-        assert!(result.contains("  \"b\": \"hello\""));
-    }
-
-    #[test]
-    fn beautify_json_returns_none_for_invalid_input() {
-        assert!(beautify_json("not json").is_none());
-        assert!(beautify_json("").is_none());
-        assert!(beautify_json("{bad: json}").is_none());
-    }
-
-    #[test]
-    fn beautify_json_handles_already_pretty_json() {
-        let input = "{\n  \"a\": 1\n}";
-        let result = beautify_json(input).unwrap();
-        assert!(result.contains("\"a\": 1"));
     }
 }
