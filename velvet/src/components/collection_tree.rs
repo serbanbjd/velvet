@@ -1,0 +1,508 @@
+use crate::engine::collections::{duplicate_item, rename_item_and_tabs, replace_collection};
+use crate::engine::models::{AppData, AppView, CollectionItem, Workspace};
+use crate::engine::openapi::parse_openapi;
+use crate::icons::*;
+use crate::theme;
+use dioxus::prelude::*;
+use std::collections::HashSet;
+
+/// State the whole collection tree shares: what is expanded, which menu is
+/// open, and what the sidebar's dialogs should act on. The sidebar provides
+/// it as context, so each entry only takes its own place in the tree.
+#[derive(Clone, Copy, PartialEq)]
+pub struct TreeState {
+    /// Expanded folders, by state key (`"<root index>:<name>/<name>..."`).
+    pub expanded_collections: Signal<HashSet<String>>,
+    /// The entry whose actions menu is open.
+    pub menu_open_collection: Signal<Option<String>>,
+    /// The collection being re-fetched from its source URL.
+    pub is_updating_collection: Signal<Option<usize>>,
+    pub item_to_delete: Signal<Option<Vec<usize>>>,
+    pub update_error: Signal<Option<String>>,
+    /// (folder name path, state key) of the folder a new folder or request
+    /// is being added to.
+    pub is_creating_nested_folder: Signal<Option<(String, String)>>,
+    pub is_creating_nested_request: Signal<Option<(String, String)>>,
+    pub renaming_item: Signal<Option<Vec<usize>>>,
+    pub rename_value: Signal<String>,
+    pub move_target: Signal<Option<Vec<usize>>>,
+}
+
+/// One folder or request in the sidebar's collection tree, with its
+/// actions menu; folders render their children recursively.
+#[component]
+pub fn CollectionEntry(
+    item: CollectionItem,
+    parent_path: String,
+    parent_state_key: String,
+    depth: usize,
+    root_idx: Option<usize>,
+    index_path: Vec<usize>,
+) -> Element {
+    let mut app_data = use_context::<Signal<AppData>>();
+    let mut workspace = use_context::<Signal<Workspace>>();
+    let TreeState {
+        mut expanded_collections,
+        mut menu_open_collection,
+        mut is_updating_collection,
+        mut item_to_delete,
+        mut update_error,
+        mut is_creating_nested_folder,
+        mut is_creating_nested_request,
+        mut renaming_item,
+        mut rename_value,
+        mut move_target,
+    } = use_context::<TreeState>();
+    match item {
+        CollectionItem::Folder {
+            name: folder_name,
+            items: folder_items,
+            source_url,
+            ..
+        } => {
+            let nav_path = if parent_path.is_empty() {
+                folder_name.clone()
+            } else {
+                format!("{}/{}", parent_path, folder_name)
+            };
+            let state_key = if parent_state_key.is_empty() {
+                if let Some(idx) = root_idx {
+                    format!("{}:{}", idx, folder_name)
+                } else {
+                    folder_name.clone()
+                }
+            } else {
+                format!("{}/{}", parent_state_key, folder_name)
+            };
+            let is_exp = expanded_collections.read().contains(&state_key);
+            let sk_for_toggle = state_key.clone();
+            let is_updating =
+                root_idx.is_some() && is_updating_collection.read().as_ref() == root_idx.as_ref();
+            let current_source_url = source_url.clone();
+
+            let sk_for_menu_toggle = state_key.clone();
+            let sk_for_menu_check = state_key.clone();
+            let nav_for_new_folder = nav_path.clone();
+            let sk_for_new_folder = state_key.clone();
+            let nav_for_new_req = nav_path.clone();
+            let sk_for_new_req = state_key.clone();
+            let index_path_for_rename = index_path.clone();
+            let folder_name_for_rename = folder_name.clone();
+            let index_path_for_display = index_path.clone();
+            let index_path_for_confirm = index_path.clone();
+            let index_path_for_delete = index_path.clone();
+            let index_path_for_blur = index_path.clone();
+            let index_path_for_duplicate = index_path.clone();
+            let index_path_for_move = index_path.clone();
+
+            let folder_name_display = folder_name.clone();
+            let index_path_for_toggle_guard = index_path.clone();
+            let is_renaming_this = renaming_item.read().as_ref() == Some(&index_path_for_display);
+            let name_element: Element = if is_renaming_this {
+                rsx! {
+                    input {
+                        autocorrect: "off",
+                        autocapitalize: "off",
+                        spellcheck: false,
+                        class: "flex-1 min-w-0 bg-canvas text-slate-100 text-sm rounded px-1.5 py-0.5 outline-none border border-accent ring-2 ring-accent/20",
+                        autofocus: true,
+                        value: "{rename_value}",
+                        onclick: move |e| e.stop_propagation(),
+                        oninput: move |e| rename_value.set(e.value()),
+                        onkeydown: move |e| {
+                            if e.key() == Key::Enter {
+                                let trimmed = rename_value.read().trim().to_string();
+                                if !trimmed.is_empty() {
+                                    rename_item_and_tabs(
+                                        &mut app_data.write().collections,
+                                        &mut workspace.write().tabs,
+                                        &index_path_for_confirm,
+                                        &trimmed,
+                                    );
+                                }
+                                renaming_item.set(None);
+                            } else if e.key() == Key::Escape {
+                                renaming_item.set(None);
+                            }
+                        },
+                        onblur: move |_| {
+                            if renaming_item.read().as_ref() == Some(&index_path_for_blur) {
+                                renaming_item.set(None);
+                            }
+                        },
+                    }
+                }
+            } else {
+                rsx! {
+                    span { class: "truncate flex-1", "{folder_name_display}" }
+                }
+            };
+
+            rsx! {
+                div { class: "flex flex-col",
+                    div {
+                        class: "flex items-center gap-1.5 pr-1.5 h-8 cursor-pointer rounded-md text-sm text-slate-300 hover:bg-raised hover:text-slate-100 transition-colors group",
+                        style: "padding-left: {depth * 14 + 6}px",
+                        onclick: move |_| {
+                            if renaming_item.read().as_ref() != Some(&index_path_for_toggle_guard) {
+                                let mut exp = expanded_collections.write();
+                                if exp.contains(&sk_for_toggle) {
+                                    exp.remove(&sk_for_toggle);
+                                } else {
+                                    exp.insert(sk_for_toggle.clone());
+                                }
+                            }
+                        },
+                        if is_exp {
+                            ChevronDown { size: 14, class: "text-slate-500 shrink-0" }
+                            FolderOpen { size: 16, class: "text-slate-400 shrink-0" }
+                        } else {
+                            ChevronRight { size: 14, class: "text-slate-500 shrink-0" }
+                            Folder { size: 16, class: "text-slate-400 shrink-0" }
+                        }
+                        {name_element}
+
+                        div { class: "relative",
+                            if is_updating {
+                                div { class: "p-1 text-accent animate-spin",
+                                    RotateCw { size: 12 }
+                                }
+                            } else {
+                                button {
+                                    class: "opacity-0 group-hover:opacity-100 p-1 hover:bg-hover rounded transition-all text-slate-400 hover:text-slate-100",
+                                    onclick: move |e| {
+                                        e.stop_propagation();
+                                        let mut current = menu_open_collection.write();
+                                        if current.as_ref() == Some(&sk_for_menu_toggle) {
+                                            *current = None;
+                                        } else {
+                                            *current = Some(sk_for_menu_toggle.clone());
+                                        }
+                                    },
+                                    MoreVertical { size: 14 }
+                                }
+                            }
+                            if menu_open_collection.read().as_ref() == Some(&sk_for_menu_check) {
+                                div {
+                                    class: "absolute right-0 top-full mt-1 w-44 z-20 {theme::MENU}",
+                                    onmouseleave: move |_| menu_open_collection.set(None),
+
+                                    button {
+                                        class: theme::MENU_ITEM,
+                                        onclick: move |e| {
+                                            e.stop_propagation();
+                                            rename_value.set(folder_name_for_rename.clone());
+                                            renaming_item.set(Some(index_path_for_rename.clone()));
+                                            menu_open_collection.set(None);
+                                        },
+                                        Pencil { size: 14 }
+                                        "Rename"
+                                    }
+                                    button {
+                                        class: theme::MENU_ITEM,
+                                        onclick: move |e| {
+                                            e.stop_propagation();
+                                            is_creating_nested_folder.set(Some((nav_for_new_folder.clone(), sk_for_new_folder.clone())));
+                                            menu_open_collection.set(None);
+                                        },
+                                        FolderPlus { size: 14 }
+                                        "New Folder"
+                                    }
+                                    button {
+                                        class: theme::MENU_ITEM,
+                                        onclick: move |e| {
+                                            e.stop_propagation();
+                                            is_creating_nested_request.set(Some((nav_for_new_req.clone(), sk_for_new_req.clone())));
+                                            menu_open_collection.set(None);
+                                        },
+                                        Plus { size: 14 }
+                                        "New Request"
+                                    }
+                                    if let Some(idx) = root_idx {
+                                        button {
+                                            class: theme::MENU_ITEM,
+                                            onclick: move |e| {
+                                                e.stop_propagation();
+                                                let mut ws = workspace.write();
+                                                ws.selected_collection_index = Some(idx);
+                                                ws.active_view = AppView::CollectionVariables;
+                                                menu_open_collection.set(None);
+                                            },
+                                            Layers { size: 14 }
+                                            "Variables"
+                                        }
+                                        button {
+                                            class: theme::MENU_ITEM,
+                                            onclick: move |e| {
+                                                e.stop_propagation();
+                                                let mut ws = workspace.write();
+                                                ws.selected_collection_index = Some(idx);
+                                                ws.active_view = AppView::CollectionAuth;
+                                                menu_open_collection.set(None);
+                                            },
+                                            Lock { size: 14 }
+                                            "Authorization"
+                                        }
+                                    }
+                                    button {
+                                        class: theme::MENU_ITEM,
+                                        onclick: move |e| {
+                                            e.stop_propagation();
+                                            duplicate_item(&mut app_data.write().collections, &index_path_for_duplicate);
+                                            menu_open_collection.set(None);
+                                        },
+                                        CopyIcon { size: 14 }
+                                        "Duplicate"
+                                    }
+                                    button {
+                                        class: theme::MENU_ITEM,
+                                        onclick: move |e| {
+                                            e.stop_propagation();
+                                            move_target.set(Some(index_path_for_move.clone()));
+                                            menu_open_collection.set(None);
+                                        },
+                                        FolderInput { size: 14 }
+                                        "Move to…"
+                                    }
+
+                                    if let Some(idx) = root_idx {
+                                        if let Some(url) = current_source_url.clone() {
+                                            button {
+                                                class: format!("{} text-accent-ink", theme::MENU_ITEM),
+                                                onclick: move |e| {
+                                                    e.stop_propagation();
+                                                    let url = url.clone();
+                                                    is_updating_collection.set(Some(idx));
+                                                    menu_open_collection.set(None);
+
+                                                    spawn(async move {
+                                                        match reqwest::get(&url).await {
+                                                            Ok(resp) => {
+                                                                match resp.text().await {
+                                                                    Ok(text) => {
+                                                                        match parse_openapi(&text, Some(url)) {
+                                                                            Ok(mut new_col) => {
+                                                                                let mut data = app_data.write();
+                                                                                if idx < data.collections.len() {
+                                                                                    // Keep the user's collection variables;
+                                                                                    // only add ones the spec newly defines.
+                                                                                    if let (
+                                                                                        CollectionItem::Folder { variables: old_vars, .. },
+                                                                                        CollectionItem::Folder { variables: new_vars, .. },
+                                                                                    ) = (&data.collections[idx], &mut new_col) {
+                                                                                        let mut merged = old_vars.clone();
+                                                                                        for var in new_vars.drain(..) {
+                                                                                            if !merged.iter().any(|v| v.key == var.key) {
+                                                                                                merged.push(var);
+                                                                                            }
+                                                                                        }
+                                                                                        *new_vars = merged;
+                                                                                    }
+                                                                                    replace_collection(&mut data.collections, &mut workspace.write().tabs, idx, new_col);
+                                                                                }
+                                                                            }
+                                                                            Err(e) => {
+                                                                                update_error.set(Some(format!("Failed to parse: {}", e)));
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                    Err(e) => {
+                                                                        update_error.set(Some(format!("Failed to read: {}", e)));
+                                                                    }
+                                                                }
+                                                            }
+                                                            Err(e) => {
+                                                                update_error.set(Some(format!("Failed to fetch: {}", e)));
+                                                            }
+                                                        }
+                                                        is_updating_collection.set(None);
+                                                    });
+                                                },
+                                                RotateCw { size: 14 }
+                                                "Update"
+                                            }
+                                        }
+                                    }
+                                    div { class: "border-t border-edge my-1" }
+                                    button {
+                                        class: format!("{} !text-rose-400", theme::MENU_ITEM),
+                                        onclick: move |e| {
+                                            e.stop_propagation();
+                                            item_to_delete.set(Some(index_path_for_delete.clone()));
+                                            menu_open_collection.set(None);
+                                        },
+                                        Trash2 { size: 14 }
+                                        "Delete"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if is_exp {
+                        div { class: "flex flex-col gap-0.5",
+                            for (child_idx, child) in folder_items.iter().cloned().enumerate() {
+                                {
+                                    let mut child_path = index_path.clone();
+                                    child_path.push(child_idx);
+                                    rsx! {
+                                        CollectionEntry {
+                                            item: child,
+                                            parent_path: nav_path.clone(),
+                                            parent_state_key: state_key.clone(),
+                                            depth: depth + 1,
+                                            root_idx: None,
+                                            index_path: child_path,
+                                        }
+                                    }
+                                }
+                            }
+                            if folder_items.is_empty() {
+                                div {
+                                    class: "py-1 text-xs text-slate-600 italic",
+                                    style: "padding-left: {(depth + 1) * 14 + 30}px",
+                                    "No items"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        CollectionItem::Request(req_name, req) => {
+            let method_str = theme::method_short(&req.method);
+            let method_class = theme::method_text_class(&req.method);
+            let is_open = {
+                let ws = workspace.read();
+                ws.tabs.iter().any(|t| {
+                    t.id == ws.active_tab_id && t.saved_id.as_deref() == Some(req.id.as_str())
+                })
+            };
+            let row_class = if is_open {
+                "bg-accent/10 text-slate-100 shadow-[inset_2px_0_0_var(--color-accent)]"
+            } else {
+                "text-slate-400 hover:bg-raised hover:text-slate-100"
+            };
+            let menu_key = format!("req:{:?}", index_path);
+            let menu_key_for_toggle = menu_key.clone();
+            let menu_is_open = menu_open_collection.read().as_ref() == Some(&menu_key);
+            let is_renaming_this = renaming_item.read().as_ref() == Some(&index_path);
+            let path_for_rename = index_path.clone();
+            let path_for_confirm = index_path.clone();
+            let path_for_blur = index_path.clone();
+            let path_for_duplicate = index_path.clone();
+            let path_for_move = index_path.clone();
+            let path_for_delete = index_path.clone();
+            let name_for_rename = req_name.clone();
+            let name_for_error = req_name.clone();
+
+            rsx! {
+                div {
+                    key: "{req_name}",
+                    class: "relative flex items-center gap-2 pr-1.5 h-7 text-[13px] rounded-md cursor-pointer transition-colors group {row_class}",
+                    style: "padding-left: {depth * 14 + 26}px",
+                    onclick: move |_| {
+                        if renaming_item.read().as_ref() != Some(&path_for_blur) {
+                            let mut ws = workspace.write();
+                            ws.add_tab(req.clone(), Some(req.id.clone()));
+                            ws.active_view = AppView::Collections;
+                        }
+                    },
+                    span { class: "w-10 shrink-0 text-[10px] font-bold tracking-wide {method_class}", "{method_str}" }
+                    if is_renaming_this {
+                        input {
+                            autocorrect: "off",
+                            autocapitalize: "off",
+                            spellcheck: false,
+                            class: "flex-1 min-w-0 bg-canvas text-slate-100 text-[13px] rounded px-1.5 py-0.5 outline-none border border-accent ring-2 ring-accent/20",
+                            autofocus: true,
+                            value: "{rename_value}",
+                            onclick: move |e| e.stop_propagation(),
+                            oninput: move |e| rename_value.set(e.value()),
+                            onkeydown: move |e| {
+                                if e.key() == Key::Enter {
+                                    let trimmed = rename_value.read().trim().to_string();
+                                    if !trimmed.is_empty() && trimmed != name_for_error {
+                                        let renamed = rename_item_and_tabs(
+                                            &mut app_data.write().collections,
+                                            &mut workspace.write().tabs,
+                                            &path_for_confirm,
+                                            &trimmed,
+                                        );
+                                        if !renamed {
+                                            update_error.set(Some(format!("A request named \"{}\" already exists in this folder", trimmed)));
+                                        }
+                                    }
+                                    renaming_item.set(None);
+                                } else if e.key() == Key::Escape {
+                                    renaming_item.set(None);
+                                }
+                            },
+                            onblur: move |_| renaming_item.set(None),
+                        }
+                    } else {
+                        span { class: "flex-1 truncate", "{req_name}" }
+                    }
+                    button {
+                        class: if menu_is_open { "p-1 rounded text-slate-100 bg-hover" } else { "opacity-0 group-hover:opacity-100 p-1 hover:bg-hover rounded transition-all text-slate-400 hover:text-slate-100" },
+                        title: "Request actions",
+                        onclick: move |e| {
+                            e.stop_propagation();
+                            let mut current = menu_open_collection.write();
+                            if current.as_ref() == Some(&menu_key_for_toggle) {
+                                *current = None;
+                            } else {
+                                *current = Some(menu_key_for_toggle.clone());
+                            }
+                        },
+                        MoreVertical { size: 14 }
+                    }
+                    if menu_is_open {
+                        div {
+                            class: "absolute right-0 top-full mt-1 w-44 z-20 {theme::MENU}",
+                            onclick: move |e| e.stop_propagation(),
+                            onmouseleave: move |_| menu_open_collection.set(None),
+                            button {
+                                class: theme::MENU_ITEM,
+                                onclick: move |_| {
+                                    rename_value.set(name_for_rename.clone());
+                                    renaming_item.set(Some(path_for_rename.clone()));
+                                    menu_open_collection.set(None);
+                                },
+                                Pencil { size: 14 }
+                                "Rename"
+                            }
+                            button {
+                                class: theme::MENU_ITEM,
+                                onclick: move |_| {
+                                    duplicate_item(&mut app_data.write().collections, &path_for_duplicate);
+                                    menu_open_collection.set(None);
+                                },
+                                CopyIcon { size: 14 }
+                                "Duplicate"
+                            }
+                            button {
+                                class: theme::MENU_ITEM,
+                                onclick: move |_| {
+                                    move_target.set(Some(path_for_move.clone()));
+                                    menu_open_collection.set(None);
+                                },
+                                FolderInput { size: 14 }
+                                "Move to…"
+                            }
+                            div { class: "border-t border-edge my-1" }
+                            button {
+                                class: format!("{} !text-rose-400", theme::MENU_ITEM),
+                                onclick: move |_| {
+                                    item_to_delete.set(Some(path_for_delete.clone()));
+                                    menu_open_collection.set(None);
+                                },
+                                Trash2 { size: 14 }
+                                "Delete"
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
