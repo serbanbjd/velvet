@@ -388,8 +388,28 @@ fn try_save(dir: &Path, collection: &CollectionItem) -> anyhow::Result<LinkStatu
         });
     }
     write_files(dir, &on_disk, &files)?;
-    record(dir, files);
+    // Where the file system ignores case, a name changed only in letter
+    // case keeps its old spelling on disk: record the names as they are,
+    // or the next save would see the folder as changed.
+    let written = scan(dir)
+        .ok()
+        .filter(|now| same_ignoring_case(now, &files))
+        .unwrap_or(files);
+    record(dir, written);
     Ok(LinkStatus::Synced)
+}
+
+/// Whether `a` and `b` hold the same files, names compared in any case.
+fn same_ignoring_case(a: &Files, b: &Files) -> bool {
+    let key = |files: &Files| -> Vec<(String, Vec<u8>)> {
+        let mut list: Vec<_> = files
+            .iter()
+            .map(|(p, c)| (p.to_string_lossy().to_lowercase(), c.clone()))
+            .collect();
+        list.sort();
+        list
+    };
+    a.len() == b.len() && key(a) == key(b)
 }
 
 /// Brings the files in `dir` from `old` (what is there) to `new`: writes
@@ -1253,6 +1273,10 @@ auth:
             names(stale(&old, &new, false)),
             ["get user.yaml", "gone.yaml", "users/a.yaml"]
         );
+        // What a save records after such a rename: the names left on disk.
+        let on_disk = file(&["get user.yaml", "users/a.yaml"]);
+        assert!(same_ignoring_case(&on_disk, &new));
+        assert!(!same_ignoring_case(&old, &new));
     }
 
     #[test]
