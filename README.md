@@ -33,9 +33,9 @@ velvet-cli run 'httpbin/Get'
 velvet-cli list
 ```
 
-The CLI works while the app is open: the app listens on a local socket and
-applies the CLI's changes to what it has in memory, so they appear right
-away (macOS and Linux; on Windows, quit the app before writing).
+The CLI works while the app is open: the app listens on a local socket
+(a loopback port with a private token on Windows) and applies the CLI's
+changes to what it has in memory, so they appear right away.
 [`skills/velvet/SKILL.md`](skills/velvet/SKILL.md) is
 a skill you can give coding agents (copy it into `.claude/skills/` or your
 agent's skills folder) that teaches them this workflow.
