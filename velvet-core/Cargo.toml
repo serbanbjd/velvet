@@ -21,6 +21,8 @@ once_cell = "1.21.3"
 web-time = "1.1"
 directories = "6.0.0"
 fastrand = "2"
+# The Windows live-control token (see control.rs).
+getrandom = "0.3"
 base64 = "0.22"
 sha2 = "0.10"
 
