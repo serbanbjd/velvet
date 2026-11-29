@@ -440,6 +440,17 @@ fn run(cli: Cli) -> Result<i32> {
             let collection = collection_files::open(&dir)
                 .map_err(|e| anyhow!("could not open {}: {e}", dir.display()))?;
             let name = collections::item_name(&collection).to_string();
+            if ws
+                .collections
+                .iter()
+                .any(|c| collections::item_name(c) == name)
+            {
+                bail!(
+                    "a collection named '{}' already exists; rename it or the one in {} first",
+                    name,
+                    dir.display()
+                );
+            }
             ws.collections.push(collection);
             collections::ensure_ids(ws.collections);
             store.save()?;

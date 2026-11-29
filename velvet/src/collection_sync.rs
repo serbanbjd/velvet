@@ -104,6 +104,17 @@ pub async fn open_collection_folder(mut app_data: Signal<AppData>) -> Result<(),
     };
     let collection = opened.map_err(|e| format!("Could not open {}: {e}", dir.display()))?;
     let mut data = app_data.write();
+    let name = crate::engine::collections::item_name(&collection).to_string();
+    if data
+        .collections
+        .iter()
+        .any(|c| crate::engine::collections::item_name(c) == name)
+    {
+        return Err(format!(
+            "A collection named '{name}' is already in this workspace; rename it first to open {}",
+            dir.display()
+        ));
+    }
     data.collections.push(collection);
     ensure_ids(&mut data.collections);
     Ok(())
