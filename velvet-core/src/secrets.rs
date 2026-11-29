@@ -122,9 +122,12 @@ pub struct Vault {
 #[derive(Default)]
 struct VaultState {
     /// Values this vault has read or written, by id: lets a save reuse the
-    /// id of an unchanged value instead of writing it again, and tells it
-    /// which entries are no longer referenced.
+    /// id of an unchanged value instead of writing it again.
     known: HashMap<String, String>,
+    /// Entries written since the last [`Vault::open`]. Only these are
+    /// deleted once the data stops using them: older entries may still be
+    /// referenced by a backup or by another data folder's file.
+    fresh: HashSet<String>,
     /// Set once the store has failed; secrets then stay in the file.
     failed: Option<String>,
     used: bool,
@@ -187,6 +190,7 @@ impl Vault {
             .collect();
         let mut used: HashSet<String> = HashSet::new();
         let mut unresolved = 0;
+        let mut fresh = Vec::new();
         let mut failure = None;
         for_each_secret(&mut sealed, &mut |value: &mut String| {
             if failure.is_some() || !worth_storing(value) {
@@ -206,6 +210,7 @@ impl Vault {
                         failure = Some(e);
                         return;
                     }
+                    fresh.push(id.clone());
                     by_value.insert(value.clone(), id.clone());
                     id
                 }
@@ -213,6 +218,7 @@ impl Vault {
             used.insert(id.clone());
             *value = format!("{REFERENCE_PREFIX}{id}");
         });
+        state.fresh.extend(fresh);
         if let Some(reason) = failure {
             // Keep every value in the file rather than some here, some there.
             state.failed = Some(reason);
@@ -225,14 +231,15 @@ impl Vault {
             .map(|(value, id)| (id, value))
             .collect();
         let stale: Vec<String> = state
-            .known
-            .keys()
+            .fresh
+            .iter()
             .filter(|id| !used.contains(*id))
             .cloned()
             .collect();
         for id in stale {
             if store.delete(&id).is_ok() {
                 state.known.remove(&id);
+                state.fresh.remove(&id);
             }
         }
         sealed
@@ -250,6 +257,8 @@ impl Vault {
             return missing;
         };
         let mut state = self.lock();
+        // Entries written for the data loaded before are in its file now.
+        state.fresh.clear();
         let mut failure = None;
         for_each_secret(data, &mut |value: &mut String| {
             let Some(id) = value.strip_prefix(REFERENCE_PREFIX).map(str::to_string) else {
@@ -524,5 +533,24 @@ mod tests {
         data.tabs[0].request.auth.bearer_token = "fresh".into();
         vault.seal(&data);
         assert_eq!(vault.status(), Status::Keychain { missing: 0 });
+    }
+
+    #[test]
+    fn opening_other_data_keeps_the_entries_the_first_file_uses() {
+        let store = Arc::new(MemoryStore::default());
+        let vault = Vault::new(Box::new(Shared(store.clone())));
+        // Folder A, saved earlier and opened at launch.
+        let original = data();
+        let a = serde_json::to_string(&vault.seal(&original)).unwrap();
+        let mut a_loaded: AppData = serde_json::from_str(&a).unwrap();
+        vault.open(&mut a_loaded);
+        // The user switches to folder B, which has other data, and it saves.
+        let mut b = AppData::default();
+        vault.open(&mut b);
+        vault.seal(&b);
+        // Folder A's file still resolves.
+        let mut again: AppData = serde_json::from_str(&a).unwrap();
+        assert_eq!(Vault::new(Box::new(Shared(store))).open(&mut again), 0);
+        assert_eq!(again, original);
     }
 }
