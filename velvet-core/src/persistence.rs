@@ -115,13 +115,20 @@ pub fn read_data_file(data_file: &Path) -> anyhow::Result<AppData> {
 fn read_stored(
     data_file: &Path,
 ) -> anyhow::Result<(AppData, Vec<std::collections::BTreeSet<usize>>)> {
+    let value = read_joined(data_file)?;
+    let unsaved = unsaved_collections(&value);
+    Ok((serde_json::from_value(value)?, unsaved))
+}
+
+/// The data file and its workspace files joined into the single-file
+/// layout, as JSON, keeping the [`UNSAVED_KEY`] markers.
+fn read_joined(data_file: &Path) -> anyhow::Result<serde_json::Value> {
     let text = std::fs::read_to_string(data_file)?;
     let mut value: serde_json::Value = serde_json::from_str(&text)?;
     if value.get("format").and_then(|f| f.as_u64()) == Some(SPLIT_FORMAT) {
         join_workspaces(&mut value, &workspaces_dir(data_file))?;
     }
-    let unsaved = unsaved_collections(&value);
-    Ok((serde_json::from_value(value)?, unsaved))
+    Ok(value)
 }
 
 /// Marks a linked collection the data file holds whole because its folder
@@ -417,10 +424,12 @@ fn snapshot(data_file: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(&backups)?;
     let backup = backups.join(format!("app_data-{:012}.json", unix_seconds()));
     // Linked collections stay stubs here: their folders hold them, and
-    // reading the folders would count them as synced.
-    match read_stored(data_file)
+    // reading the folders would count them as synced. Those held whole keep
+    // their [`UNSAVED_KEY`] marker, so restoring the backup keeps them.
+    match read_joined(data_file)
         .ok()
-        .and_then(|(data, _)| serde_json::to_string_pretty(&data).ok())
+        .filter(|value| serde_json::from_value::<AppData>(value.clone()).is_ok())
+        .and_then(|value| serde_json::to_string_pretty(&value).ok())
     {
         Some(whole) => std::fs::write(&backup, whole)?,
         None => {
@@ -828,6 +837,19 @@ mod tests {
         assert_eq!(read.collections, data.collections);
         assert_eq!(folder_items(&read), 2);
         assert_eq!(status(&folder), LinkStatus::Conflict);
+
+        // A backup keeps the app's version too, if it's ever restored.
+        snapshot(&file).unwrap();
+        let backup = std::fs::read_dir(dir.join(BACKUP_DIR_NAME))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        assert_eq!(
+            read_data_file(&backup).unwrap().collections,
+            data.collections
+        );
         write_data_file(&file, &read).unwrap();
         assert!(folder.join("Pulled.yaml").is_file());
         assert!(folder.join("Ping.yaml").is_file());
