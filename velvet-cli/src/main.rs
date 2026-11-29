@@ -427,6 +427,11 @@ fn run(cli: Cli) -> Result<i32> {
             create_folder(&mut store, ws_name.as_deref(), &name, out)?;
         }
         Command::Collection(CollectionCommand::Open { dir }) => {
+            if store.is_live() {
+                // The app keeps track of what each folder last held; it
+                // must be the one to start syncing it.
+                bail!("Velvet is open: use \"Open Collection Folder…\" in its sidebar instead");
+            }
             let dir = std::path::absolute(&dir)?;
             let ws = store.workspace(ws_name.as_deref())?;
             if collection_files::linked_dirs(ws.collections).contains(&dir) {
@@ -443,6 +448,11 @@ fn run(cli: Cli) -> Result<i32> {
             });
         }
         Command::Collection(CollectionCommand::Link { name, dir }) => {
+            if store.is_live() {
+                // The app keeps track of what each folder last held; it
+                // must be the one to start syncing it.
+                bail!("Velvet is open: use \"Save as Folder…\" in its sidebar instead");
+            }
             let dir = std::path::absolute(&dir)?;
             let ws = store.workspace(ws_name.as_deref())?;
             let path = tree::collection_path_mut(ws.collections, &name)?;

@@ -61,18 +61,16 @@ pub fn use_collection_sync(mut app_data: Signal<AppData>, mut workspace: Signal<
                 continue;
             };
             // A change made while the folders were read wins over them.
+            // Dropped rereads aren't counted as synced, so the save that
+            // change queued finds the folders changed and won't overwrite
+            // them.
             if !changed.is_empty()
                 && SAVE_QUEUED.load(Ordering::SeqCst) == SAVE_WRITTEN.load(Ordering::SeqCst)
             {
                 let mut data = app_data.write();
                 let mut ws = workspace.write();
-                for (dir, loaded) in changed {
-                    collection_files::apply_changed(
-                        &mut data.collections,
-                        &mut ws.tabs,
-                        &dir,
-                        loaded,
-                    );
+                for reread in changed {
+                    collection_files::apply_changed(&mut data.collections, &mut ws.tabs, reread);
                 }
             }
             statuses.update(&app_data.peek().collections);

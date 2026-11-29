@@ -396,12 +396,12 @@ pub fn CollectionEntry(
                                                     spawn(async move {
                                                         let read = {
                                                             let dir = dir.clone();
-                                                            tokio::task::spawn_blocking(move || collection_files::open(&dir)).await
+                                                            tokio::task::spawn_blocking(move || collection_files::reread(&dir)).await
                                                         };
                                                         match read {
-                                                            Ok(Ok(loaded)) => {
+                                                            Ok(Ok(reread)) => {
                                                                 let mut data = app_data.write();
-                                                                collection_files::apply_changed(&mut data.collections, &mut workspace.write().tabs, &dir, loaded);
+                                                                collection_files::apply_changed(&mut data.collections, &mut workspace.write().tabs, reread);
                                                             }
                                                             Ok(Err(e)) => update_error.set(Some(format!("Could not read {}: {e}", dir.display()))),
                                                             _ => {}
