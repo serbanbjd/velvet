@@ -293,6 +293,7 @@ mod tests {
                 source_url: None,
                 variables: Vec::new(),
                 auth: Default::default(),
+                path: None,
             }],
             ..AppData::default()
         };

@@ -187,8 +187,10 @@ pub fn duplicate_item(items: &mut Vec<CollectionItem>, index_path: &[usize]) -> 
     collect_ids(siblings, &mut taken);
     fresh_ids(&mut copy, &mut taken);
     match &mut copy {
-        CollectionItem::Folder { name, .. } => {
+        CollectionItem::Folder { name, path, .. } => {
             *name = unique_copy_name(siblings, name, true);
+            // The copy lives in the data file, not in the original's folder.
+            *path = None;
         }
         CollectionItem::Request(name, request) => {
             *name = unique_copy_name(siblings, name, false);
@@ -295,7 +297,14 @@ pub fn move_item(
     to_folder: &[usize],
 ) -> Result<Vec<usize>, MoveError> {
     check_move(items, from, to_folder)?;
-    let item = remove_item(items, from).ok_or(MoveError::InvalidPath)?;
+    let mut item = remove_item(items, from).ok_or(MoveError::InvalidPath)?;
+    if let CollectionItem::Folder { path, .. } = &mut item {
+        // Only a top-level collection can be kept in its own folder; one
+        // moved inside another is stored with it.
+        if !to_folder.is_empty() {
+            *path = None;
+        }
+    }
     let to_folder = path_after_removal(to_folder, from);
     append_to_folder(items, &to_folder, item).ok_or(MoveError::InvalidPath)
 }
@@ -438,12 +447,18 @@ pub fn replace_collection(
     // keeps its ids.
     if let (
         CollectionItem::Folder {
-            items: previous, ..
+            items: previous,
+            path: linked,
+            ..
         },
-        CollectionItem::Folder { items: next, .. },
+        CollectionItem::Folder {
+            items: next, path, ..
+        },
     ) = (&*slot, &mut collection)
     {
         carry(previous, next);
+        // A collection kept in a folder stays there.
+        path.clone_from(linked);
     }
     *slot = collection;
     // New requests (and any the spec repeats) get ids here.
@@ -522,6 +537,7 @@ mod tests {
             source_url: None,
             variables: vec![],
             auth: Default::default(),
+            path: None,
         }
     }
 

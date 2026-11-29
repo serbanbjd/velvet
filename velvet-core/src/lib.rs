@@ -4,6 +4,7 @@
 //! both build on it, and its tests run without the desktop libraries.
 
 pub mod capture;
+pub mod collection_files;
 pub mod collections;
 pub mod control;
 pub mod cookies;

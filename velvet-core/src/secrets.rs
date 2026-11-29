@@ -319,6 +319,17 @@ impl Vault {
     /// Returns how many references couldn't be resolved; those are left as
     /// they are.
     pub fn open(&self, data: &mut AppData) -> usize {
+        self.resolve(data, true)
+    }
+
+    /// Like [`Vault::open`], for part of the data already open, such as a
+    /// collection read again from its folder. The status catches up on the
+    /// next save.
+    pub fn open_part(&self, data: &mut AppData) -> usize {
+        self.resolve(data, false)
+    }
+
+    fn resolve(&self, data: &mut AppData, whole: bool) -> usize {
         let mut missing = 0;
         let Some(store) = &self.store else {
             for_each_secret(data, &mut |value: &mut String| {
@@ -327,8 +338,10 @@ impl Vault {
             return missing;
         };
         let mut state = self.lock();
-        // Entries written for the data loaded before are in its file now.
-        state.fresh.clear();
+        if whole {
+            // Entries written for the data loaded before are in its file now.
+            state.fresh.clear();
+        }
         let mut reached = false;
         let mut failure = None;
         for_each_secret(data, &mut |value: &mut String| {
@@ -359,7 +372,9 @@ impl Vault {
         });
         state.reached |= reached;
         state.used = true;
-        state.missing = missing;
+        if whole {
+            state.missing = missing;
+        }
         if let Some(reason) = failure {
             state.failed = Some(reason);
         }
@@ -417,6 +432,34 @@ fn workspace_secrets(
     }
     for tab in tabs {
         auth_secrets(&mut tab.request.auth, f);
+    }
+}
+
+/// Whether `collection` still holds a secret value itself, rather than a
+/// keychain reference or a `{{variable}}`: what a save leaves when there is
+/// no keychain to put it in.
+pub fn holds_secret_values(collection: &CollectionItem) -> bool {
+    let mut copy = [collection.clone()];
+    // Current values stay in the data file and never reach the folder.
+    clear_current_values(&mut copy);
+    let mut found = false;
+    collection_secrets(&mut copy, &mut |value: &mut String| {
+        found |= worth_storing(value);
+    });
+    found
+}
+
+fn clear_current_values(items: &mut [CollectionItem]) {
+    for item in items {
+        if let CollectionItem::Folder {
+            items, variables, ..
+        } = item
+        {
+            for var in variables.iter_mut() {
+                var.current_value.clear();
+            }
+            clear_current_values(items);
+        }
     }
 }
 
@@ -510,6 +553,34 @@ mod tests {
         }
     }
 
+    #[test]
+    fn only_values_written_to_a_folder_count_as_held() {
+        let variable = |initial: &str, current: &str| EnvVariable {
+            key: "token".into(),
+            initial_value: initial.into(),
+            current_value: current.into(),
+            secret: true,
+            ..Default::default()
+        };
+        let collection = |variable| CollectionItem::Folder {
+            name: "API".into(),
+            items: vec![],
+            source_url: None,
+            variables: vec![variable],
+            auth: AuthConfig::default(),
+            path: None,
+        };
+        // A current value is local-only: it never reaches the folder.
+        assert!(!holds_secret_values(&collection(variable(
+            "",
+            "local-secret"
+        ))));
+        assert!(holds_secret_values(&collection(variable(
+            "shared-secret",
+            ""
+        ))));
+    }
+
     fn data() -> AppData {
         let mut request = RequestState::new(HttpMethod::GET);
         request.auth = AuthConfig {
@@ -532,6 +603,7 @@ mod tests {
                     bearer_token: "{{token}}".into(),
                     ..AuthConfig::default()
                 },
+                path: None,
             }],
             environments: vec![env],
             tabs: vec![Tab::new(1, request, None)],

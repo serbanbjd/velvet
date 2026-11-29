@@ -98,12 +98,67 @@ pub fn load_app_data_from(dir: &Path) -> anyhow::Result<AppData> {
 /// Reads `data_file` (an `app_data.json`) and the workspace files it lists,
 /// as they are on disk. Fails if any of them is missing or doesn't parse.
 pub fn read_data_file(data_file: &Path) -> anyhow::Result<AppData> {
+    let (mut data, unsaved) = read_stored(data_file)?;
+    let none = std::collections::BTreeSet::new();
+    let marked = |i: usize| unsaved.get(i).unwrap_or(&none);
+    crate::collection_files::load_linked(&mut data.collections, marked(0));
+    for (i, other) in data.other_workspaces.iter_mut().enumerate() {
+        crate::collection_files::load_linked(&mut other.collections, marked(i + 1));
+    }
+    Ok(data)
+}
+
+/// The data as the data file and its workspace files hold it: linked
+/// collections as their stubs, without reading their folders (which would
+/// count them as synced). Also returns, for the open workspace and then
+/// each other one, which of its collections are marked [`UNSAVED_KEY`].
+fn read_stored(
+    data_file: &Path,
+) -> anyhow::Result<(AppData, Vec<std::collections::BTreeSet<usize>>)> {
+    let value = read_joined(data_file)?;
+    let unsaved = unsaved_collections(&value);
+    Ok((serde_json::from_value(value)?, unsaved))
+}
+
+/// The data file and its workspace files joined into the single-file
+/// layout, as JSON, keeping the [`UNSAVED_KEY`] markers.
+fn read_joined(data_file: &Path) -> anyhow::Result<serde_json::Value> {
     let text = std::fs::read_to_string(data_file)?;
     let mut value: serde_json::Value = serde_json::from_str(&text)?;
     if value.get("format").and_then(|f| f.as_u64()) == Some(SPLIT_FORMAT) {
         join_workspaces(&mut value, &workspaces_dir(data_file))?;
     }
-    Ok(serde_json::from_value(value)?)
+    Ok(value)
+}
+
+/// Marks a linked collection the data file holds whole because its folder
+/// couldn't take the last save (see [`crate::collection_files::Kept`]).
+const UNSAVED_KEY: &str = "unsaved";
+
+/// For the open workspace and then each other one in `value`: the
+/// positions of its collections marked [`UNSAVED_KEY`]. Marked per
+/// collection, since a folder linked in two workspaces is held whole in
+/// at most one of them.
+fn unsaved_collections(value: &serde_json::Value) -> Vec<std::collections::BTreeSet<usize>> {
+    let mut lists = vec![value.get("collections")];
+    if let Some(others) = value.get("other_workspaces").and_then(|o| o.as_array()) {
+        lists.extend(others.iter().map(|w| w.get("collections")));
+    }
+    lists
+        .into_iter()
+        .map(|list| {
+            list.and_then(|l| l.as_array())
+                .into_iter()
+                .flatten()
+                .enumerate()
+                .filter(|(_, item)| {
+                    item.get("Folder").and_then(|f| f.get(UNSAVED_KEY))
+                        == Some(&serde_json::Value::Bool(true))
+                })
+                .map(|(i, _)| i)
+                .collect()
+        })
+        .collect()
 }
 
 fn workspaces_dir(data_file: &Path) -> PathBuf {
@@ -226,7 +281,9 @@ fn split_workspaces(
 /// written yet; unchanged files aren't rewritten, which keeps sync tools
 /// and version control quiet. Workspace files are never deleted here.
 pub fn write_data_file(data_file: &Path, data: &AppData) -> anyhow::Result<()> {
-    let (index, workspaces) = split_workspaces(app_data_value(data)?);
+    let mut value = app_data_value(data)?;
+    store_linked_collections(&mut value);
+    let (index, workspaces) = split_workspaces(value);
     let dir = workspaces_dir(data_file);
     if !workspaces.is_empty() {
         std::fs::create_dir_all(&dir)?;
@@ -239,6 +296,63 @@ pub fn write_data_file(data_file: &Path, data: &AppData) -> anyhow::Result<()> {
     // Only now is no file on disk pointing at the entries it dropped.
     crate::secrets::vault().release_unused();
     Ok(())
+}
+
+/// Writes each collection kept as a folder of files (see
+/// [`crate::collection_files`]) to its folder, and leaves just its stub in
+/// `value`. A folder that can't be written doesn't stop the save; its
+/// status says why.
+fn store_linked_collections(value: &mut serde_json::Value) {
+    use crate::collection_files;
+    use crate::models::CollectionItem;
+    let mut lists: Vec<&mut serde_json::Value> = Vec::new();
+    let Some(fields) = value.as_object_mut() else {
+        return;
+    };
+    let mut others = fields.remove("other_workspaces");
+    if let Some(collections) = fields.get_mut("collections") {
+        lists.push(collections);
+    }
+    if let Some(serde_json::Value::Array(workspaces)) = &mut others {
+        for workspace in workspaces {
+            if let Some(collections) = workspace.get_mut("collections") {
+                lists.push(collections);
+            }
+        }
+    }
+    let mut written = collection_files::Written::default();
+    for list in lists {
+        let Some(items) = list.as_array_mut() else {
+            continue;
+        };
+        for item in items {
+            if item
+                .pointer("/Folder/path")
+                .and_then(|p| p.as_str())
+                .is_none()
+            {
+                continue;
+            }
+            let Ok(collection) = serde_json::from_value::<CollectionItem>(item.clone()) else {
+                continue;
+            };
+            match collection_files::store(&collection, &mut written) {
+                collection_files::Kept::Stub(stub) => {
+                    if let Ok(stub) = serde_json::to_value(stub) {
+                        *item = stub;
+                    }
+                }
+                collection_files::Kept::Whole => {
+                    if let Some(folder) = item.get_mut("Folder").and_then(|f| f.as_object_mut()) {
+                        folder.insert(UNSAVED_KEY.into(), serde_json::Value::Bool(true));
+                    }
+                }
+            }
+        }
+    }
+    if let Some(others) = others {
+        fields.insert("other_workspaces".into(), others);
+    }
 }
 
 fn write_if_changed(path: &Path, contents: &[u8]) -> std::io::Result<()> {
@@ -309,9 +423,13 @@ fn snapshot(data_file: &Path) -> std::io::Result<()> {
     let backups = dir.join(BACKUP_DIR_NAME);
     std::fs::create_dir_all(&backups)?;
     let backup = backups.join(format!("app_data-{:012}.json", unix_seconds()));
-    match read_data_file(data_file)
+    // Linked collections stay stubs here: their folders hold them, and
+    // reading the folders would count them as synced. Those held whole keep
+    // their [`UNSAVED_KEY`] marker, so restoring the backup keeps them.
+    match read_joined(data_file)
         .ok()
-        .and_then(|data| serde_json::to_string_pretty(&data).ok())
+        .filter(|value| serde_json::from_value::<AppData>(value.clone()).is_ok())
+        .and_then(|value| serde_json::to_string_pretty(&value).ok())
     {
         Some(whole) => std::fs::write(&backup, whole)?,
         None => {
@@ -609,6 +727,187 @@ mod tests {
         assert!(w2.contains("Prod") && !w2.contains("\"id\""));
 
         assert_eq!(read_data_file(&file).unwrap(), data);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn linked_collections_live_in_their_folders() {
+        use crate::models::{CollectionItem, HttpMethod, RequestState};
+        let dir = temp_dir("linked");
+        let file = dir.join(DATA_FILE_NAME);
+        let folder = dir.join("repo").join("My API");
+        let mut request = RequestState::new(HttpMethod::GET);
+        request.id = "r1".into();
+        request.name = "Ping".into();
+        let collection = CollectionItem::Folder {
+            name: "My API".into(),
+            items: vec![CollectionItem::Request("Ping".into(), request)],
+            source_url: None,
+            variables: vec![],
+            auth: Default::default(),
+            path: Some(folder.to_string_lossy().into_owned()),
+        };
+        crate::collection_files::link(&folder, "My API").unwrap();
+        let mut data = two_workspaces();
+        data.collections = vec![collection.clone()];
+        data.other_workspaces[0].collections = vec![collection];
+        write_data_file(&file, &data).unwrap();
+
+        let w1 = std::fs::read_to_string(dir.join("workspaces/w1.json")).unwrap();
+        let w2 = std::fs::read_to_string(dir.join("workspaces/w2.json")).unwrap();
+        assert!(w1.contains("My API") && !w1.contains("Ping"), "{w1}");
+        assert!(!w2.contains("Ping"), "{w2}");
+        assert!(folder.join("Ping.yaml").is_file());
+        assert_eq!(read_data_file(&file).unwrap(), data);
+
+        // The open workspace's edit wins over the other workspace's copy
+        // of the same folder.
+        let rename = |data: &mut AppData, name: &str| {
+            if let CollectionItem::Folder { items, .. } = &mut data.collections[0] {
+                if let CollectionItem::Request(n, r) = &mut items[0] {
+                    *n = name.into();
+                    r.name = name.into();
+                }
+            }
+        };
+        rename(&mut data, "Pong");
+        write_data_file(&file, &data).unwrap();
+        assert!(folder.join("Pong.yaml").is_file());
+        assert!(!folder.join("Ping.yaml").exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn edits_the_folder_cannot_take_stay_in_the_data_file() {
+        use crate::collection_files::{status, LinkStatus};
+        use crate::models::{CollectionItem, HttpMethod, RequestState};
+        let dir = temp_dir("unsaved");
+        let file = dir.join(DATA_FILE_NAME);
+        let folder = dir.join("My API");
+        let mut request = RequestState::new(HttpMethod::GET);
+        request.id = "r1".into();
+        request.name = "Ping".into();
+        let mut data = two_workspaces();
+        data.collections = vec![CollectionItem::Folder {
+            name: "My API".into(),
+            items: vec![CollectionItem::Request("Ping".into(), request)],
+            source_url: None,
+            variables: vec![],
+            auth: Default::default(),
+            path: Some(folder.to_string_lossy().into_owned()),
+        }];
+        // The other workspace has the same folder open too.
+        data.other_workspaces[0].collections = data.collections.clone();
+        crate::collection_files::link(&folder, "My API").unwrap();
+        write_data_file(&file, &data).unwrap();
+
+        // A pull changes the folder, and the app has an edit of its own.
+        std::fs::write(folder.join("Pulled.yaml"), "method: GET\n").unwrap();
+        data.collections[0] = match data.collections[0].clone() {
+            CollectionItem::Folder {
+                mut items,
+                name,
+                path,
+                ..
+            } => {
+                items.clear();
+                CollectionItem::Folder {
+                    name,
+                    items,
+                    source_url: None,
+                    variables: vec![],
+                    auth: Default::default(),
+                    path,
+                }
+            }
+            other => other,
+        };
+        write_data_file(&file, &data).unwrap();
+        assert_eq!(status(&folder), LinkStatus::Conflict);
+        assert!(folder.join("Pulled.yaml").is_file());
+
+        // After a restart the app still has its version, still in conflict,
+        // and saving doesn't touch the folder until the user picks one. The
+        // other workspace's copy, stored as a stub, takes the folder's.
+        let folder_items = |data: &AppData| match &data.other_workspaces[0].collections[0] {
+            CollectionItem::Folder { items, .. } => items.len(),
+            _ => 0,
+        };
+        let read = read_data_file(&file).unwrap();
+        assert_eq!(read.collections, data.collections);
+        assert_eq!(folder_items(&read), 2);
+        assert_eq!(status(&folder), LinkStatus::Conflict);
+
+        // A backup keeps the app's version too, if it's ever restored.
+        snapshot(&file).unwrap();
+        let backup = std::fs::read_dir(dir.join(BACKUP_DIR_NAME))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        assert_eq!(
+            read_data_file(&backup).unwrap().collections,
+            data.collections
+        );
+        write_data_file(&file, &read).unwrap();
+        assert!(folder.join("Pulled.yaml").is_file());
+        assert!(folder.join("Ping.yaml").is_file());
+        let read = read_data_file(&file).unwrap();
+        assert_eq!(read.collections, data.collections);
+        assert_eq!(folder_items(&read), 2);
+
+        // A save while the folder is away doesn't end the conflict either.
+        let yaml = folder.join("collection.yaml");
+        let away = dir.join("collection.yaml.away");
+        std::fs::rename(&yaml, &away).unwrap();
+        write_data_file(&file, &read).unwrap();
+        assert_eq!(status(&folder), LinkStatus::Missing);
+        std::fs::rename(&away, &yaml).unwrap();
+        write_data_file(&file, &read).unwrap();
+        assert_eq!(status(&folder), LinkStatus::Conflict);
+        assert!(folder.join("Pulled.yaml").is_file());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_copy_in_another_workspace_keeps_its_edits_while_the_folder_is_away() {
+        use crate::models::{CollectionItem, HttpMethod, RequestState};
+        let dir = temp_dir("away");
+        let file = dir.join(DATA_FILE_NAME);
+        let folder = dir.join("My API");
+        let mut data = two_workspaces();
+        data.collections = vec![CollectionItem::Folder {
+            name: "My API".into(),
+            items: vec![],
+            source_url: None,
+            variables: vec![],
+            auth: Default::default(),
+            path: Some(folder.to_string_lossy().into_owned()),
+        }];
+        data.other_workspaces[0].collections = data.collections.clone();
+        crate::collection_files::link(&folder, "My API").unwrap();
+        write_data_file(&file, &data).unwrap();
+
+        // The folder goes away, and the other workspace's copy has an edit.
+        let away = dir.join("away");
+        std::fs::rename(&folder, &away).unwrap();
+        let mut request = RequestState::new(HttpMethod::GET);
+        request.id = "r1".into();
+        request.name = "Edited".into();
+        if let CollectionItem::Folder { items, .. } = &mut data.other_workspaces[0].collections[0] {
+            items.push(CollectionItem::Request("Edited".into(), request));
+        }
+        write_data_file(&file, &data).unwrap();
+        let w2 = std::fs::read_to_string(dir.join("workspaces/w2.json")).unwrap();
+        assert!(w2.contains("Edited") && w2.contains(UNSAVED_KEY), "{w2}");
+
+        // Back again: the open workspace's copy matches the folder, which
+        // still doesn't hold the other copy's edit.
+        std::fs::rename(&away, &folder).unwrap();
+        write_data_file(&file, &data).unwrap();
+        let w2 = std::fs::read_to_string(dir.join("workspaces/w2.json")).unwrap();
+        assert!(w2.contains("Edited") && w2.contains(UNSAVED_KEY), "{w2}");
         let _ = std::fs::remove_dir_all(dir);
     }
 

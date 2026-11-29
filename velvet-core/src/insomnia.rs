@@ -78,6 +78,7 @@ pub fn parse_insomnia(content: &str) -> Result<(CollectionItem, Vec<Environment>
             source_url: None,
             variables: vec![],
             auth: Default::default(),
+            path: None,
         },
         environments,
     ))
@@ -265,6 +266,7 @@ fn build_items(
                         source_url: None,
                         variables: vec![],
                         auth: Default::default(),
+                        path: None,
                     });
                 }
                 Some("request") => {
@@ -301,6 +303,7 @@ fn parse_insomnia_v5(v: &Value, known: &HashSet<String>) -> Result<CollectionIte
         source_url: None,
         variables: vec![],
         auth: Default::default(),
+        path: None,
     })
 }
 
@@ -315,6 +318,7 @@ fn build_items_v5(list: &[Value], known: &HashSet<String>) -> Vec<CollectionItem
                 source_url: None,
                 variables: vec![],
                 auth: Default::default(),
+                path: None,
             });
         } else if item["method"].is_string() {
             // v5 HTTP requests use the same field names (method, url,
