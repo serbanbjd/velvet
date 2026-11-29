@@ -83,6 +83,13 @@ pub fn status(dir: &Path) -> LinkStatus {
         .unwrap_or_default()
 }
 
+/// Whether the app holds only the data file's stub for the collection in
+/// `dir`, because the folder couldn't be read: stopping its sync then
+/// would leave an empty collection.
+pub fn is_placeholder(dir: &Path) -> bool {
+    links().get(dir).is_some_and(|link| link.placeholder)
+}
+
 fn set_status(dir: &Path, status: LinkStatus) {
     links().entry(dir.to_path_buf()).or_default().status = status;
 }
@@ -621,8 +628,7 @@ pub fn store(collection: &CollectionItem, written: &mut BTreeSet<PathBuf>) -> Ke
     if !written.insert(dir.to_path_buf()) {
         return Kept::Stub(Box::new(stub(collection)));
     }
-    let placeholder = links().get(dir).is_some_and(|link| link.placeholder);
-    if placeholder {
+    if is_placeholder(dir) {
         if *collection == stub(collection) {
             return Kept::Stub(Box::new(stub(collection)));
         }
@@ -1129,6 +1135,9 @@ auth:
         assert!(load(&dir).is_err());
         assert_eq!(status(&dir), LinkStatus::Missing);
         assert_eq!(save(&dir, &original), LinkStatus::Missing);
+        let mut stubs = vec![stub(&original)];
+        load_linked(&mut stubs, &BTreeSet::new());
+        assert!(is_placeholder(&dir));
         assert!(!dir.exists());
     }
 
