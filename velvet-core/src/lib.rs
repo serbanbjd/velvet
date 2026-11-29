@@ -17,4 +17,5 @@ pub mod openapi;
 pub mod persistence;
 pub mod postman;
 pub mod resolver;
+pub mod secrets;
 pub mod variables;

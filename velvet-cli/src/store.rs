@@ -88,6 +88,7 @@ impl Store {
         };
         let mut data: AppData = data;
         data.upgrade_ids();
+        crate::engine::secrets::vault().open(&mut data);
         Ok(Self {
             path,
             data,
@@ -242,6 +243,8 @@ mod tests {
     use super::*;
 
     fn temp_file(name: &str) -> PathBuf {
+        // Keep tests out of the developer's real keychain.
+        crate::engine::secrets::init(crate::engine::secrets::Vault::disabled());
         let dir =
             std::env::temp_dir().join(format!("velvet-cli-store-{}-{}", name, std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();

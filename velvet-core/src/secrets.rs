@@ -1,0 +1,517 @@
+//! Keeps secret values out of the data file.
+//!
+//! When the data file is written, every secret value (auth tokens,
+//! passwords, client secrets, API keys, and environment variables marked
+//! secret) is stored in the system keychain and replaced in the JSON by a
+//! reference, `velvet-secret:<id>`. When the file is read, the references
+//! are swapped back for their values. Backups are copies of the file, so
+//! they hold references too, and velvet-cli goes through the same code.
+//!
+//! Without a usable keychain (e.g. Linux with no Secret Service running),
+//! values stay in the file as before; [`status`] says which case applies so
+//! the app can tell the user. A reference whose keychain entry is missing
+//! (the file was copied to another computer) is left in place, so saving
+//! doesn't lose it.
+//!
+//! Set `VELVET_KEYCHAIN=off` to keep secrets in the file (tests use this).
+
+use crate::models::{AppData, AuthConfig, CollectionItem, Environment, RequestState, Tab};
+use std::collections::{HashMap, HashSet};
+use std::sync::{Mutex, OnceLock};
+
+/// What a secret value is replaced with in the data file, before its id.
+pub const REFERENCE_PREFIX: &str = "velvet-secret:";
+
+/// The keychain service name entries are stored under.
+const SERVICE: &str = "Velvet";
+
+/// Where secret values are kept.
+pub trait SecretStore: Send + Sync {
+    fn get(&self, id: &str) -> Result<Option<String>, String>;
+    fn set(&self, id: &str, value: &str) -> Result<(), String>;
+    fn delete(&self, id: &str) -> Result<(), String>;
+}
+
+/// The system keychain: macOS Keychain, Windows Credential Manager, or the
+/// Secret Service (GNOME Keyring, KWallet) on Linux.
+pub struct Keychain;
+
+impl Keychain {
+    fn entry(id: &str) -> Result<keyring::Entry, String> {
+        keyring::Entry::new(SERVICE, id).map_err(|e| e.to_string())
+    }
+}
+
+impl SecretStore for Keychain {
+    fn get(&self, id: &str) -> Result<Option<String>, String> {
+        match Self::entry(id)?.get_password() {
+            Ok(value) => Ok(Some(value)),
+            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+
+    fn set(&self, id: &str, value: &str) -> Result<(), String> {
+        Self::entry(id)?
+            .set_password(value)
+            .map_err(|e| e.to_string())
+    }
+
+    fn delete(&self, id: &str) -> Result<(), String> {
+        match Self::entry(id)?.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+}
+
+/// An in-memory store, for tests.
+#[derive(Default)]
+pub struct MemoryStore(Mutex<HashMap<String, String>>);
+
+impl MemoryStore {
+    pub fn len(&self) -> usize {
+        self.0.lock().map(|m| m.len()).unwrap_or_default()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+impl SecretStore for MemoryStore {
+    fn get(&self, id: &str) -> Result<Option<String>, String> {
+        Ok(self.0.lock().map_err(|e| e.to_string())?.get(id).cloned())
+    }
+
+    fn set(&self, id: &str, value: &str) -> Result<(), String> {
+        self.0
+            .lock()
+            .map_err(|e| e.to_string())?
+            .insert(id.to_string(), value.to_string());
+        Ok(())
+    }
+
+    fn delete(&self, id: &str) -> Result<(), String> {
+        self.0.lock().map_err(|e| e.to_string())?.remove(id);
+        Ok(())
+    }
+}
+
+/// Where secrets are being kept, for showing in the app.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Status {
+    /// Nothing has needed the keychain yet.
+    Unused,
+    /// Secrets are in the keychain. `missing` references in the data file
+    /// had no entry in this computer's keychain (the file came from
+    /// another computer), so those values are empty.
+    Keychain { missing: usize },
+    /// The keychain couldn't be used, so secrets stay in the data file.
+    InFile { reason: String },
+    /// Turned off with `VELVET_KEYCHAIN=off`.
+    Off,
+}
+
+/// Moves secret values between a data set and a [`SecretStore`].
+pub struct Vault {
+    store: Option<Box<dyn SecretStore>>,
+    state: Mutex<VaultState>,
+}
+
+#[derive(Default)]
+struct VaultState {
+    /// Values this vault has read or written, by id: lets a save reuse the
+    /// id of an unchanged value instead of writing it again, and tells it
+    /// which entries are no longer referenced.
+    known: HashMap<String, String>,
+    /// Set once the store has failed; secrets then stay in the file.
+    failed: Option<String>,
+    used: bool,
+    /// References the last [`Vault::open`] couldn't resolve.
+    missing: usize,
+}
+
+impl Vault {
+    pub fn new(store: Box<dyn SecretStore>) -> Self {
+        Self {
+            store: Some(store),
+            state: Mutex::default(),
+        }
+    }
+
+    /// A vault that leaves secrets in the file.
+    pub fn disabled() -> Self {
+        Self {
+            store: None,
+            state: Mutex::default(),
+        }
+    }
+
+    pub fn status(&self) -> Status {
+        let Some(_) = &self.store else {
+            return Status::Off;
+        };
+        let state = self.lock();
+        match (&state.failed, state.used) {
+            (Some(reason), _) => Status::InFile {
+                reason: reason.clone(),
+            },
+            (None, true) => Status::Keychain {
+                missing: state.missing,
+            },
+            (None, false) => Status::Unused,
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, VaultState> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The data as it should be written: a copy of `data` with each secret
+    /// value replaced by a reference to its keychain entry. Entries this
+    /// vault wrote or read earlier that the data no longer uses are deleted.
+    pub fn seal(&self, data: &AppData) -> AppData {
+        let mut sealed = data.clone();
+        let Some(store) = &self.store else {
+            return sealed;
+        };
+        let mut state = self.lock();
+        if state.failed.is_some() {
+            return sealed;
+        }
+        let mut by_value: HashMap<String, String> = state
+            .known
+            .iter()
+            .map(|(id, value)| (value.clone(), id.clone()))
+            .collect();
+        let mut used: HashSet<String> = HashSet::new();
+        let mut failure = None;
+        for_each_secret(&mut sealed, &mut |value: &mut String| {
+            if failure.is_some() || !worth_storing(value) {
+                if let Some(id) = value.strip_prefix(REFERENCE_PREFIX) {
+                    used.insert(id.to_string());
+                }
+                return;
+            }
+            let id = match by_value.get(value.as_str()) {
+                Some(id) => id.clone(),
+                None => {
+                    let id = crate::collections::new_id();
+                    if let Err(e) = store.set(&id, value) {
+                        failure = Some(e);
+                        return;
+                    }
+                    by_value.insert(value.clone(), id.clone());
+                    id
+                }
+            };
+            used.insert(id.clone());
+            *value = format!("{REFERENCE_PREFIX}{id}");
+        });
+        if let Some(reason) = failure {
+            // Keep every value in the file rather than some here, some there.
+            state.failed = Some(reason);
+            return data.clone();
+        }
+        state.used = true;
+        state.known = by_value
+            .into_iter()
+            .map(|(value, id)| (id, value))
+            .collect();
+        let stale: Vec<String> = state
+            .known
+            .keys()
+            .filter(|id| !used.contains(*id))
+            .cloned()
+            .collect();
+        for id in stale {
+            if store.delete(&id).is_ok() {
+                state.known.remove(&id);
+            }
+        }
+        sealed
+    }
+
+    /// Replaces references in data read from the file with their values.
+    /// Returns how many references couldn't be resolved; those are left as
+    /// they are.
+    pub fn open(&self, data: &mut AppData) -> usize {
+        let mut missing = 0;
+        let Some(store) = &self.store else {
+            for_each_secret(data, &mut |value: &mut String| {
+                missing += usize::from(value.starts_with(REFERENCE_PREFIX));
+            });
+            return missing;
+        };
+        let mut state = self.lock();
+        let mut failure = None;
+        for_each_secret(data, &mut |value: &mut String| {
+            let Some(id) = value.strip_prefix(REFERENCE_PREFIX).map(str::to_string) else {
+                return;
+            };
+            let found = match state.known.get(&id) {
+                Some(known) => Some(known.clone()),
+                None if failure.is_some() => None,
+                None => match store.get(&id) {
+                    Ok(found) => found,
+                    Err(e) => {
+                        failure = Some(e);
+                        None
+                    }
+                },
+            };
+            match found {
+                Some(found) => {
+                    state.known.insert(id, found.clone());
+                    *value = found;
+                }
+                None => missing += 1,
+            }
+        });
+        state.used = true;
+        state.missing = missing;
+        if let Some(reason) = failure {
+            state.failed = Some(reason);
+        }
+        missing
+    }
+}
+
+/// Whether `value` should go to the keychain: not empty, not already a
+/// reference, and not just a `{{variable}}`, which is no secret itself.
+fn worth_storing(value: &str) -> bool {
+    let trimmed = value.trim();
+    !trimmed.is_empty()
+        && !value.starts_with(REFERENCE_PREFIX)
+        && !(trimmed.starts_with("{{")
+            && trimmed.ends_with("}}")
+            && trimmed.matches("{{").count() == 1)
+}
+
+/// Calls `f` on every secret value in `data`, in every workspace.
+pub fn for_each_secret(data: &mut AppData, f: &mut dyn FnMut(&mut String)) {
+    workspace_secrets(
+        &mut data.collections,
+        &mut data.environments,
+        &mut data.history,
+        &mut data.tabs,
+        f,
+    );
+    for other in &mut data.other_workspaces {
+        workspace_secrets(
+            &mut other.collections,
+            &mut other.environments,
+            &mut other.history,
+            &mut other.tabs,
+            f,
+        );
+    }
+}
+
+fn workspace_secrets(
+    collections: &mut [CollectionItem],
+    environments: &mut [Environment],
+    history: &mut [RequestState],
+    tabs: &mut [Tab],
+    f: &mut dyn FnMut(&mut String),
+) {
+    collection_secrets(collections, f);
+    for env in environments {
+        for var in env.variables.iter_mut().filter(|v| v.secret) {
+            f(&mut var.initial_value);
+            f(&mut var.current_value);
+        }
+    }
+    for request in history {
+        auth_secrets(&mut request.auth, f);
+    }
+    for tab in tabs {
+        auth_secrets(&mut tab.request.auth, f);
+    }
+}
+
+fn collection_secrets(items: &mut [CollectionItem], f: &mut dyn FnMut(&mut String)) {
+    for item in items {
+        match item {
+            CollectionItem::Folder {
+                items,
+                auth,
+                variables,
+                ..
+            } => {
+                auth_secrets(auth, f);
+                for var in variables.iter_mut().filter(|v| v.secret) {
+                    f(&mut var.initial_value);
+                    f(&mut var.current_value);
+                }
+                collection_secrets(items, f);
+            }
+            CollectionItem::Request(_, request) => auth_secrets(&mut request.auth, f),
+        }
+    }
+}
+
+fn auth_secrets(auth: &mut AuthConfig, f: &mut dyn FnMut(&mut String)) {
+    f(&mut auth.bearer_token);
+    f(&mut auth.basic_password);
+    f(&mut auth.cc_client_secret);
+    f(&mut auth.api_key_value);
+}
+
+static VAULT: OnceLock<Vault> = OnceLock::new();
+
+/// The vault the app and velvet-cli use: the system keychain, unless
+/// `VELVET_KEYCHAIN=off`. Unit tests use an in-memory store.
+pub fn vault() -> &'static Vault {
+    VAULT.get_or_init(|| {
+        if cfg!(test) {
+            Vault::new(Box::<MemoryStore>::default())
+        } else if std::env::var("VELVET_KEYCHAIN").is_ok_and(|v| v.eq_ignore_ascii_case("off")) {
+            Vault::disabled()
+        } else {
+            Vault::new(Box::new(Keychain))
+        }
+    })
+}
+
+/// Uses `vault` instead of the default, if no vault has been used yet.
+/// Returns whether it was set. For velvet-cli's tests.
+pub fn init(vault: Vault) -> bool {
+    VAULT.set(vault).is_ok()
+}
+
+/// Where the app's secrets are kept, for the settings menu.
+pub fn status() -> Status {
+    vault().status()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::{AuthType, EnvVariable, HttpMethod};
+    use std::sync::Arc;
+
+    /// Shares one [`MemoryStore`] between a vault and the test.
+    struct Shared(Arc<MemoryStore>);
+
+    impl SecretStore for Shared {
+        fn get(&self, id: &str) -> Result<Option<String>, String> {
+            self.0.get(id)
+        }
+        fn set(&self, id: &str, value: &str) -> Result<(), String> {
+            self.0.set(id, value)
+        }
+        fn delete(&self, id: &str) -> Result<(), String> {
+            self.0.delete(id)
+        }
+    }
+
+    struct Broken;
+
+    impl SecretStore for Broken {
+        fn get(&self, _: &str) -> Result<Option<String>, String> {
+            Err("no keychain".into())
+        }
+        fn set(&self, _: &str, _: &str) -> Result<(), String> {
+            Err("no keychain".into())
+        }
+        fn delete(&self, _: &str) -> Result<(), String> {
+            Err("no keychain".into())
+        }
+    }
+
+    fn data() -> AppData {
+        let mut request = RequestState::new(HttpMethod::GET);
+        request.auth = AuthConfig {
+            auth_type: AuthType::Bearer,
+            bearer_token: "tok-123".into(),
+            ..AuthConfig::default()
+        };
+        let mut env = Environment::new("Prod");
+        let mut secret = EnvVariable::new("password", "hunter2");
+        secret.secret = true;
+        env.variables = vec![EnvVariable::new("baseUrl", "https://x"), secret];
+        AppData {
+            collections: vec![CollectionItem::Folder {
+                name: "C".into(),
+                items: vec![CollectionItem::Request("R".into(), request.clone())],
+                source_url: None,
+                variables: vec![],
+                auth: AuthConfig {
+                    auth_type: AuthType::Bearer,
+                    bearer_token: "{{token}}".into(),
+                    ..AuthConfig::default()
+                },
+            }],
+            environments: vec![env],
+            tabs: vec![Tab::new(1, request, None)],
+            ..AppData::default()
+        }
+    }
+
+    #[test]
+    fn secrets_leave_the_file_and_come_back() {
+        let store = Arc::new(MemoryStore::default());
+        let vault = Vault::new(Box::new(Shared(store.clone())));
+        let original = data();
+        let sealed = vault.seal(&original);
+        let json = serde_json::to_string(&sealed).unwrap();
+        assert!(!json.contains("tok-123"));
+        assert!(!json.contains("hunter2"));
+        // Not secret, or only a variable: left as they are.
+        assert!(json.contains("https://x"));
+        assert!(json.contains("{{token}}"));
+        // The same token in the request and its tab is stored once.
+        assert_eq!(store.len(), 2);
+        assert_eq!(vault.status(), Status::Keychain { missing: 0 });
+
+        // A fresh vault (next launch) reads the values back.
+        let mut loaded: AppData = serde_json::from_str(&json).unwrap();
+        let next = Vault::new(Box::new(Shared(store.clone())));
+        assert_eq!(next.open(&mut loaded), 0);
+        assert_eq!(loaded, original);
+    }
+
+    #[test]
+    fn unchanged_values_keep_their_entry_and_old_ones_are_deleted() {
+        let store = Arc::new(MemoryStore::default());
+        let vault = Vault::new(Box::new(Shared(store.clone())));
+        let mut data = data();
+        let first = serde_json::to_string(&vault.seal(&data)).unwrap();
+        assert_eq!(first, serde_json::to_string(&vault.seal(&data)).unwrap());
+
+        data.environments[0].variables[1].initial_value = "changed".into();
+        vault.seal(&data);
+        assert_eq!(store.len(), 2);
+        assert!(!store.0.lock().unwrap().values().any(|v| v == "hunter2"));
+    }
+
+    #[test]
+    fn without_a_keychain_secrets_stay_in_the_file() {
+        let vault = Vault::new(Box::new(Broken));
+        let original = data();
+        assert_eq!(vault.seal(&original), original);
+        assert!(matches!(vault.status(), Status::InFile { .. }));
+        assert_eq!(Vault::disabled().seal(&original), original);
+    }
+
+    #[test]
+    fn missing_entries_are_kept_as_references() {
+        let vault = Vault::new(Box::new(MemoryStore::default()));
+        let mut data = data();
+        data.tabs[0].request.auth.bearer_token = format!("{REFERENCE_PREFIX}gone");
+        assert_eq!(vault.open(&mut data), 1);
+        assert_eq!(vault.status(), Status::Keychain { missing: 1 });
+        assert_eq!(
+            data.tabs[0].request.auth.bearer_token,
+            format!("{REFERENCE_PREFIX}gone")
+        );
+        // Saving keeps the reference rather than storing it as a value.
+        let sealed = vault.seal(&data);
+        assert_eq!(
+            sealed.tabs[0].request.auth.bearer_token,
+            format!("{REFERENCE_PREFIX}gone")
+        );
+    }
+}

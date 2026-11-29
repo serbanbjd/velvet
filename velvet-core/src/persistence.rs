@@ -74,6 +74,7 @@ pub fn load_app_data_from(dir: &Path) -> anyhow::Result<AppData> {
     let text = std::fs::read_to_string(dir.join(DATA_FILE_NAME))?;
     let mut data: AppData = serde_json::from_str(&text)?;
     data.upgrade_ids();
+    crate::secrets::vault().open(&mut data);
     Ok(data)
 }
 
@@ -182,6 +183,7 @@ pub fn load_app_data() -> AppData {
                 let _ = snapshot(&path);
             });
             app_data.upgrade_ids();
+            crate::secrets::vault().open(&mut app_data);
             app_data
         }
         Err(_) => {
@@ -212,11 +214,13 @@ fn truncate_history_body(body: &mut String) -> bool {
     true
 }
 
-/// The data file's contents for `data`: pretty JSON, with long history
-/// responses cut (see [`HISTORY_BODY_SAVE_LIMIT`]). The data in memory keeps
+/// The data file's contents for `data`: pretty JSON, with secrets moved to
+/// the keychain (see [`crate::secrets`]) and long history responses cut (see [`HISTORY_BODY_SAVE_LIMIT`]). The data in memory keeps
 /// the full responses until the app quits.
 pub fn app_data_json(data: &AppData) -> serde_json::Result<String> {
-    let mut value = serde_json::to_value(data)?;
+    // Secret values go to the keychain; the file gets references.
+    let sealed = crate::secrets::vault().seal(data);
+    let mut value = serde_json::to_value(&sealed)?;
     trim_history(value.get_mut("history"));
     // Other workspaces are stored whole, each with its own history.
     if let Some(others) = value
