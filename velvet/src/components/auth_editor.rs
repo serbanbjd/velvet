@@ -300,7 +300,7 @@ fn AuthCodeFields(
     collection: Option<usize>,
 ) -> Element {
     let app_data = use_context::<Signal<AppData>>();
-    let client = use_context::<reqwest::Client>();
+    let clients = use_context::<Signal<crate::engine::network::Clients>>();
     let edit = move |f: fn(&mut AuthConfig, String), value: String| {
         on_edit.call(Box::new(move |a: &mut AuthConfig| f(a, value)))
     };
@@ -339,7 +339,7 @@ fn AuthCodeFields(
         let Ok(settings) = settings.clone() else {
             return;
         };
-        let client = client.clone();
+        let client = clients.read().for_url(&settings.token_url).clone();
         let key = settings.key();
         let task = spawn_forever({
             let key = key.clone();

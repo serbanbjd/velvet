@@ -11,6 +11,7 @@ pub mod environment_io;
 pub mod format;
 pub mod insomnia;
 pub mod models;
+pub mod network;
 pub mod networking;
 pub mod oauth;
 pub mod openapi;

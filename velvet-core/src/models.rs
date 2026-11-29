@@ -320,6 +320,12 @@ pub struct AppData {
     pub next_tab_id: usize,
     #[serde(default)]
     pub color_scheme: ColorScheme,
+    /// Proxy and certificates for every workspace.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::network::NetworkSettings::is_default"
+    )]
+    pub network: crate::network::NetworkSettings,
 }
 
 /// Accent palette for the UI. Both come from the Stitch design export; the
@@ -405,6 +411,7 @@ impl Default for AppData {
             active_tab_id: 0,
             next_tab_id: 0,
             color_scheme: ColorScheme::default(),
+            network: crate::network::NetworkSettings::default(),
         }
     }
 }
