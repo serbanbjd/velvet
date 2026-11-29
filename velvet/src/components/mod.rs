@@ -24,6 +24,7 @@ pub mod path_params;
 pub mod query_params;
 pub mod response_viewer;
 pub mod save_request_modal;
+pub mod secrets_status;
 pub mod settings_menu;
 pub mod sidebar;
 pub mod tab_list;
