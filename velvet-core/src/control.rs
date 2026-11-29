@@ -446,7 +446,8 @@ mod tests {
         let Some(WindowEvent::Apply { put, .. }) = event else {
             panic!("expected an apply event")
         };
-        assert!(std::fs::read_to_string(&file).unwrap().contains("Dev"));
+        let saved = crate::persistence::read_data_file(&file).unwrap();
+        assert_eq!(saved.environments[0].name, "Dev");
 
         // The window hasn't applied the put yet: its stale data is ignored.
         mirror

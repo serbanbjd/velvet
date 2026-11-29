@@ -36,9 +36,11 @@ Async Patterns: Use spawn or use_resource for network calls. Never block the UI 
 Variable Resolver: Before any network call, strings must pass through the Resolver service to interpolate {{env_vars}}.
 
 4. Data Persistence
-   Everything (collections, environments, history, open tabs, window state) is saved in one
-   `app_data.json`, in a data folder the user can choose (default: the platform data
-   directory from the `directories` crate). All file handling lives in
+   `app_data.json` holds app state (window, theme, network settings, the open workspace)
+   and lists the workspaces; each workspace's collections, environments, history and tabs
+   are in `workspaces/<id>.json` beside it. Older single-file data still loads and is split
+   on the next save; in memory it is all one `AppData`. The data folder is one the user can
+   choose (default: the platform data directory from the `directories` crate). All file handling lives in
    `velvet-core/src/persistence.rs`: where the folder is, backups on launch, setting an
    unreadable file aside, and atomic writes. velvet-cli uses the same module, and talks to
    a running app through `velvet-core/src/control.rs`.
