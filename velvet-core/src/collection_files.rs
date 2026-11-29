@@ -406,7 +406,8 @@ fn write_files(dir: &Path, old: &Files, new: &Files) -> anyhow::Result<()> {
         }
         crate::persistence::write_atomically(&path, contents)?;
     }
-    for rel in old.keys().filter(|rel| !new.contains_key(*rel)) {
+    let ignores_case = dir.join(COLLECTION_FILE.to_uppercase()).is_file();
+    for rel in stale(old, new, ignores_case) {
         std::fs::remove_file(dir.join(rel))?;
         let mut parent = rel.parent();
         while let Some(folder) = parent.filter(|p| !p.as_os_str().is_empty()) {
@@ -417,6 +418,18 @@ fn write_files(dir: &Path, old: &Files, new: &Files) -> anyhow::Result<()> {
         }
     }
     Ok(())
+}
+
+/// The files in `old` that `new` doesn't have. Where the file system
+/// ignores case, a name `new` has in other letter case is the same file,
+/// just written: renaming "get user" to "Get user" must not delete it.
+fn stale<'a>(old: &'a Files, new: &Files, ignores_case: bool) -> Vec<&'a PathBuf> {
+    let lower = |p: &Path| p.to_string_lossy().to_lowercase();
+    let kept: BTreeSet<String> = new.keys().map(|p| lower(p)).collect();
+    old.keys()
+        .filter(|rel| !new.contains_key(*rel))
+        .filter(|rel| !(ignores_case && kept.contains(&lower(rel))))
+        .collect()
 }
 
 /// The files that store `collection`.
@@ -1189,6 +1202,26 @@ auth:
         assert_eq!(variables[0].initial_value, "");
         let loaded = parse(&render(&original), &dir).unwrap();
         assert_eq!(with_local_values(loaded, &stub), original);
+    }
+
+    #[test]
+    fn a_rename_in_other_case_keeps_its_file_where_case_is_ignored() {
+        let file = |names: &[&str]| -> Files {
+            names.iter().map(|n| (PathBuf::from(n), vec![])).collect()
+        };
+        let old = file(&["get user.yaml", "users/a.yaml", "gone.yaml"]);
+        let new = file(&["Get user.yaml", "Users/a.yaml"]);
+        let names = |stale: Vec<&PathBuf>| -> Vec<String> {
+            stale
+                .iter()
+                .map(|p| p.to_string_lossy().into_owned())
+                .collect()
+        };
+        assert_eq!(names(stale(&old, &new, true)), ["gone.yaml"]);
+        assert_eq!(
+            names(stale(&old, &new, false)),
+            ["get user.yaml", "gone.yaml", "users/a.yaml"]
+        );
     }
 
     #[test]

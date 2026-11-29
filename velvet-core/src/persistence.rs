@@ -98,18 +98,25 @@ pub fn load_app_data_from(dir: &Path) -> anyhow::Result<AppData> {
 /// Reads `data_file` (an `app_data.json`) and the workspace files it lists,
 /// as they are on disk. Fails if any of them is missing or doesn't parse.
 pub fn read_data_file(data_file: &Path) -> anyhow::Result<AppData> {
+    let (mut data, unsaved) = read_stored(data_file)?;
+    crate::collection_files::load_linked(&mut data.collections, &unsaved);
+    for other in &mut data.other_workspaces {
+        crate::collection_files::load_linked(&mut other.collections, &unsaved);
+    }
+    Ok(data)
+}
+
+/// The data as the data file and its workspace files hold it: linked
+/// collections as their stubs, without reading their folders (which would
+/// count them as synced). Also returns the folders marked [`UNSAVED_KEY`].
+fn read_stored(data_file: &Path) -> anyhow::Result<(AppData, std::collections::BTreeSet<String>)> {
     let text = std::fs::read_to_string(data_file)?;
     let mut value: serde_json::Value = serde_json::from_str(&text)?;
     if value.get("format").and_then(|f| f.as_u64()) == Some(SPLIT_FORMAT) {
         join_workspaces(&mut value, &workspaces_dir(data_file))?;
     }
     let unsaved = unsaved_collections(&value);
-    let mut data: AppData = serde_json::from_value(value)?;
-    crate::collection_files::load_linked(&mut data.collections, &unsaved);
-    for other in &mut data.other_workspaces {
-        crate::collection_files::load_linked(&mut other.collections, &unsaved);
-    }
-    Ok(data)
+    Ok((serde_json::from_value(value)?, unsaved))
 }
 
 /// Marks a linked collection the data file holds whole because its folder
@@ -395,9 +402,11 @@ fn snapshot(data_file: &Path) -> std::io::Result<()> {
     let backups = dir.join(BACKUP_DIR_NAME);
     std::fs::create_dir_all(&backups)?;
     let backup = backups.join(format!("app_data-{:012}.json", unix_seconds()));
-    match read_data_file(data_file)
+    // Linked collections stay stubs here: their folders hold them, and
+    // reading the folders would count them as synced.
+    match read_stored(data_file)
         .ok()
-        .and_then(|data| serde_json::to_string_pretty(&data).ok())
+        .and_then(|(data, _)| serde_json::to_string_pretty(&data).ok())
     {
         Some(whole) => std::fs::write(&backup, whole)?,
         None => {
