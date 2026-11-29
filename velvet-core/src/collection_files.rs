@@ -577,6 +577,8 @@ pub fn stub(collection: &CollectionItem) -> CollectionItem {
                 .map(|v| EnvVariable {
                     key: v.key.clone(),
                     current_value: v.current_value.clone(),
+                    // So the vault resolves a sealed value here too.
+                    secret: v.secret,
                     ..EnvVariable::default()
                 })
                 .collect(),
@@ -1199,6 +1201,18 @@ auth:
         };
         assert!(items.is_empty());
         assert_eq!(variables[0].current_value, "http://localhost:8080");
+        assert!(!variables[0].secret);
+        let mut secret = original.clone();
+        if let CollectionItem::Folder { variables, .. } = &mut secret {
+            variables[0].secret = true;
+        }
+        let CollectionItem::Folder {
+            variables: kept, ..
+        } = super::stub(&secret)
+        else {
+            panic!()
+        };
+        assert!(kept[0].secret, "the vault only resolves secret variables");
         assert_eq!(variables[0].initial_value, "");
         let loaded = parse(&render(&original), &dir).unwrap();
         assert_eq!(with_local_values(loaded, &stub), original);
