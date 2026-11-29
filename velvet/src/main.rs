@@ -160,13 +160,6 @@ fn App() -> Element {
     // requests (see engine::cookies).
     let cookie_jar = use_hook(|| std::sync::Arc::new(velvet_core::cookies::CookieJar::new()));
     use_context_provider(|| cookie_jar.clone());
-    let client = use_hook(|| {
-        reqwest::Client::builder()
-            .cookie_provider(cookie_jar.clone())
-            .build()
-            .unwrap_or_default()
-    });
-    use_context_provider(|| client.clone());
 
     // Loaded once for both signals below: loading assigns ids to saved
     // requests that have none, so two loads would disagree about them.
@@ -176,6 +169,33 @@ fn App() -> Element {
         move || (*initial_data).clone()
     });
     use_context_provider(|| app_data);
+
+    // The HTTP clients follow the network settings. When the settings are
+    // wrong, the last clients that worked stay, and settings shows why.
+    let network = use_memo(move || app_data.read().network.clone());
+    let mut clients = use_signal({
+        let jar = cookie_jar.clone();
+        move || {
+            velvet_core::network::Clients::build(&network.peek(), Some(jar.clone())).unwrap_or_else(
+                |_| {
+                    velvet_core::network::Clients::build(&Default::default(), Some(jar))
+                        .unwrap_or_default()
+                },
+            )
+        }
+    });
+    use_context_provider(|| clients);
+    let mut network_error = use_context_provider(|| components::NetworkError(Signal::new(None)));
+    use_effect({
+        let jar = cookie_jar.clone();
+        move || match velvet_core::network::Clients::build(&network.read(), Some(jar.clone())) {
+            Ok(built) => {
+                clients.set(built);
+                network_error.0.set(None);
+            }
+            Err(e) => network_error.0.set(Some(e)),
+        }
+    });
     let live_control = live_control::use_live_control(app_data);
 
     use_effect(move || {

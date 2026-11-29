@@ -1,0 +1,258 @@
+//! App-wide network settings: a proxy, extra certificate authorities to
+//! trust, and client certificates for mutual TLS. [`Clients`] holds the HTTP
+//! clients built from them; requests pick theirs with [`Clients::for_url`].
+//!
+//! A reqwest client carries at most one client certificate, so every host
+//! with its own certificate gets its own client. They all share the proxy,
+//! the trusted authorities and the cookie jar.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use reqwest::{Certificate, Client, ClientBuilder, Identity, NoProxy, Proxy, Url};
+use serde::{Deserialize, Serialize};
+
+use crate::cookies::CookieJar;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct NetworkSettings {
+    /// Proxy for every request, like `http://proxy.corp:8080`. Credentials
+    /// can go in the URL. Empty uses the `HTTPS_PROXY`, `HTTP_PROXY` and
+    /// `NO_PROXY` environment variables.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub proxy: String,
+    /// Hosts that skip `proxy`, separated by commas, in the `NO_PROXY`
+    /// format (`localhost, .corp.internal, 10.0.0.0/8`).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub no_proxy: String,
+    /// PEM files with certificate authorities to trust on top of the
+    /// built-in ones. A file may hold several certificates.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub ca_certificates: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub client_certificates: Vec<ClientCertificate>,
+}
+
+impl NetworkSettings {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// A client certificate sent to the hosts that match `host`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct ClientCertificate {
+    /// `api.corp.com`, `*.corp.com` (any subdomain), or either with a port
+    /// (`api.corp.com:8443`) to match only that port.
+    pub host: String,
+    /// PEM file with the certificate, and its key unless `key` is set.
+    pub certificate: String,
+    /// PEM file with the private key. Empty when `certificate` holds it.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub key: String,
+}
+
+impl ClientCertificate {
+    /// Whether requests to `url` use this certificate.
+    pub fn matches(&self, url: &Url) -> bool {
+        let Some(host) = url.host_str() else {
+            return false;
+        };
+        let pattern = self.host.trim().to_ascii_lowercase();
+        let (pattern_host, port) = match pattern.rsplit_once(':') {
+            Some((h, p)) if p.chars().all(|c| c.is_ascii_digit()) && !p.is_empty() => {
+                (h, p.parse::<u16>().ok())
+            }
+            _ => (pattern.as_str(), None),
+        };
+        if port.is_some() && port != url.port_or_known_default() {
+            return false;
+        }
+        let host = host.to_ascii_lowercase();
+        match pattern_host.strip_prefix("*.") {
+            Some(domain) => host.ends_with(&format!(".{domain}")),
+            None => !pattern_host.is_empty() && host == pattern_host,
+        }
+    }
+}
+
+/// The HTTP clients for the current [`NetworkSettings`].
+#[derive(Clone, Default)]
+pub struct Clients {
+    default: Client,
+    by_certificate: Vec<(ClientCertificate, Client)>,
+}
+
+impl Clients {
+    /// Builds the clients, or says which setting is wrong (a file that
+    /// cannot be read, a proxy URL that does not parse, ...).
+    pub fn build(
+        settings: &NetworkSettings,
+        cookies: Option<Arc<CookieJar>>,
+    ) -> Result<Self, String> {
+        let mut authorities = Vec::new();
+        for path in settings
+            .ca_certificates
+            .iter()
+            .filter(|p| !p.trim().is_empty())
+        {
+            let pem = read(path)?;
+            let certs = Certificate::from_pem_bundle(&pem)
+                .map_err(|e| format!("{path} is not a PEM certificate: {e}"))?;
+            if certs.is_empty() {
+                return Err(format!("{path} has no certificates in it"));
+            }
+            authorities.extend(certs);
+        }
+        let proxy = match settings.proxy.trim() {
+            "" => None,
+            url => Some(
+                Proxy::all(url)
+                    .map_err(|e| format!("the proxy {url} is not a valid URL: {e}"))?
+                    .no_proxy(NoProxy::from_string(&settings.no_proxy)),
+            ),
+        };
+        let base = || {
+            let mut builder: ClientBuilder = Client::builder();
+            if let Some(jar) = &cookies {
+                builder = builder.cookie_provider(jar.clone());
+            }
+            if let Some(proxy) = &proxy {
+                builder = builder.proxy(proxy.clone());
+            }
+            if !authorities.is_empty() {
+                builder = builder.tls_certs_merge(authorities.clone());
+            }
+            builder
+        };
+        let default = base()
+            .build()
+            .map_err(|e| format!("could not set up the HTTP client: {e}"))?;
+        let mut by_certificate = Vec::new();
+        for cert in &settings.client_certificates {
+            if cert.host.trim().is_empty() || cert.certificate.trim().is_empty() {
+                continue;
+            }
+            let mut pem = read(&cert.certificate)?;
+            if !cert.key.trim().is_empty() {
+                pem.push(b'\n');
+                pem.extend(read(&cert.key)?);
+            }
+            let identity = Identity::from_pem(&pem).map_err(|e| {
+                format!(
+                    "the client certificate for {} needs a PEM certificate and private key: {e}",
+                    cert.host
+                )
+            })?;
+            let client = base()
+                .identity(identity)
+                .build()
+                .map_err(|e| format!("the client certificate for {}: {e}", cert.host))?;
+            by_certificate.push((cert.clone(), client));
+        }
+        Ok(Self {
+            default,
+            by_certificate,
+        })
+    }
+
+    /// The client to send a request to `url` with: the one with the first
+    /// client certificate that matches it, or the default one.
+    pub fn for_url(&self, url: &str) -> &Client {
+        Url::parse(url)
+            .ok()
+            .and_then(|url| {
+                self.by_certificate
+                    .iter()
+                    .find(|(cert, _)| cert.matches(&url))
+            })
+            .map_or(&self.default, |(_, client)| client)
+    }
+}
+
+fn read(path: &str) -> Result<Vec<u8>, String> {
+    let full = expand_home(path.trim());
+    std::fs::read(&full).map_err(|e| format!("could not read {path}: {e}"))
+}
+
+/// `~/x` is `x` in the home folder.
+fn expand_home(path: &str) -> PathBuf {
+    match path.strip_prefix("~/").or(path.strip_prefix("~\\")) {
+        Some(rest) => directories::BaseDirs::new()
+            .map(|dirs| dirs.home_dir().join(rest))
+            .unwrap_or_else(|| PathBuf::from(path)),
+        None => PathBuf::from(path),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cert(host: &str) -> ClientCertificate {
+        ClientCertificate {
+            host: host.into(),
+            certificate: "c.pem".into(),
+            key: String::new(),
+        }
+    }
+
+    fn url(s: &str) -> Url {
+        Url::parse(s).unwrap()
+    }
+
+    #[test]
+    fn hosts_match_exactly_by_wildcard_or_with_a_port() {
+        assert!(cert("api.corp.com").matches(&url("https://API.corp.com/x")));
+        assert!(!cert("api.corp.com").matches(&url("https://corp.com/x")));
+        assert!(!cert("corp.com").matches(&url("https://evilcorp.com/")));
+        assert!(cert("*.corp.com").matches(&url("https://a.b.corp.com/")));
+        assert!(!cert("*.corp.com").matches(&url("https://corp.com/")));
+        assert!(!cert("*.corp.com").matches(&url("https://evilcorp.com/")));
+        assert!(cert("api.corp.com:8443").matches(&url("https://api.corp.com:8443/")));
+        assert!(!cert("api.corp.com:8443").matches(&url("https://api.corp.com/")));
+        assert!(cert("api.corp.com:443").matches(&url("https://api.corp.com/")));
+        assert!(!cert("").matches(&url("https://api.corp.com/")));
+    }
+
+    #[test]
+    fn bad_settings_say_what_is_wrong() {
+        let missing = NetworkSettings {
+            ca_certificates: vec!["/nonexistent/ca.pem".into()],
+            ..NetworkSettings::default()
+        };
+        let err = Clients::build(&missing, None).err().unwrap();
+        assert!(err.contains("/nonexistent/ca.pem"), "{err}");
+
+        let proxy = NetworkSettings {
+            proxy: "::not a url::".into(),
+            ..NetworkSettings::default()
+        };
+        assert!(Clients::build(&proxy, None)
+            .err()
+            .unwrap()
+            .contains("proxy"));
+
+        assert!(Clients::build(&NetworkSettings::default(), None).is_ok());
+    }
+
+    #[test]
+    fn settings_round_trip_and_default_to_nothing() {
+        assert_eq!(
+            serde_json::to_string(&NetworkSettings::default()).unwrap(),
+            "{}"
+        );
+        let settings = NetworkSettings {
+            proxy: "http://proxy:8080".into(),
+            client_certificates: vec![cert("*.corp.com")],
+            ..NetworkSettings::default()
+        };
+        let json = serde_json::to_string(&settings).unwrap();
+        assert_eq!(
+            serde_json::from_str::<NetworkSettings>(&json).unwrap(),
+            settings
+        );
+    }
+}
