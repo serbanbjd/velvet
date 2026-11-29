@@ -320,7 +320,7 @@ fn store_linked_collections(value: &mut serde_json::Value) {
             }
         }
     }
-    let mut written = std::collections::BTreeSet::new();
+    let mut written = std::collections::BTreeMap::new();
     for list in lists {
         let Some(items) = list.as_array_mut() else {
             continue;
@@ -867,6 +867,40 @@ mod tests {
         write_data_file(&file, &read).unwrap();
         assert_eq!(status(&folder), LinkStatus::Conflict);
         assert!(folder.join("Pulled.yaml").is_file());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_copy_in_another_workspace_keeps_its_edits_while_the_folder_is_away() {
+        use crate::models::{CollectionItem, HttpMethod, RequestState};
+        let dir = temp_dir("away");
+        let file = dir.join(DATA_FILE_NAME);
+        let folder = dir.join("My API");
+        let mut data = two_workspaces();
+        data.collections = vec![CollectionItem::Folder {
+            name: "My API".into(),
+            items: vec![],
+            source_url: None,
+            variables: vec![],
+            auth: Default::default(),
+            path: Some(folder.to_string_lossy().into_owned()),
+        }];
+        data.other_workspaces[0].collections = data.collections.clone();
+        crate::collection_files::link(&folder, "My API").unwrap();
+        write_data_file(&file, &data).unwrap();
+
+        // The folder goes away, and the other workspace's copy has an edit.
+        let away = dir.join("away");
+        std::fs::rename(&folder, &away).unwrap();
+        let mut request = RequestState::new(HttpMethod::GET);
+        request.id = "r1".into();
+        request.name = "Edited".into();
+        if let CollectionItem::Folder { items, .. } = &mut data.other_workspaces[0].collections[0] {
+            items.push(CollectionItem::Request("Edited".into(), request));
+        }
+        write_data_file(&file, &data).unwrap();
+        let w2 = std::fs::read_to_string(dir.join("workspaces/w2.json")).unwrap();
+        assert!(w2.contains("Edited") && w2.contains(UNSAVED_KEY), "{w2}");
         let _ = std::fs::remove_dir_all(dir);
     }
 
