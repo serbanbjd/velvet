@@ -683,34 +683,35 @@ pub enum Kept {
     Whole,
 }
 
+/// The folders one save has reached so far (see [`store`]), each with what
+/// counted as synced there before it.
+#[derive(Default)]
+pub struct Written(BTreeMap<PathBuf, Option<Files>>);
+
 /// Saves a linked collection, as it should be stored, to its folder for
-/// [`crate::persistence`]. `written` holds the folders this save already
-/// reached, and whether it wrote them: a folder open in two workspaces
-/// takes the first copy, which is the open workspace's. Only once that
-/// copy is in the folder can the others become stubs; until then each
-/// keeps its own version.
-pub fn store(collection: &CollectionItem, written: &mut BTreeMap<PathBuf, bool>) -> Kept {
+/// [`crate::persistence`]. A folder open in two workspaces takes the first
+/// copy `written` reaches, which is the open workspace's. Another copy
+/// becomes a stub only when it has no edits of its own, being what the
+/// folder held or holds; otherwise the data file keeps it whole.
+pub fn store(collection: &CollectionItem, written: &mut Written) -> Kept {
     let Some(dir) = linked_dir(collection) else {
         return Kept::Whole;
     };
     let stubbed = || Kept::Stub(Box::new(stub(collection)));
-    if let Some(&synced) = written.get(dir) {
-        // Unless the copy has edits of its own (it differs from what was
-        // last synced and from what is there now), it can become a stub.
+    if let Some(before) = written.0.get(dir) {
         let unedited = *collection == stub(collection) || {
             let files = render(collection);
-            let synced = links().get(dir).and_then(|link| link.synced.clone());
-            synced.as_ref() == Some(&files) || scan(dir).ok().as_ref() == Some(&files)
+            let now = links().get(dir).and_then(|link| link.synced.clone());
+            before.as_ref() == Some(&files)
+                || now.as_ref() == Some(&files)
+                || scan(dir).ok().as_ref() == Some(&files)
         };
-        return if synced || unedited {
-            stubbed()
-        } else {
-            Kept::Whole
-        };
+        return if unedited { stubbed() } else { Kept::Whole };
     }
+    let before = links().get(dir).and_then(|link| link.synced.clone());
+    written.0.insert(dir.to_path_buf(), before);
     if is_placeholder(dir) {
         if *collection == stub(collection) {
-            written.insert(dir.to_path_buf(), false);
             return stubbed();
         }
         // Changed in the app since: a version of its own now.
@@ -718,12 +719,9 @@ pub fn store(collection: &CollectionItem, written: &mut BTreeMap<PathBuf, bool>)
             link.placeholder = false;
         }
     }
-    let synced = save(dir, collection) == LinkStatus::Synced;
-    written.insert(dir.to_path_buf(), synced);
-    if synced {
-        stubbed()
-    } else {
-        Kept::Whole
+    match save(dir, collection) {
+        LinkStatus::Synced => stubbed(),
+        _ => Kept::Whole,
     }
 }
 

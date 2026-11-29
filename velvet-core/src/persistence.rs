@@ -320,7 +320,7 @@ fn store_linked_collections(value: &mut serde_json::Value) {
             }
         }
     }
-    let mut written = std::collections::BTreeMap::new();
+    let mut written = collection_files::Written::default();
     for list in lists {
         let Some(items) = list.as_array_mut() else {
             continue;
@@ -898,6 +898,13 @@ mod tests {
         if let CollectionItem::Folder { items, .. } = &mut data.other_workspaces[0].collections[0] {
             items.push(CollectionItem::Request("Edited".into(), request));
         }
+        write_data_file(&file, &data).unwrap();
+        let w2 = std::fs::read_to_string(dir.join("workspaces/w2.json")).unwrap();
+        assert!(w2.contains("Edited") && w2.contains(UNSAVED_KEY), "{w2}");
+
+        // Back again: the open workspace's copy matches the folder, which
+        // still doesn't hold the other copy's edit.
+        std::fs::rename(&away, &folder).unwrap();
         write_data_file(&file, &data).unwrap();
         let w2 = std::fs::read_to_string(dir.join("workspaces/w2.json")).unwrap();
         assert!(w2.contains("Edited") && w2.contains(UNSAVED_KEY), "{w2}");
