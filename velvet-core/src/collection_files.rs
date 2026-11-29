@@ -566,7 +566,7 @@ pub fn load_linked(collections: &mut [CollectionItem], unsaved: &BTreeSet<String
 /// What the data file keeps of a linked collection after a save.
 pub enum Kept {
     /// The folder has the collection; the data file needs only this stub.
-    Stub(CollectionItem),
+    Stub(Box<CollectionItem>),
     /// The folder couldn't take the collection (see [`LinkStatus`]): the
     /// data file keeps all of it, so the app's changes aren't lost.
     Whole,
@@ -581,12 +581,12 @@ pub fn store(collection: &CollectionItem, written: &mut BTreeSet<PathBuf>) -> Ke
         return Kept::Whole;
     };
     if !written.insert(dir.to_path_buf()) {
-        return Kept::Stub(stub(collection));
+        return Kept::Stub(Box::new(stub(collection)));
     }
     let placeholder = links().get(dir).is_some_and(|link| link.placeholder);
     if placeholder {
         if *collection == stub(collection) {
-            return Kept::Stub(stub(collection));
+            return Kept::Stub(Box::new(stub(collection)));
         }
         // Changed in the app since: a version of its own now.
         if let Some(link) = links().get_mut(dir) {
@@ -594,7 +594,7 @@ pub fn store(collection: &CollectionItem, written: &mut BTreeSet<PathBuf>) -> Ke
         }
     }
     match save(dir, collection) {
-        LinkStatus::Synced => Kept::Stub(stub(collection)),
+        LinkStatus::Synced => Kept::Stub(Box::new(stub(collection))),
         _ => Kept::Whole,
     }
 }
