@@ -103,12 +103,34 @@ pub fn read_data_file(data_file: &Path) -> anyhow::Result<AppData> {
     if value.get("format").and_then(|f| f.as_u64()) == Some(SPLIT_FORMAT) {
         join_workspaces(&mut value, &workspaces_dir(data_file))?;
     }
+    let unsaved = unsaved_collections(&value);
     let mut data: AppData = serde_json::from_value(value)?;
-    crate::collection_files::load_linked(&mut data.collections);
+    crate::collection_files::load_linked(&mut data.collections, &unsaved);
     for other in &mut data.other_workspaces {
-        crate::collection_files::load_linked(&mut other.collections);
+        crate::collection_files::load_linked(&mut other.collections, &unsaved);
     }
     Ok(data)
+}
+
+/// Marks a linked collection the data file holds whole because its folder
+/// couldn't take the last save (see [`crate::collection_files::Kept`]).
+const UNSAVED_KEY: &str = "unsaved";
+
+/// The folders of the collections marked [`UNSAVED_KEY`] in `value`.
+fn unsaved_collections(value: &serde_json::Value) -> std::collections::BTreeSet<String> {
+    let mut lists = vec![value.get("collections")];
+    if let Some(others) = value.get("other_workspaces").and_then(|o| o.as_array()) {
+        lists.extend(others.iter().map(|w| w.get("collections")));
+    }
+    lists
+        .into_iter()
+        .flatten()
+        .filter_map(|list| list.as_array())
+        .flatten()
+        .filter_map(|item| item.get("Folder"))
+        .filter(|folder| folder.get(UNSAVED_KEY) == Some(&serde_json::Value::Bool(true)))
+        .filter_map(|folder| folder.get("path")?.as_str().map(str::to_string))
+        .collect()
 }
 
 fn workspaces_dir(data_file: &Path) -> PathBuf {
@@ -270,6 +292,7 @@ fn store_linked_collections(value: &mut serde_json::Value) {
             }
         }
     }
+    let mut written = std::collections::BTreeSet::new();
     for list in lists {
         let Some(items) = list.as_array_mut() else {
             continue;
@@ -285,11 +308,17 @@ fn store_linked_collections(value: &mut serde_json::Value) {
             let Ok(collection) = serde_json::from_value::<CollectionItem>(item.clone()) else {
                 continue;
             };
-            if let Some(dir) = collection_files::linked_dir(&collection) {
-                collection_files::save(dir, &collection);
-            }
-            if let Ok(stub) = serde_json::to_value(collection_files::stub(&collection)) {
-                *item = stub;
+            match collection_files::store(&collection, &mut written) {
+                collection_files::Kept::Stub(stub) => {
+                    if let Ok(stub) = serde_json::to_value(stub) {
+                        *item = stub;
+                    }
+                }
+                collection_files::Kept::Whole => {
+                    if let Some(folder) = item.get_mut("Folder").and_then(|f| f.as_object_mut()) {
+                        folder.insert(UNSAVED_KEY.into(), serde_json::Value::Bool(true));
+                    }
+                }
             }
         }
     }
@@ -698,6 +727,74 @@ mod tests {
         assert!(!w2.contains("Ping"), "{w2}");
         assert!(folder.join("Ping.yaml").is_file());
         assert_eq!(read_data_file(&file).unwrap(), data);
+
+        // The open workspace's edit wins over the other workspace's copy
+        // of the same folder.
+        let rename = |data: &mut AppData, name: &str| {
+            if let CollectionItem::Folder { items, .. } = &mut data.collections[0] {
+                if let CollectionItem::Request(n, r) = &mut items[0] {
+                    *n = name.into();
+                    r.name = name.into();
+                }
+            }
+        };
+        rename(&mut data, "Pong");
+        write_data_file(&file, &data).unwrap();
+        assert!(folder.join("Pong.yaml").is_file());
+        assert!(!folder.join("Ping.yaml").exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn edits_the_folder_cannot_take_stay_in_the_data_file() {
+        use crate::collection_files::{status, LinkStatus};
+        use crate::models::{CollectionItem, HttpMethod, RequestState};
+        let dir = temp_dir("unsaved");
+        let file = dir.join(DATA_FILE_NAME);
+        let folder = dir.join("My API");
+        let mut request = RequestState::new(HttpMethod::GET);
+        request.id = "r1".into();
+        request.name = "Ping".into();
+        let mut data = two_workspaces();
+        data.collections = vec![CollectionItem::Folder {
+            name: "My API".into(),
+            items: vec![CollectionItem::Request("Ping".into(), request)],
+            source_url: None,
+            variables: vec![],
+            auth: Default::default(),
+            path: Some(folder.to_string_lossy().into_owned()),
+        }];
+        crate::collection_files::link(&folder, "My API").unwrap();
+        write_data_file(&file, &data).unwrap();
+
+        // A pull changes the folder, and the app has an edit of its own.
+        std::fs::write(folder.join("Pulled.yaml"), "method: GET\n").unwrap();
+        data.collections[0] = match data.collections[0].clone() {
+            CollectionItem::Folder {
+                mut items,
+                name,
+                path,
+                ..
+            } => {
+                items.clear();
+                CollectionItem::Folder {
+                    name,
+                    items,
+                    source_url: None,
+                    variables: vec![],
+                    auth: Default::default(),
+                    path,
+                }
+            }
+            other => other,
+        };
+        write_data_file(&file, &data).unwrap();
+        assert_eq!(status(&folder), LinkStatus::Conflict);
+        assert!(folder.join("Pulled.yaml").is_file());
+
+        // After a restart the app still has its version, still in conflict.
+        assert_eq!(read_data_file(&file).unwrap(), data);
+        assert_eq!(status(&folder), LinkStatus::Conflict);
         let _ = std::fs::remove_dir_all(dir);
     }
 

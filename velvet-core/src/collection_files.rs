@@ -65,6 +65,9 @@ struct Link {
     /// The files as Velvet last read or wrote them; `None` until then.
     synced: Option<Files>,
     status: LinkStatus,
+    /// The app holds only the data file's stub, because the folder couldn't
+    /// be read at launch: the folder's version wins once it can be.
+    placeholder: bool,
 }
 
 static LINKS: Lazy<Mutex<HashMap<PathBuf, Link>>> = Lazy::new(Mutex::default);
@@ -89,6 +92,7 @@ fn record(dir: &Path, files: Files) {
     let link = links.entry(dir.to_path_buf()).or_default();
     link.synced = Some(files);
     link.status = LinkStatus::Synced;
+    link.placeholder = false;
 }
 
 // ---------------------------------------------------------------- reading
@@ -116,12 +120,14 @@ pub fn load(dir: &Path) -> anyhow::Result<CollectionItem> {
 /// The folder's collection if it changed on disk since Velvet last read or
 /// wrote it, and the app has no changes of its own waiting there.
 pub fn refresh(dir: &Path) -> Option<CollectionItem> {
-    let (synced, status) = {
+    let (synced, status, placeholder) = {
         let links = links();
         let link = links.get(dir)?;
-        (link.synced.clone(), link.status.clone())
+        (link.synced.clone(), link.status.clone(), link.placeholder)
     };
-    if status == LinkStatus::Conflict {
+    // Never read or written: unless the app holds just a placeholder, it
+    // has a version of its own, which the next save compares instead.
+    if status == LinkStatus::Conflict || synced.is_none() && !placeholder {
         return None;
     }
     let files = scan(dir).ok()?;
@@ -530,7 +536,11 @@ pub fn with_local_values(mut loaded: CollectionItem, stub: &CollectionItem) -> C
 /// Reads every linked collection in `collections` from its folder. A
 /// collection whose folder can't be read keeps its stub, and its status
 /// says why.
-pub fn load_linked(collections: &mut [CollectionItem]) {
+///
+/// `unsaved` lists the folders whose collection the data file holds whole,
+/// because the last save couldn't write it to its folder. Those keep the
+/// app's version: if the folder differs, their status is a conflict.
+pub fn load_linked(collections: &mut [CollectionItem], unsaved: &BTreeSet<String>) {
     for collection in collections {
         let CollectionItem::Folder {
             path: Some(path), ..
@@ -538,9 +548,54 @@ pub fn load_linked(collections: &mut [CollectionItem]) {
         else {
             continue;
         };
-        if let Ok(loaded) = load(Path::new(path)) {
-            *collection = with_local_values(loaded, collection);
+        let dir = PathBuf::from(path);
+        let app_version = unsaved.contains(path);
+        match load(&dir) {
+            Ok(loaded) if !app_version || render(&loaded) == render(collection) => {
+                *collection = with_local_values(loaded, collection);
+            }
+            Ok(_) => set_status(&dir, LinkStatus::Conflict),
+            Err(_) if !app_version => {
+                links().entry(dir).or_default().placeholder = true;
+            }
+            Err(_) => {}
         }
+    }
+}
+
+/// What the data file keeps of a linked collection after a save.
+pub enum Kept {
+    /// The folder has the collection; the data file needs only this stub.
+    Stub(CollectionItem),
+    /// The folder couldn't take the collection (see [`LinkStatus`]): the
+    /// data file keeps all of it, so the app's changes aren't lost.
+    Whole,
+}
+
+/// Saves a linked collection, as it should be stored, to its folder for
+/// [`crate::persistence`]. `written` holds the folders this save already
+/// wrote: a folder open in two workspaces takes the first copy, which is
+/// the open workspace's.
+pub fn store(collection: &CollectionItem, written: &mut BTreeSet<PathBuf>) -> Kept {
+    let Some(dir) = linked_dir(collection) else {
+        return Kept::Whole;
+    };
+    if !written.insert(dir.to_path_buf()) {
+        return Kept::Stub(stub(collection));
+    }
+    let placeholder = links().get(dir).is_some_and(|link| link.placeholder);
+    if placeholder {
+        if *collection == stub(collection) {
+            return Kept::Stub(stub(collection));
+        }
+        // Changed in the app since: a version of its own now.
+        if let Some(link) = links().get_mut(dir) {
+            link.placeholder = false;
+        }
+    }
+    match save(dir, collection) {
+        LinkStatus::Synced => Kept::Stub(stub(collection)),
+        _ => Kept::Whole,
     }
 }
 
