@@ -334,7 +334,15 @@ fn App() -> Element {
             } else {
                 data
             };
-            save_app_data_to(&path, &data);
+            // Saving stores secrets in the system keychain, which can block
+            // (an unlock prompt, a slow D-Bus call): keep it off the UI
+            // thread. The lock keeps saves in order.
+            static SAVING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+            let _ = tokio::task::spawn_blocking(move || {
+                let _saving = SAVING.lock().unwrap_or_else(|e| e.into_inner());
+                save_app_data_to(&path, &data);
+            })
+            .await;
         });
     });
 
