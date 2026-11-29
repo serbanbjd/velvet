@@ -91,6 +91,7 @@ pub fn has_app_data(dir: &Path) -> bool {
 pub fn load_app_data_from(dir: &Path) -> anyhow::Result<AppData> {
     let mut data = read_data_file(&dir.join(DATA_FILE_NAME))?;
     data.upgrade_ids();
+    crate::secrets::vault().open(&mut data);
     Ok(data)
 }
 
@@ -235,6 +236,8 @@ pub fn write_data_file(data_file: &Path, data: &AppData) -> anyhow::Result<()> {
         write_if_changed(&path, serde_json::to_string_pretty(&workspace)?.as_bytes())?;
     }
     write_if_changed(data_file, serde_json::to_string_pretty(&index)?.as_bytes())?;
+    // Only now is no file on disk pointing at the entries it dropped.
+    crate::secrets::vault().release_unused();
     Ok(())
 }
 
@@ -358,6 +361,7 @@ pub fn load_app_data() -> AppData {
                 let _ = snapshot(&path);
             });
             app_data.upgrade_ids();
+            crate::secrets::vault().open(&mut app_data);
             app_data
         }
         Err(_) => {
@@ -388,15 +392,17 @@ fn truncate_history_body(body: &mut String) -> bool {
     true
 }
 
-/// The data file's contents for `data`: pretty JSON, with long history
-/// responses cut (see [`HISTORY_BODY_SAVE_LIMIT`]). The data in memory keeps
+/// The data file's contents for `data`: pretty JSON, with secrets moved to
+/// the keychain (see [`crate::secrets`]) and long history responses cut (see [`HISTORY_BODY_SAVE_LIMIT`]). The data in memory keeps
 /// the full responses until the app quits.
 pub fn app_data_json(data: &AppData) -> serde_json::Result<String> {
     serde_json::to_string_pretty(&app_data_value(data)?)
 }
 
 fn app_data_value(data: &AppData) -> serde_json::Result<serde_json::Value> {
-    let mut value = serde_json::to_value(data)?;
+    // Secret values go to the keychain; the files get references.
+    let sealed = crate::secrets::vault().seal(data);
+    let mut value = serde_json::to_value(&sealed)?;
     trim_history(value.get_mut("history"));
     // Other workspaces are stored whole, each with its own history.
     if let Some(others) = value

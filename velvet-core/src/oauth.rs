@@ -39,12 +39,16 @@ pub struct AuthCodeSettings {
 impl AuthCodeSettings {
     pub fn resolve(auth: &AuthConfig, env: Option<&Environment>) -> Result<Self, String> {
         let resolve = |value: &str| {
-            resolve_variables(value.trim(), env).map_err(|missing| {
+            let resolved = resolve_variables(value.trim(), env).map_err(|missing| {
                 format!(
                     "the following variables are not defined: {}",
                     missing.join(", ")
                 )
-            })
+            })?;
+            if crate::secrets::is_unresolved(&resolved) {
+                return Err(crate::secrets::MISSING_SECRET_MESSAGE.to_string());
+            }
+            Ok(resolved)
         };
         let settings = Self {
             auth_url: resolve(&auth.ac_auth_url)?,
