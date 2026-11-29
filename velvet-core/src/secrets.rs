@@ -440,11 +440,27 @@ fn workspace_secrets(
 /// no keychain to put it in.
 pub fn holds_secret_values(collection: &CollectionItem) -> bool {
     let mut copy = [collection.clone()];
+    // Current values stay in the data file and never reach the folder.
+    clear_current_values(&mut copy);
     let mut found = false;
     collection_secrets(&mut copy, &mut |value: &mut String| {
         found |= worth_storing(value);
     });
     found
+}
+
+fn clear_current_values(items: &mut [CollectionItem]) {
+    for item in items {
+        if let CollectionItem::Folder {
+            items, variables, ..
+        } = item
+        {
+            for var in variables.iter_mut() {
+                var.current_value.clear();
+            }
+            clear_current_values(items);
+        }
+    }
 }
 
 fn collection_secrets(items: &mut [CollectionItem], f: &mut dyn FnMut(&mut String)) {
@@ -535,6 +551,34 @@ mod tests {
         fn delete(&self, _: &str) -> Result<(), String> {
             Err("no keychain".into())
         }
+    }
+
+    #[test]
+    fn only_values_written_to_a_folder_count_as_held() {
+        let variable = |initial: &str, current: &str| EnvVariable {
+            key: "token".into(),
+            initial_value: initial.into(),
+            current_value: current.into(),
+            secret: true,
+            ..Default::default()
+        };
+        let collection = |variable| CollectionItem::Folder {
+            name: "API".into(),
+            items: vec![],
+            source_url: None,
+            variables: vec![variable],
+            auth: AuthConfig::default(),
+            path: None,
+        };
+        // A current value is local-only: it never reaches the folder.
+        assert!(!holds_secret_values(&collection(variable(
+            "",
+            "local-secret"
+        ))));
+        assert!(holds_secret_values(&collection(variable(
+            "shared-secret",
+            ""
+        ))));
     }
 
     fn data() -> AppData {
