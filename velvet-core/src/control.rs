@@ -143,9 +143,6 @@ pub enum ControlRequest {
     },
     /// Bring the window to the front; sent by a second launch of the app.
     Focus,
-    /// Answers `{"ok":true}`: tells a starting app that another one is
-    /// already listening.
-    Ping,
 }
 
 /// The app's data as the socket thread sees it. The window keeps it in step
@@ -242,7 +239,7 @@ pub fn handle(
             library.apply_to(data);
             (json!({ "ok": true, "revision": revision(data) }), true)
         }
-        ControlRequest::Focus | ControlRequest::Ping => (json!({ "ok": true }), false),
+        ControlRequest::Focus => (json!({ "ok": true }), false),
     }
 }
 
@@ -250,7 +247,7 @@ pub fn handle(
 #[cfg(any(unix, windows, test))]
 const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 /// How often a Velvet that found live control taken tries again.
-#[cfg(any(unix, windows, test))]
+#[cfg(unix)]
 const RETRY_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// Answers one request line from a client.
@@ -270,16 +267,15 @@ fn answer(line: &str, mirror: &std::sync::Mutex<Mirror>, notify: &dyn Fn(WindowE
 
 /// Writes `lines` to the app and reads its one-line answer.
 #[cfg(any(unix, windows, test))]
-fn exchange<S>(stream: S, lines: &[String]) -> std::io::Result<Value>
-where
-    S: std::io::Read + std::io::Write,
-{
-    use std::io::{BufRead, BufReader};
-    let mut reader = BufReader::new(stream);
+fn exchange(
+    mut reader: impl std::io::BufRead,
+    mut writer: impl std::io::Write,
+    lines: &[String],
+) -> std::io::Result<Value> {
     for line in lines {
-        writeln!(reader.get_mut(), "{}", line)?;
+        writeln!(writer, "{}", line)?;
     }
-    reader.get_mut().flush()?;
+    writer.flush()?;
     let mut answer = String::new();
     reader.read_line(&mut answer)?;
     serde_json::from_str(&answer).map_err(|err| {
@@ -392,21 +388,36 @@ mod unix {
         };
         stream.set_read_timeout(Some(TIMEOUT))?;
         stream.set_write_timeout(Some(TIMEOUT))?;
-        exchange(&stream, &[serde_json::to_string(request)?]).map(Some)
+        exchange(
+            BufReader::new(&stream),
+            &stream,
+            &[serde_json::to_string(request)?],
+        )
+        .map(Some)
     }
 }
 
 /// Live control where there are no Unix sockets (Windows): the app listens
 /// on a loopback TCP port and writes the port and a random token to
 /// [`ENDPOINT_FILE_NAME`] in its config directory, which only this user can
-/// read. A client sends the token on the first line and the request on the
-/// second; a connection with the wrong token is closed unanswered, so other
-/// users on the machine can't reach the app even though they can reach the
-/// port.
+/// read. Other users on the machine can reach the port, so both sides prove
+/// they know the token:
+///
+/// 1. The client sends a random challenge.
+/// 2. The app answers with an HMAC of it keyed by the token. A client that
+///    gets anything else is talking to some other program (one that took
+///    the port after Velvet quit) and treats the app as closed.
+/// 3. The client sends the token, then its request. The app closes a
+///    connection with the wrong token unanswered.
+///
+/// While it runs, the app also holds a lock on [`LOCK_FILE_NAME`] next to
+/// the endpoint file. A client that can take the lock knows the app is
+/// closed without connecting (a refused connection on Windows takes about
+/// two seconds), and a second app waits on the lock until the first quits.
 #[cfg(any(windows, test))]
 mod tcp {
+    use super::TIMEOUT;
     use super::{answer, exchange, ControlRequest, Mirror, WindowEvent};
-    use super::{RETRY_EVERY, TIMEOUT};
     use serde::{Deserialize, Serialize};
     use serde_json::Value;
     use std::io::{BufRead, BufReader, ErrorKind, Write};
@@ -415,6 +426,57 @@ mod tcp {
     use std::sync::{Arc, Mutex};
 
     pub const ENDPOINT_FILE_NAME: &str = "velvet-control.json";
+    pub const LOCK_FILE_NAME: &str = "velvet-control.lock";
+
+    fn lock_path(endpoint: &Path) -> PathBuf {
+        endpoint.with_file_name(LOCK_FILE_NAME)
+    }
+
+    fn open_lock(endpoint: &Path) -> std::io::Result<std::fs::File> {
+        std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(lock_path(endpoint))
+    }
+
+    /// HMAC-SHA256 (RFC 2104).
+    fn hmac(key: &[u8], message: &[u8]) -> [u8; 32] {
+        use sha2::{Digest, Sha256};
+        let mut block = [0u8; 64];
+        if key.len() > block.len() {
+            block[..32].copy_from_slice(&Sha256::digest(key));
+        } else {
+            block[..key.len()].copy_from_slice(key);
+        }
+        let inner = Sha256::new()
+            .chain_update(block.map(|b| b ^ 0x36))
+            .chain_update(message)
+            .finalize();
+        Sha256::new()
+            .chain_update(block.map(|b| b ^ 0x5c))
+            .chain_update(inner)
+            .finalize()
+            .into()
+    }
+
+    /// The app's answer to `challenge`.
+    fn proof(token: &str, challenge: &str) -> String {
+        hex(&hmac(
+            token.as_bytes(),
+            format!("velvet-app:{challenge}").as_bytes(),
+        ))
+    }
+
+    fn hex(bytes: &[u8]) -> String {
+        bytes.iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    fn random_hex() -> std::io::Result<String> {
+        let mut bytes = [0u8; 32];
+        getrandom::fill(&mut bytes).map_err(|e| std::io::Error::other(e.to_string()))?;
+        Ok(hex(&bytes))
+    }
 
     #[derive(Serialize, Deserialize)]
     struct Endpoint {
@@ -459,11 +521,16 @@ mod tcp {
         std::thread::Builder::new()
             .name("velvet-control".into())
             .spawn(move || {
-                // Another Velvet answering on the endpoint keeps it; wait
-                // for it to quit.
-                while matches!(send_to(&path, &ControlRequest::Ping), Ok(Some(_))) {
-                    std::thread::sleep(RETRY_EVERY);
-                }
+                // Held until the app quits; another Velvet holding it keeps
+                // the endpoint until then.
+                let held = open_lock(&path).and_then(|lock| lock.lock().map(|()| lock));
+                let _held = match held {
+                    Ok(lock) => lock,
+                    Err(err) => {
+                        eprintln!("velvet: live control is off: {}", err);
+                        return;
+                    }
+                };
                 let (listener, token) = match bind(&path) {
                     Ok(bound) => bound,
                     Err(err) => {
@@ -482,9 +549,7 @@ mod tcp {
 
     fn bind(path: &Path) -> std::io::Result<(TcpListener, String)> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
-        let mut bytes = [0u8; 32];
-        getrandom::fill(&mut bytes).map_err(|e| std::io::Error::other(e.to_string()))?;
-        let token: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+        let token = random_hex()?;
         let endpoint = Endpoint {
             port: listener.local_addr()?.port(),
             token: token.clone(),
@@ -518,6 +583,14 @@ mod tcp {
         let _ = stream.set_read_timeout(Some(TIMEOUT));
         let _ = stream.set_write_timeout(Some(TIMEOUT));
         let mut reader = BufReader::new(&stream);
+        let mut challenge = String::new();
+        if reader.read_line(&mut challenge).is_err() {
+            return;
+        }
+        let mut writer = &stream;
+        if writeln!(writer, "{}", proof(token, challenge.trim_end())).is_err() {
+            return;
+        }
         let mut sent_token = String::new();
         if reader.read_line(&mut sent_token).is_err() || !same(sent_token.trim_end(), token) {
             return;
@@ -527,7 +600,6 @@ mod tcp {
             return;
         }
         let response = answer(&line, mirror, notify);
-        let mut writer = &stream;
         let _ = writeln!(writer, "{}", response);
     }
 
@@ -540,9 +612,20 @@ mod tcp {
                 == 0
     }
 
-    /// Like the Unix `send`, reading the endpoint from `path`. A missing
-    /// file or a port nobody answers on means the app is closed.
+    /// Like the Unix `send`, reading the endpoint from `path`. Nothing
+    /// holding the lock, no endpoint file, a port nobody answers on, or an
+    /// answer without the right proof all mean the app is closed.
     pub fn send_to(path: &Path, request: &ControlRequest) -> std::io::Result<Option<Value>> {
+        match open_lock(path) {
+            Ok(lock) => match lock.try_lock() {
+                // Nobody holds it: Velvet isn't running.
+                Ok(()) => return Ok(None),
+                Err(std::fs::TryLockError::WouldBlock) => {}
+                Err(std::fs::TryLockError::Error(err)) => return Err(err),
+            },
+            Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(err) => return Err(err),
+        }
         let endpoint: Endpoint = match std::fs::read(path) {
             Ok(bytes) => match serde_json::from_slice(&bytes) {
                 Ok(endpoint) => endpoint,
@@ -566,30 +649,81 @@ mod tcp {
         };
         stream.set_read_timeout(Some(TIMEOUT))?;
         stream.set_write_timeout(Some(TIMEOUT))?;
-        let lines = [endpoint.token, serde_json::to_string(request)?];
-        match exchange(&stream, &lines) {
-            Ok(value) => Ok(Some(value)),
-            // Something else took the port after the app quit, and closed
-            // the connection when it got our lines.
-            Err(err)
-                if matches!(
-                    err.kind(),
-                    ErrorKind::InvalidData
-                        | ErrorKind::UnexpectedEof
-                        | ErrorKind::ConnectionReset
-                        | ErrorKind::ConnectionAborted
-                ) =>
-            {
-                Ok(None)
-            }
-            Err(err) => Err(err),
+        let challenge = random_hex()?;
+        let mut reader = BufReader::new(&stream);
+        let mut writer = &stream;
+        let mut answer = String::new();
+        let answered = writeln!(writer, "{challenge}")
+            .and_then(|()| reader.read_line(&mut answer).map(|_| ()));
+        if answered.is_err() || !same(answer.trim_end(), &proof(&endpoint.token, &challenge)) {
+            // Not Velvet: never send it the token or the request.
+            return Ok(None);
         }
+        let lines = [endpoint.token, serde_json::to_string(request)?];
+        exchange(reader, writer, &lines).map(Some)
     }
 
     #[cfg(test)]
     mod tests {
         use super::*;
         use crate::models::Environment;
+
+        #[test]
+        fn hmac_matches_rfc_4231() {
+            assert_eq!(
+                hex(&hmac(b"Jefe", b"what do ya want for nothing?")),
+                "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
+            );
+        }
+
+        #[test]
+        fn a_closed_app_is_known_from_its_free_lock() {
+            let dir =
+                std::env::temp_dir().join(format!("velvet-tcp-{}", crate::collections::new_id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let path = dir.join(ENDPOINT_FILE_NAME);
+            // A stale endpoint from an app that quit.
+            std::fs::write(&path, r#"{"port":1,"token":"t"}"#).unwrap();
+            assert!(send_to(&path, &ControlRequest::Get).unwrap().is_none());
+            let _ = std::fs::remove_dir_all(dir);
+        }
+
+        #[test]
+        fn another_program_on_the_port_never_gets_the_token() {
+            let dir =
+                std::env::temp_dir().join(format!("velvet-tcp-{}", crate::collections::new_id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let path = dir.join(ENDPOINT_FILE_NAME);
+            // Velvet looks alive (its lock is held) but the port belongs to
+            // an impostor that answers everything with ok.
+            let lock = open_lock(&path).unwrap();
+            lock.lock().unwrap();
+            let impostor = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+            let port = impostor.local_addr().unwrap().port();
+            std::fs::write(
+                &path,
+                format!(r#"{{"port":{port},"token":"secret-token"}}"#),
+            )
+            .unwrap();
+            let heard = std::thread::spawn(move || {
+                let (stream, _) = impostor.accept().unwrap();
+                stream.set_read_timeout(Some(TIMEOUT)).unwrap();
+                let mut reader = BufReader::new(&stream);
+                let mut writer = &stream;
+                let mut heard = String::new();
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                heard.push_str(&line);
+                writeln!(writer, r#"{{"ok":true}}"#).unwrap();
+                while reader.read_line(&mut line).unwrap_or(0) > 0 {
+                    heard.push_str(&line);
+                }
+                heard
+            });
+            assert!(send_to(&path, &ControlRequest::Focus).unwrap().is_none());
+            assert!(!heard.join().unwrap().contains("secret-token"));
+            let _ = std::fs::remove_dir_all(dir);
+        }
 
         #[test]
         fn requests_need_the_token_and_reach_the_mirror() {
@@ -625,13 +759,26 @@ mod tcp {
                 WindowEvent::Apply { .. }
             ));
 
-            // A client without the token gets no answer.
+            // A client that proves nothing and sends a wrong token gets no
+            // answer.
             let endpoint: Endpoint =
                 serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
             let stream = TcpStream::connect((Ipv4Addr::LOCALHOST, endpoint.port)).unwrap();
             stream.set_read_timeout(Some(TIMEOUT)).unwrap();
-            let lines = ["wrong".to_string(), r#"{"op":"get"}"#.to_string()];
-            assert!(exchange(&stream, &lines).is_err());
+            let lines = [
+                "c".to_string(),
+                "wrong".to_string(),
+                r#"{"op":"get"}"#.to_string(),
+            ];
+            let mut reader = BufReader::new(&stream);
+            let mut writer = &stream;
+            for line in &lines {
+                writeln!(writer, "{line}").unwrap();
+            }
+            let mut proof_line = String::new();
+            reader.read_line(&mut proof_line).unwrap();
+            let mut rest = String::new();
+            assert_eq!(reader.read_line(&mut rest).unwrap_or(0), 0);
 
             let _ = std::fs::remove_dir_all(dir);
         }
