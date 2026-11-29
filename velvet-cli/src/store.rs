@@ -75,9 +75,7 @@ impl Store {
             None => lock_data_file(&path)?,
         };
         let data = if path.exists() {
-            let text = std::fs::read_to_string(&path)
-                .with_context(|| format!("could not read {}", path.display()))?;
-            serde_json::from_str(&text).with_context(|| {
+            persistence::read_data_file(&path).with_context(|| {
                 format!(
                     "{} is not a valid Velvet data file; refusing to touch it",
                     path.display()
@@ -136,8 +134,7 @@ impl Store {
             std::fs::create_dir_all(parent)
                 .with_context(|| format!("could not create {}", parent.display()))?;
         }
-        let json = persistence::app_data_json(&self.data)?;
-        persistence::write_atomically(&self.path, json.as_bytes())
+        persistence::write_data_file(&self.path, &self.data)
             .with_context(|| format!("could not write {}", self.path.display()))
     }
 
