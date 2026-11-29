@@ -186,10 +186,14 @@ impl Vault {
             .map(|(id, value)| (value.clone(), id.clone()))
             .collect();
         let mut used: HashSet<String> = HashSet::new();
+        let mut unresolved = 0;
         let mut failure = None;
         for_each_secret(&mut sealed, &mut |value: &mut String| {
             if failure.is_some() || !worth_storing(value) {
                 if let Some(id) = value.strip_prefix(REFERENCE_PREFIX) {
+                    // A reference still in the data is one `open` could not
+                    // resolve; re-entering the value replaces it.
+                    unresolved += usize::from(!by_value.values().any(|known| known == id));
                     used.insert(id.to_string());
                 }
                 return;
@@ -215,6 +219,7 @@ impl Vault {
             return data.clone();
         }
         state.used = true;
+        state.missing = unresolved;
         state.known = by_value
             .into_iter()
             .map(|(value, id)| (id, value))
@@ -513,5 +518,11 @@ mod tests {
             sealed.tabs[0].request.auth.bearer_token,
             format!("{REFERENCE_PREFIX}gone")
         );
+        assert_eq!(vault.status(), Status::Keychain { missing: 1 });
+
+        // Re-entering the value clears the warning.
+        data.tabs[0].request.auth.bearer_token = "fresh".into();
+        vault.seal(&data);
+        assert_eq!(vault.status(), Status::Keychain { missing: 0 });
     }
 }
