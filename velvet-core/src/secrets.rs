@@ -319,6 +319,17 @@ impl Vault {
     /// Returns how many references couldn't be resolved; those are left as
     /// they are.
     pub fn open(&self, data: &mut AppData) -> usize {
+        self.resolve(data, true)
+    }
+
+    /// Like [`Vault::open`], for part of the data already open, such as a
+    /// collection read again from its folder. The status catches up on the
+    /// next save.
+    pub fn open_part(&self, data: &mut AppData) -> usize {
+        self.resolve(data, false)
+    }
+
+    fn resolve(&self, data: &mut AppData, whole: bool) -> usize {
         let mut missing = 0;
         let Some(store) = &self.store else {
             for_each_secret(data, &mut |value: &mut String| {
@@ -327,8 +338,10 @@ impl Vault {
             return missing;
         };
         let mut state = self.lock();
-        // Entries written for the data loaded before are in its file now.
-        state.fresh.clear();
+        if whole {
+            // Entries written for the data loaded before are in its file now.
+            state.fresh.clear();
+        }
         let mut reached = false;
         let mut failure = None;
         for_each_secret(data, &mut |value: &mut String| {
@@ -359,7 +372,9 @@ impl Vault {
         });
         state.reached |= reached;
         state.used = true;
-        state.missing = missing;
+        if whole {
+            state.missing = missing;
+        }
         if let Some(reason) = failure {
             state.failed = Some(reason);
         }
@@ -532,6 +547,7 @@ mod tests {
                     bearer_token: "{{token}}".into(),
                     ..AuthConfig::default()
                 },
+                path: None,
             }],
             environments: vec![env],
             tabs: vec![Tab::new(1, request, None)],

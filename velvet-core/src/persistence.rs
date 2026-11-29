@@ -103,7 +103,12 @@ pub fn read_data_file(data_file: &Path) -> anyhow::Result<AppData> {
     if value.get("format").and_then(|f| f.as_u64()) == Some(SPLIT_FORMAT) {
         join_workspaces(&mut value, &workspaces_dir(data_file))?;
     }
-    Ok(serde_json::from_value(value)?)
+    let mut data: AppData = serde_json::from_value(value)?;
+    crate::collection_files::load_linked(&mut data.collections);
+    for other in &mut data.other_workspaces {
+        crate::collection_files::load_linked(&mut other.collections);
+    }
+    Ok(data)
 }
 
 fn workspaces_dir(data_file: &Path) -> PathBuf {
@@ -226,7 +231,9 @@ fn split_workspaces(
 /// written yet; unchanged files aren't rewritten, which keeps sync tools
 /// and version control quiet. Workspace files are never deleted here.
 pub fn write_data_file(data_file: &Path, data: &AppData) -> anyhow::Result<()> {
-    let (index, workspaces) = split_workspaces(app_data_value(data)?);
+    let mut value = app_data_value(data)?;
+    store_linked_collections(&mut value);
+    let (index, workspaces) = split_workspaces(value);
     let dir = workspaces_dir(data_file);
     if !workspaces.is_empty() {
         std::fs::create_dir_all(&dir)?;
@@ -239,6 +246,56 @@ pub fn write_data_file(data_file: &Path, data: &AppData) -> anyhow::Result<()> {
     // Only now is no file on disk pointing at the entries it dropped.
     crate::secrets::vault().release_unused();
     Ok(())
+}
+
+/// Writes each collection kept as a folder of files (see
+/// [`crate::collection_files`]) to its folder, and leaves just its stub in
+/// `value`. A folder that can't be written doesn't stop the save; its
+/// status says why.
+fn store_linked_collections(value: &mut serde_json::Value) {
+    use crate::collection_files;
+    use crate::models::CollectionItem;
+    let mut lists: Vec<&mut serde_json::Value> = Vec::new();
+    let Some(fields) = value.as_object_mut() else {
+        return;
+    };
+    let mut others = fields.remove("other_workspaces");
+    if let Some(collections) = fields.get_mut("collections") {
+        lists.push(collections);
+    }
+    if let Some(serde_json::Value::Array(workspaces)) = &mut others {
+        for workspace in workspaces {
+            if let Some(collections) = workspace.get_mut("collections") {
+                lists.push(collections);
+            }
+        }
+    }
+    for list in lists {
+        let Some(items) = list.as_array_mut() else {
+            continue;
+        };
+        for item in items {
+            if item
+                .pointer("/Folder/path")
+                .and_then(|p| p.as_str())
+                .is_none()
+            {
+                continue;
+            }
+            let Ok(collection) = serde_json::from_value::<CollectionItem>(item.clone()) else {
+                continue;
+            };
+            if let Some(dir) = collection_files::linked_dir(&collection) {
+                collection_files::save(dir, &collection);
+            }
+            if let Ok(stub) = serde_json::to_value(collection_files::stub(&collection)) {
+                *item = stub;
+            }
+        }
+    }
+    if let Some(others) = others {
+        fields.insert("other_workspaces".into(), others);
+    }
 }
 
 fn write_if_changed(path: &Path, contents: &[u8]) -> std::io::Result<()> {
@@ -608,6 +665,38 @@ mod tests {
         let w2 = std::fs::read_to_string(dir.join("workspaces/w2.json")).unwrap();
         assert!(w2.contains("Prod") && !w2.contains("\"id\""));
 
+        assert_eq!(read_data_file(&file).unwrap(), data);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn linked_collections_live_in_their_folders() {
+        use crate::models::{CollectionItem, HttpMethod, RequestState};
+        let dir = temp_dir("linked");
+        let file = dir.join(DATA_FILE_NAME);
+        let folder = dir.join("repo").join("My API");
+        let mut request = RequestState::new(HttpMethod::GET);
+        request.id = "r1".into();
+        request.name = "Ping".into();
+        let collection = CollectionItem::Folder {
+            name: "My API".into(),
+            items: vec![CollectionItem::Request("Ping".into(), request)],
+            source_url: None,
+            variables: vec![],
+            auth: Default::default(),
+            path: Some(folder.to_string_lossy().into_owned()),
+        };
+        crate::collection_files::link(&folder, "My API").unwrap();
+        let mut data = two_workspaces();
+        data.collections = vec![collection.clone()];
+        data.other_workspaces[0].collections = vec![collection];
+        write_data_file(&file, &data).unwrap();
+
+        let w1 = std::fs::read_to_string(dir.join("workspaces/w1.json")).unwrap();
+        let w2 = std::fs::read_to_string(dir.join("workspaces/w2.json")).unwrap();
+        assert!(w1.contains("My API") && !w1.contains("Ping"), "{w1}");
+        assert!(!w2.contains("Ping"), "{w2}");
+        assert!(folder.join("Ping.yaml").is_file());
         assert_eq!(read_data_file(&file).unwrap(), data);
         let _ = std::fs::remove_dir_all(dir);
     }

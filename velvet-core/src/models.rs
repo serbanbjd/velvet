@@ -605,6 +605,11 @@ pub enum CollectionItem {
         /// is [`AuthType::Inherit`]. Only used on top-level folders.
         #[serde(default, skip_serializing_if = "AuthConfig::is_default")]
         auth: AuthConfig,
+        /// For a collection kept as a folder of files (see
+        /// [`crate::collection_files`]): that folder. Only used on
+        /// top-level folders; the data file then stores just a stub.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        path: Option<String>,
     },
     Request(String, RequestState),
 }
@@ -929,6 +934,7 @@ mod tests {
             source_url: None,
             variables: vec![],
             auth: AuthConfig::default(),
+            path: None,
         };
         let mut data = AppData {
             collections: vec![CollectionItem::Folder {
@@ -937,6 +943,7 @@ mod tests {
                 source_url: None,
                 variables: vec![],
                 auth: AuthConfig::default(),
+                path: None,
             }],
             tabs: vec![Tab::new(1, get.clone(), None), Tab::new(2, get, None)],
             ..AppData::default()
