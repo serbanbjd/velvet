@@ -16,13 +16,13 @@ use dioxus::prelude::*;
 /// newer data than the window holds, and a save from the window would undo it.
 #[derive(Clone, Default)]
 pub struct LiveControl {
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     mirror: Option<std::sync::Arc<std::sync::Mutex<control::Mirror>>>,
 }
 
 impl LiveControl {
     pub fn window_may_save(&self) -> bool {
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         if let Some(mirror) = &self.mirror {
             let mirror = lock(mirror);
             return mirror.puts == mirror.applied_puts;
@@ -32,7 +32,7 @@ impl LiveControl {
 }
 
 pub fn use_live_control(mut app_data: Signal<AppData>) -> LiveControl {
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     {
         let mirror = use_hook(|| {
             std::sync::Arc::new(std::sync::Mutex::new(control::Mirror {
@@ -82,14 +82,14 @@ pub fn use_live_control(mut app_data: Signal<AppData>) -> LiveControl {
         });
         handle
     }
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = app_data;
         LiveControl::default()
     }
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn lock(mirror: &std::sync::Mutex<control::Mirror>) -> std::sync::MutexGuard<'_, control::Mirror> {
     mirror
         .lock()

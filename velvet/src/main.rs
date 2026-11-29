@@ -103,7 +103,7 @@ fn build_menu_bar() -> Menu {
 fn main() {
     // One Velvet at a time: two copies would overwrite each other's data.
     // If one is already running, bring it forward and stop here.
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     if let Ok(Some(response)) =
         crate::engine::control::send(&crate::engine::control::ControlRequest::Focus)
     {
