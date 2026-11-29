@@ -87,14 +87,21 @@ impl Store {
         let mut data: AppData = data;
         data.upgrade_ids();
         let missing = crate::engine::secrets::vault().open(&mut data);
+        // Once per run: a command can open the store more than once.
+        static WARNED: std::sync::Once = std::sync::Once::new();
         if missing > 0 {
-            let why = match crate::engine::secrets::status() {
-                crate::engine::secrets::Status::InFile { reason } => reason,
-                _ => "they are not in this keychain".to_string(),
-            };
-            eprintln!(
-                "warning: {missing} secret value(s) could not be read from the keychain ({why}); requests that use them will fail"
-            );
+            WARNED.call_once(|| {
+                let why = match crate::engine::secrets::status() {
+                    crate::engine::secrets::Status::InFile { reason } => reason,
+                    crate::engine::secrets::Status::Off => {
+                        "the keychain is turned off with VELVET_KEYCHAIN=off".to_string()
+                    }
+                    _ => "they were saved on another computer".to_string(),
+                };
+                eprintln!(
+                    "warning: {missing} secret value(s) could not be read from the keychain ({why}); requests that use them will fail"
+                );
+            });
         }
         Ok(Self {
             path,
