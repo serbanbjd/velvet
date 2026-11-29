@@ -135,8 +135,25 @@ pub async fn save_collection_as_folder(
             .map_err(|e| e.to_string())?
             .map_err(|e| format!("Could not save to {}: {e}", dir.display()))?;
     }
-    if let Some(CollectionItem::Folder { path, .. }) = app_data.write().collections.get_mut(index) {
-        *path = Some(dir.to_string_lossy().into_owned());
+    // The list may have changed while the dialog was open: link the same
+    // collection, found again by name, and never one already linked.
+    let mut data = app_data.write();
+    let is_it = |c: &CollectionItem| matches!(c, CollectionItem::Folder { name: n, path: None, .. } if *n == name);
+    let found = if data.collections.get(index).is_some_and(is_it) {
+        Some(index)
+    } else {
+        data.collections.iter().position(is_it)
+    };
+    match found.and_then(|i| data.collections.get_mut(i)) {
+        Some(CollectionItem::Folder { path, .. }) => {
+            *path = Some(dir.to_string_lossy().into_owned());
+        }
+        _ => {
+            return Err(format!(
+                "'{name}' changed while the folder was picked; {} was started but isn't synced",
+                dir.display()
+            ))
+        }
     }
     Ok(())
 }
