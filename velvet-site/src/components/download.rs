@@ -14,6 +14,10 @@ pub fn Download() -> Element {
                 p { class: "text-sm font-medium text-accent-ink mb-3", "Download" }
                 h2 { class: "text-3xl sm:text-4xl font-bold tracking-tight text-white", "Get Velvet for your desktop" }
                 p { class: "mt-4 text-slate-400", "Free and open source. Always the latest release." }
+                p { class: "mt-2 text-sm text-slate-500",
+                    "Version {VERSION} · "
+                    a { href: "{REPO_URL}/blob/main/CHANGELOG.md", class: "text-accent-ink hover:text-white transition-colors", "What's new" }
+                }
             }
             div { class: "mt-12 grid gap-5 md:grid-cols-3",
                 PlatformCard {
