@@ -110,7 +110,11 @@ impl Clients {
             "" => None,
             url => Some(
                 Proxy::all(url)
-                    .map_err(|e| format!("the proxy {url} is not a valid URL: {e}"))?
+                    .map_err(|e| {
+                        // Not the whole URL: it may hold a password.
+                        let host = url.rsplit('@').next().unwrap_or_default();
+                        format!("the proxy URL (…{host}) is not valid: {e}")
+                    })?
                     .no_proxy(NoProxy::from_string(&settings.no_proxy)),
             ),
         };
