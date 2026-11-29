@@ -236,6 +236,8 @@ pub fn write_data_file(data_file: &Path, data: &AppData) -> anyhow::Result<()> {
         write_if_changed(&path, serde_json::to_string_pretty(&workspace)?.as_bytes())?;
     }
     write_if_changed(data_file, serde_json::to_string_pretty(&index)?.as_bytes())?;
+    // Only now is no file on disk pointing at the entries it dropped.
+    crate::secrets::vault().release_unused();
     Ok(())
 }
 
