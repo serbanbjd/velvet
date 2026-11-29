@@ -117,6 +117,11 @@ pub enum Status {
 pub struct Vault {
     store: Option<Box<dyn SecretStore>>,
     state: Mutex<VaultState>,
+    /// [`Vault::status`], updated whenever `state` is unlocked. Kept apart
+    /// because `state` stays locked through keychain calls, which can wait
+    /// on an unlock prompt, and the settings menu reads the status while
+    /// rendering.
+    status: Mutex<Status>,
 }
 
 #[derive(Default)]
@@ -135,11 +140,51 @@ struct VaultState {
     missing: usize,
 }
 
+impl VaultState {
+    fn status(&self) -> Status {
+        match (&self.failed, self.used) {
+            (Some(reason), _) => Status::InFile {
+                reason: reason.clone(),
+            },
+            (None, true) => Status::Keychain {
+                missing: self.missing,
+            },
+            (None, false) => Status::Unused,
+        }
+    }
+}
+
+/// The locked state; publishes its status when it is unlocked.
+struct StateGuard<'a> {
+    state: std::sync::MutexGuard<'a, VaultState>,
+    status: &'a Mutex<Status>,
+}
+
+impl std::ops::Deref for StateGuard<'_> {
+    type Target = VaultState;
+    fn deref(&self) -> &VaultState {
+        &self.state
+    }
+}
+
+impl std::ops::DerefMut for StateGuard<'_> {
+    fn deref_mut(&mut self) -> &mut VaultState {
+        &mut self.state
+    }
+}
+
+impl Drop for StateGuard<'_> {
+    fn drop(&mut self) {
+        *self.status.lock().unwrap_or_else(|e| e.into_inner()) = self.state.status();
+    }
+}
+
 impl Vault {
     pub fn new(store: Box<dyn SecretStore>) -> Self {
         Self {
             store: Some(store),
             state: Mutex::default(),
+            status: Mutex::new(Status::Unused),
         }
     }
 
@@ -148,27 +193,23 @@ impl Vault {
         Self {
             store: None,
             state: Mutex::default(),
+            status: Mutex::new(Status::Off),
         }
     }
 
+    /// Never waits on a save or load that is talking to the keychain.
     pub fn status(&self) -> Status {
-        let Some(_) = &self.store else {
-            return Status::Off;
-        };
-        let state = self.lock();
-        match (&state.failed, state.used) {
-            (Some(reason), _) => Status::InFile {
-                reason: reason.clone(),
-            },
-            (None, true) => Status::Keychain {
-                missing: state.missing,
-            },
-            (None, false) => Status::Unused,
-        }
+        self.status
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, VaultState> {
-        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    fn lock(&self) -> StateGuard<'_> {
+        StateGuard {
+            state: self.state.lock().unwrap_or_else(|e| e.into_inner()),
+            status: &self.status,
+        }
     }
 
     /// The data as it should be written: a copy of `data` with each secret
@@ -552,5 +593,14 @@ mod tests {
         let mut again: AppData = serde_json::from_str(&a).unwrap();
         assert_eq!(Vault::new(Box::new(Shared(store))).open(&mut again), 0);
         assert_eq!(again, original);
+    }
+
+    #[test]
+    fn status_does_not_wait_for_a_busy_vault() {
+        let vault = Vault::new(Box::new(MemoryStore::default()));
+        vault.seal(&data());
+        // A save stuck on a keychain prompt holds the state lock.
+        let _busy = vault.state.lock().unwrap();
+        assert_eq!(vault.status(), Status::Keychain { missing: 0 });
     }
 }
