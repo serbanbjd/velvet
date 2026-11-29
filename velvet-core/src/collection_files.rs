@@ -637,7 +637,15 @@ pub fn load_linked(collections: &mut [CollectionItem], unsaved: &BTreeSet<usize>
             Ok(loaded) if !app_version || render(&loaded) == render(collection) => {
                 *collection = with_local_values(loaded, collection);
             }
-            Ok(_) => set_status(&dir, LinkStatus::Conflict),
+            Ok(_) => {
+                // Nothing counts as synced, so the conflict outlasts a save
+                // that ends Missing or Error: the next one still finds the
+                // folder changed.
+                let mut links = links();
+                let link = links.entry(dir).or_default();
+                link.synced = None;
+                link.status = LinkStatus::Conflict;
+            }
             Err(_) if !app_version => {
                 links().entry(dir).or_default().placeholder = true;
             }

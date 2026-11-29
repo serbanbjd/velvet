@@ -834,6 +834,17 @@ mod tests {
         let read = read_data_file(&file).unwrap();
         assert_eq!(read.collections, data.collections);
         assert_eq!(folder_items(&read), 2);
+
+        // A save while the folder is away doesn't end the conflict either.
+        let yaml = folder.join("collection.yaml");
+        let away = dir.join("collection.yaml.away");
+        std::fs::rename(&yaml, &away).unwrap();
+        write_data_file(&file, &read).unwrap();
+        assert_eq!(status(&folder), LinkStatus::Missing);
+        std::fs::rename(&away, &yaml).unwrap();
+        write_data_file(&file, &read).unwrap();
+        assert_eq!(status(&folder), LinkStatus::Conflict);
+        assert!(folder.join("Pulled.yaml").is_file());
         let _ = std::fs::remove_dir_all(dir);
     }
 
