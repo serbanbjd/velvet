@@ -7,9 +7,17 @@ use dioxus::prelude::*;
 #[component]
 pub fn SecretsStatus() -> Element {
     let (title, detail, warn) = match secrets::status() {
-        Status::Keychain { missing: 0 } | Status::Unused => (
+        Status::Keychain { missing: 0 } => (
             "Secrets in your keychain".to_string(),
             "Tokens, passwords and secret variables aren't written to the data file".to_string(),
+            false,
+        ),
+        // Nothing has been stored yet, so whether the keychain works isn't
+        // known: don't promise it.
+        Status::Unused => (
+            "Secrets go to your keychain".to_string(),
+            "Velvet will keep tokens, passwords and secret variables there once you add some"
+                .to_string(),
             false,
         ),
         Status::Keychain { missing } => (

@@ -14,6 +14,7 @@ pub mod import_modal;
 pub mod inherited_auth_note;
 pub mod kv_table;
 pub mod move_item_modal;
+pub mod network_settings;
 pub mod response_viewer;
 pub mod save_request_modal;
 pub mod secrets_status;
@@ -24,3 +25,5 @@ pub mod top_bar;
 pub mod variable_popover;
 pub mod variable_table;
 pub mod workbench;
+
+pub use network_settings::NetworkError;

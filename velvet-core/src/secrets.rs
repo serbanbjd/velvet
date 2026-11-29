@@ -136,6 +136,9 @@ struct VaultState {
     /// Set once the store has failed; secrets then stay in the file.
     failed: Option<String>,
     used: bool,
+    /// Whether a keychain call has worked yet. Until one has, the status
+    /// doesn't claim that secrets are kept there.
+    reached: bool,
     /// References the last [`Vault::open`] couldn't resolve.
     missing: usize,
 }
@@ -146,10 +149,10 @@ impl VaultState {
             (Some(reason), _) => Status::InFile {
                 reason: reason.clone(),
             },
-            (None, true) => Status::Keychain {
+            (None, true) if self.reached => Status::Keychain {
                 missing: self.missing,
             },
-            (None, false) => Status::Unused,
+            (None, _) => Status::Unused,
         }
     }
 }
@@ -232,6 +235,7 @@ impl Vault {
         let mut used: HashSet<String> = HashSet::new();
         let mut unresolved = 0;
         let mut fresh = Vec::new();
+        let mut reached = false;
         let mut failure = None;
         for_each_secret(&mut sealed, &mut |value: &mut String| {
             if failure.is_some() || !worth_storing(value) {
@@ -251,6 +255,7 @@ impl Vault {
                         failure = Some(e);
                         return;
                     }
+                    reached = true;
                     fresh.push(id.clone());
                     by_value.insert(value.clone(), id.clone());
                     id
@@ -260,6 +265,7 @@ impl Vault {
             *value = format!("{REFERENCE_PREFIX}{id}");
         });
         state.fresh.extend(fresh);
+        state.reached |= reached;
         if let Some(reason) = failure {
             // Keep every value in the file rather than some here, some there.
             state.failed = Some(reason);
@@ -300,6 +306,7 @@ impl Vault {
         let mut state = self.lock();
         // Entries written for the data loaded before are in its file now.
         state.fresh.clear();
+        let mut reached = false;
         let mut failure = None;
         for_each_secret(data, &mut |value: &mut String| {
             let Some(id) = value.strip_prefix(REFERENCE_PREFIX).map(str::to_string) else {
@@ -309,7 +316,10 @@ impl Vault {
                 Some(known) => Some(known.clone()),
                 None if failure.is_some() => None,
                 None => match store.get(&id) {
-                    Ok(found) => found,
+                    Ok(found) => {
+                        reached = true;
+                        found
+                    }
                     Err(e) => {
                         failure = Some(e);
                         None
@@ -324,6 +334,7 @@ impl Vault {
                 None => missing += 1,
             }
         });
+        state.reached |= reached;
         state.used = true;
         state.missing = missing;
         if let Some(reason) = failure {
@@ -602,5 +613,14 @@ mod tests {
         // A save stuck on a keychain prompt holds the state lock.
         let _busy = vault.state.lock().unwrap();
         assert_eq!(vault.status(), Status::Keychain { missing: 0 });
+    }
+
+    #[test]
+    fn the_keychain_is_not_claimed_before_it_has_been_used() {
+        let vault = Vault::new(Box::new(Broken));
+        let mut empty = AppData::default();
+        vault.open(&mut empty);
+        vault.seal(&empty);
+        assert_eq!(vault.status(), Status::Unused);
     }
 }

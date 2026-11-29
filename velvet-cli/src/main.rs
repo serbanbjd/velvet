@@ -554,7 +554,7 @@ fn run(cli: Cli) -> Result<i32> {
             let mut outgoing = request.clone();
             outgoing.auth = tree::effective_auth(ws.collections, Some(&path), &request.auth);
             let url = final_url(&outgoing, env.as_ref());
-            let response = execute(outgoing, env)?;
+            let response = execute(outgoing, env, &store.data.network)?;
             let saved = save_after_send(&mut store, |store| {
                 record(
                     store,
@@ -603,7 +603,7 @@ fn run(cli: Cli) -> Result<i32> {
             let mut outgoing = request.clone();
             outgoing.auth = tree::effective_auth(ws.collections, save_as.as_deref(), &request.auth);
             let url = final_url(&outgoing, env.as_ref());
-            let response = execute(outgoing, env)?;
+            let response = execute(outgoing, env, &store.data.network)?;
             let response_target = if send.save_response {
                 save_as.as_deref()
             } else {
@@ -823,15 +823,30 @@ fn print_variables(out: bool, mut header: Value, vars: &[EnvVariable], reveal: b
     });
 }
 
-fn execute(request: RequestState, env: Option<Environment>) -> Result<ResponseData> {
+fn execute(
+    request: RequestState,
+    env: Option<Environment>,
+    network: &engine::network::NetworkSettings,
+) -> Result<ResponseData> {
+    // A secret the keychain couldn't give back is still a reference; sending
+    // it would only get a confusing 401.
+    let used = serde_json::to_string(&(&request.auth, &env))?;
+    if used.contains(engine::secrets::REFERENCE_PREFIX) {
+        bail!(
+            "this request uses a secret that could not be read from the keychain; \
+             open Velvet on this computer and re-enter it, or run where the keychain is available"
+        );
+    }
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
-    let client = reqwest::Client::new();
+    // Same proxy and certificates as the app. The CLI keeps no cookies.
+    let clients = engine::network::Clients::build(network, None)
+        .map_err(|e| anyhow!("network settings: {e}"))?;
     // A failed send is reported like a response with status 0, which the
     // text and --json output already handle.
     Ok(runtime
-        .block_on(engine::networking::send_request(client, request, env))
+        .block_on(engine::networking::send_request(&clients, request, env))
         .unwrap_or_else(|err| err.to_response()))
 }
 

@@ -1,6 +1,7 @@
 use crate::components::cookie_manager::CookieManager;
 use crate::components::data_folder_conflict::DataFolderConflict;
 use crate::components::data_folder_settings::DataFolderSettings;
+use crate::components::network_settings::NetworkSettingsModal;
 use crate::components::secrets_status::SecretsStatus;
 use crate::engine::models::{AppData, ColorScheme};
 use crate::icons::*;
@@ -22,6 +23,8 @@ pub fn SettingsMenu() -> Element {
     let mut is_open = use_signal(|| false);
     let mut conflict: Signal<Option<PathBuf>> = use_signal(|| None);
     let mut cookies_open = use_signal(|| false);
+    let mut network_open = use_signal(|| false);
+    let network_error = use_context::<crate::components::NetworkError>().0;
     let current = app_data.read().color_scheme;
 
     let schemes = [
@@ -81,6 +84,21 @@ pub fn SettingsMenu() -> Element {
                                 span { class: "text-xs text-slate-500", "See and clear this workspace's cookies" }
                             }
                         }
+                        button {
+                            class: theme::MENU_ITEM,
+                            onclick: move |_| {
+                                network_open.set(true);
+                                is_open.set(false);
+                            },
+                            Globe { size: 16, class: "text-slate-400" }
+                            span { class: "flex-1 flex flex-col",
+                                span { class: "text-slate-100 font-medium", "Network" }
+                                span { class: "text-xs text-slate-500", "Proxy and certificates" }
+                            }
+                            if network_error.read().is_some() {
+                                AlertCircle { size: 16, class: "text-red-400" }
+                            }
+                        }
                     }
                     div { class: "border-t border-edge mt-1 pt-2",
                         div { class: "px-3 pb-1.5 {theme::SECTION_LABEL}", "Help" }
@@ -114,6 +132,9 @@ pub fn SettingsMenu() -> Element {
                         span { class: "font-mono text-slate-400", title: "App version", "v{APP_VERSION}" }
                     }
                 }
+            }
+            if *network_open.read() {
+                NetworkSettingsModal { on_close: move |_| network_open.set(false) }
             }
             if *cookies_open.read() {
                 CookieManager { on_close: move |_| cookies_open.set(false) }

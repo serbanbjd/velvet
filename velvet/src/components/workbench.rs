@@ -109,7 +109,7 @@ const SEGMENT_OFF: &str = "px-3 py-1.5 rounded-md text-xs font-medium text-slate
 pub fn Workbench() -> Element {
     let mut workspace = use_context::<Signal<Workspace>>();
     let mut app_data = use_context::<Signal<AppData>>();
-    let client = use_context::<reqwest::Client>();
+    let clients = use_context::<Signal<crate::engine::network::Clients>>();
     let mut is_save_open = use_signal(|| false);
     let mut just_saved = use_signal(|| false);
     let mut active_sub_tab = use_signal(|| "Params");
@@ -136,7 +136,6 @@ pub fn Workbench() -> Element {
         };
         if let Some((req, saved_id)) = req {
             let tab_id = workspace.read().active_tab_id;
-            let client = client.clone();
             spawn(async move {
                 let collection = collection_index_for(&app_data.read(), saved_id.as_deref());
                 let active_env = request_scope(&app_data.read(), collection);
@@ -144,7 +143,7 @@ pub fn Workbench() -> Element {
                 // History entries have no collection, so they keep the resolved auth.
                 req.auth = request_auth(&app_data.read(), collection, &req.auth);
                 let req_clone = req.clone();
-                let response = match send_request(client, req, active_env).await {
+                let response = match send_request(&clients(), req, active_env).await {
                     Ok(response) => response,
                     // Shown in the response pane as an "Error" response.
                     Err(err) => err.to_response(),
