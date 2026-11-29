@@ -2,6 +2,7 @@ use crate::models::{
     is_text_body, media_type, split_url, ApiKeyLocation, AuthConfig, AuthType, BodyType,
     ClientAuthMethod, Environment, HttpMethod, RequestBody, RequestState, ResponseData,
 };
+use crate::network::Clients;
 use crate::resolver::{resolve_path_params, resolve_variables};
 use once_cell::sync::Lazy;
 use std::collections::HashMap;
@@ -197,7 +198,7 @@ static TOKEN_CACHE: Lazy<Mutex<HashMap<ClientCredentials, (String, Instant)>>> =
 /// cached one until shortly before it expires. Tokens without `expires_in`
 /// are not cached.
 async fn fetch_client_credentials_token(
-    client: &reqwest::Client,
+    clients: &Clients,
     auth: &AuthConfig,
     active_env: Option<&Environment>,
 ) -> Result<String, SendError> {
@@ -211,7 +212,8 @@ async fn fetch_client_credentials_token(
         }
     }
 
-    let mut token_request = client
+    let mut token_request = clients
+        .for_url(&creds.token_url)
         .post(&creds.token_url)
         .header(reqwest::header::ACCEPT, "application/json")
         .form(&creds.form_fields());
@@ -257,11 +259,11 @@ async fn fetch_client_credentials_token(
 /// response from arriving. Use [`SendError::to_response`] to show an error
 /// where a response is expected.
 pub async fn send_request(
-    client: reqwest::Client,
+    clients: &Clients,
     req: RequestState,
     active_env: Option<Environment>,
 ) -> Result<ResponseData, SendError> {
-    let request_builder = build_request(&client, &req, active_env.as_ref()).await?;
+    let request_builder = build_request(clients, &req, active_env.as_ref()).await?;
 
     let start_time = web_time::Instant::now();
     let response = request_builder.send().await;
@@ -299,10 +301,26 @@ pub async fn send_request(
             })
         }
         Err(err) => Err(SendError::Network {
-            message: err.to_string(),
+            message: error_chain(&err),
             time_ms,
         }),
     }
+}
+
+/// `err` and its causes, so a TLS or proxy failure says what went wrong
+/// instead of only "error sending request".
+fn error_chain(err: &dyn std::error::Error) -> String {
+    let mut message = err.to_string();
+    let mut source = err.source();
+    while let Some(cause) = source {
+        let text = cause.to_string();
+        if !message.contains(&text) {
+            message.push_str(": ");
+            message.push_str(&text);
+        }
+        source = cause.source();
+    }
+    message
 }
 
 /// Builds the response for a body: text bodies are decoded (invalid UTF-8
@@ -367,7 +385,7 @@ fn resolve_pair(
 
 /// Everything needed to send `req`, with variables resolved and files read.
 async fn build_request(
-    client: &reqwest::Client,
+    clients: &Clients,
     req: &RequestState,
     active_env: Option<&Environment>,
 ) -> Result<reqwest::RequestBuilder, SendError> {
@@ -375,7 +393,9 @@ async fn build_request(
 
     // Strip the query string from the URL; params are the source of truth.
     let (base_url, url_params) = split_url(&resolved_url);
-    let mut builder = client.request(reqwest_method(&req.method), &base_url);
+    let mut builder = clients
+        .for_url(&base_url)
+        .request(reqwest_method(&req.method), &base_url);
 
     let query = query_params(&req.params, &url_params, active_env)?;
     if !query.is_empty() {
@@ -384,7 +404,7 @@ async fn build_request(
     for (key, value) in header_pairs(req, active_env)? {
         builder = builder.header(key, value);
     }
-    builder = apply_auth(builder, client, &req.auth, active_env).await?;
+    builder = apply_auth(builder, clients, &req.auth, active_env).await?;
     apply_body(builder, &req.body, active_env).await
 }
 
@@ -460,7 +480,7 @@ fn header_pairs(
 
 async fn apply_auth(
     builder: reqwest::RequestBuilder,
-    client: &reqwest::Client,
+    clients: &Clients,
     auth: &AuthConfig,
     active_env: Option<&Environment>,
 ) -> Result<reqwest::RequestBuilder, SendError> {
@@ -472,12 +492,12 @@ async fn apply_auth(
             builder.basic_auth(user, Some(pass))
         }
         AuthType::ClientCredentials => {
-            builder.bearer_auth(fetch_client_credentials_token(client, auth, active_env).await?)
+            builder.bearer_auth(fetch_client_credentials_token(clients, auth, active_env).await?)
         }
         AuthType::AuthorizationCode => {
             let settings = crate::oauth::AuthCodeSettings::resolve(auth, active_env)
                 .map_err(|e| SendError::Token(format!("OAuth 2.0 Authorization Code: {e}")))?;
-            let token = crate::oauth::access_token(client, &settings)
+            let token = crate::oauth::access_token(clients.for_url(&settings.token_url), &settings)
                 .await
                 .map_err(|e| SendError::Token(format!("OAuth 2.0 Authorization Code: {e}")))?;
             builder.bearer_auth(token)
@@ -776,7 +796,7 @@ mod tests {
 
     #[tokio::test]
     async fn api_key_is_sent_as_a_header_or_query_parameter() {
-        let client = reqwest::Client::new();
+        let client = Clients::default();
         let env = env_with(&[("key_name", "X-API-Key"), ("key", "s3cret")]);
         let mut req = RequestState::new(HttpMethod::GET);
         req.url = "https://api.example.com/items?page=2".into();
