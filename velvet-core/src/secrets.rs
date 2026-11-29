@@ -22,6 +22,15 @@ use std::sync::{Mutex, OnceLock};
 /// What a secret value is replaced with in the data file, before its id.
 pub const REFERENCE_PREFIX: &str = "velvet-secret:";
 
+/// Why a request that needs a secret missing from the keychain isn't sent.
+pub const MISSING_SECRET_MESSAGE: &str = "a secret this request uses isn't in this computer's keychain (it was saved elsewhere, or the keychain couldn't be read); enter it again";
+
+/// Whether `value` (after variables are filled in) still holds a reference
+/// that [`Vault::open`] couldn't resolve.
+pub fn is_unresolved(value: &str) -> bool {
+    value.contains(REFERENCE_PREFIX)
+}
+
 /// The keychain service name entries are stored under.
 const SERVICE: &str = "Velvet";
 
