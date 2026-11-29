@@ -1,6 +1,7 @@
 use crate::components::cookie_manager::CookieManager;
 use crate::components::data_folder_conflict::DataFolderConflict;
 use crate::components::data_folder_settings::DataFolderSettings;
+use crate::components::secrets_status::SecretsStatus;
 use crate::engine::models::{AppData, ColorScheme};
 use crate::icons::*;
 use crate::links::{contact_mailto, open_external, ISSUES_URL};
@@ -13,8 +14,8 @@ use std::path::PathBuf;
 const APP_VERSION: &str = env!("VELVET_VERSION");
 
 /// Gear button in the top bar opening app-wide preferences. For now this is
-/// the accent color scheme (the two palettes from the Stitch design) and the
-/// data folder, plus ways to get in touch, with the app version in the footer.
+/// the accent color scheme (the two palettes from the Stitch design), the
+/// data folder and where secrets are kept, plus ways to get in touch, with the app version in the footer.
 #[component]
 pub fn SettingsMenu() -> Element {
     let mut app_data = use_context::<Signal<AppData>>();
@@ -66,6 +67,7 @@ pub fn SettingsMenu() -> Element {
                         }
                     }
                     DataFolderSettings { conflict, on_close_menu: move |_| is_open.set(false) }
+                    SecretsStatus {}
                     div { class: "border-t border-edge mt-1 pt-1",
                         button {
                             class: theme::MENU_ITEM,

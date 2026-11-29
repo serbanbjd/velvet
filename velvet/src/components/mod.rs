@@ -16,6 +16,7 @@ pub mod kv_table;
 pub mod move_item_modal;
 pub mod response_viewer;
 pub mod save_request_modal;
+pub mod secrets_status;
 pub mod settings_menu;
 pub mod sidebar;
 pub mod tab_list;
