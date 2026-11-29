@@ -99,17 +99,22 @@ pub fn load_app_data_from(dir: &Path) -> anyhow::Result<AppData> {
 /// as they are on disk. Fails if any of them is missing or doesn't parse.
 pub fn read_data_file(data_file: &Path) -> anyhow::Result<AppData> {
     let (mut data, unsaved) = read_stored(data_file)?;
-    crate::collection_files::load_linked(&mut data.collections, &unsaved);
-    for other in &mut data.other_workspaces {
-        crate::collection_files::load_linked(&mut other.collections, &unsaved);
+    let none = std::collections::BTreeSet::new();
+    let marked = |i: usize| unsaved.get(i).unwrap_or(&none);
+    crate::collection_files::load_linked(&mut data.collections, marked(0));
+    for (i, other) in data.other_workspaces.iter_mut().enumerate() {
+        crate::collection_files::load_linked(&mut other.collections, marked(i + 1));
     }
     Ok(data)
 }
 
 /// The data as the data file and its workspace files hold it: linked
 /// collections as their stubs, without reading their folders (which would
-/// count them as synced). Also returns the folders marked [`UNSAVED_KEY`].
-fn read_stored(data_file: &Path) -> anyhow::Result<(AppData, std::collections::BTreeSet<String>)> {
+/// count them as synced). Also returns, for the open workspace and then
+/// each other one, which of its collections are marked [`UNSAVED_KEY`].
+fn read_stored(
+    data_file: &Path,
+) -> anyhow::Result<(AppData, Vec<std::collections::BTreeSet<usize>>)> {
     let text = std::fs::read_to_string(data_file)?;
     let mut value: serde_json::Value = serde_json::from_str(&text)?;
     if value.get("format").and_then(|f| f.as_u64()) == Some(SPLIT_FORMAT) {
@@ -123,20 +128,29 @@ fn read_stored(data_file: &Path) -> anyhow::Result<(AppData, std::collections::B
 /// couldn't take the last save (see [`crate::collection_files::Kept`]).
 const UNSAVED_KEY: &str = "unsaved";
 
-/// The folders of the collections marked [`UNSAVED_KEY`] in `value`.
-fn unsaved_collections(value: &serde_json::Value) -> std::collections::BTreeSet<String> {
+/// For the open workspace and then each other one in `value`: the
+/// positions of its collections marked [`UNSAVED_KEY`]. Marked per
+/// collection, since a folder linked in two workspaces is held whole in
+/// at most one of them.
+fn unsaved_collections(value: &serde_json::Value) -> Vec<std::collections::BTreeSet<usize>> {
     let mut lists = vec![value.get("collections")];
     if let Some(others) = value.get("other_workspaces").and_then(|o| o.as_array()) {
         lists.extend(others.iter().map(|w| w.get("collections")));
     }
     lists
         .into_iter()
-        .flatten()
-        .filter_map(|list| list.as_array())
-        .flatten()
-        .filter_map(|item| item.get("Folder"))
-        .filter(|folder| folder.get(UNSAVED_KEY) == Some(&serde_json::Value::Bool(true)))
-        .filter_map(|folder| folder.get("path")?.as_str().map(str::to_string))
+        .map(|list| {
+            list.and_then(|l| l.as_array())
+                .into_iter()
+                .flatten()
+                .enumerate()
+                .filter(|(_, item)| {
+                    item.get("Folder").and_then(|f| f.get(UNSAVED_KEY))
+                        == Some(&serde_json::Value::Bool(true))
+                })
+                .map(|(i, _)| i)
+                .collect()
+        })
         .collect()
 }
 
@@ -773,6 +787,8 @@ mod tests {
             auth: Default::default(),
             path: Some(folder.to_string_lossy().into_owned()),
         }];
+        // The other workspace has the same folder open too.
+        data.other_workspaces[0].collections = data.collections.clone();
         crate::collection_files::link(&folder, "My API").unwrap();
         write_data_file(&file, &data).unwrap();
 
@@ -802,12 +818,22 @@ mod tests {
         assert!(folder.join("Pulled.yaml").is_file());
 
         // After a restart the app still has its version, still in conflict,
-        // and saving doesn't touch the folder until the user picks one.
-        assert_eq!(read_data_file(&file).unwrap(), data);
+        // and saving doesn't touch the folder until the user picks one. The
+        // other workspace's copy, stored as a stub, takes the folder's.
+        let folder_items = |data: &AppData| match &data.other_workspaces[0].collections[0] {
+            CollectionItem::Folder { items, .. } => items.len(),
+            _ => 0,
+        };
+        let read = read_data_file(&file).unwrap();
+        assert_eq!(read.collections, data.collections);
+        assert_eq!(folder_items(&read), 2);
         assert_eq!(status(&folder), LinkStatus::Conflict);
-        write_data_file(&file, &data).unwrap();
+        write_data_file(&file, &read).unwrap();
         assert!(folder.join("Pulled.yaml").is_file());
-        assert_eq!(read_data_file(&file).unwrap(), data);
+        assert!(folder.join("Ping.yaml").is_file());
+        let read = read_data_file(&file).unwrap();
+        assert_eq!(read.collections, data.collections);
+        assert_eq!(folder_items(&read), 2);
         let _ = std::fs::remove_dir_all(dir);
     }
 

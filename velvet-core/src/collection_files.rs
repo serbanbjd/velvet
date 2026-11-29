@@ -611,11 +611,12 @@ pub fn with_local_values(mut loaded: CollectionItem, stub: &CollectionItem) -> C
 /// collection whose folder can't be read keeps its stub, and its status
 /// says why.
 ///
-/// `unsaved` lists the folders whose collection the data file holds whole,
-/// because the last save couldn't write it to its folder. Those keep the
-/// app's version: if the folder differs, their status is a conflict.
-pub fn load_linked(collections: &mut [CollectionItem], unsaved: &BTreeSet<String>) {
-    for collection in collections {
+/// `unsaved` lists the positions of the collections the data file holds
+/// whole, because the last save couldn't write them to their folders.
+/// Those keep the app's version: if the folder differs, their status is a
+/// conflict.
+pub fn load_linked(collections: &mut [CollectionItem], unsaved: &BTreeSet<usize>) {
+    for (i, collection) in collections.iter_mut().enumerate() {
         let CollectionItem::Folder {
             path: Some(path), ..
         } = &*collection
@@ -623,8 +624,16 @@ pub fn load_linked(collections: &mut [CollectionItem], unsaved: &BTreeSet<String
             continue;
         };
         let dir = PathBuf::from(path);
-        let app_version = unsaved.contains(path);
-        match load(&dir) {
+        let app_version = unsaved.contains(&i);
+        // A stub of a folder another workspace's copy is in conflict with
+        // takes the folder's files without counting them as synced, which
+        // would end that conflict.
+        let loaded = if !app_version && status(&dir) == LinkStatus::Conflict {
+            read(&dir).map(|(loaded, _)| loaded)
+        } else {
+            load(&dir)
+        };
+        match loaded {
             Ok(loaded) if !app_version || render(&loaded) == render(collection) => {
                 *collection = with_local_values(loaded, collection);
             }
