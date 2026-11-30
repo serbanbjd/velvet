@@ -538,6 +538,7 @@ mod tests {
             variables: vec![],
             auth: Default::default(),
             path: None,
+            scripts: Default::default(),
         }
     }
 

@@ -164,6 +164,7 @@ mod tests {
                     ..AuthConfig::default()
                 },
                 path: None,
+                scripts: Default::default(),
             },
             CollectionItem::Folder {
                 name: "Orders".to_string(),
@@ -172,6 +173,7 @@ mod tests {
                 variables: vec![EnvVariable::new("baseUrl", "https://orders.example.com")],
                 auth: AuthConfig::default(),
                 path: None,
+                scripts: Default::default(),
             },
         ];
         let mut env = Environment::new("Prod");

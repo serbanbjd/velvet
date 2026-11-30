@@ -29,7 +29,7 @@
 
 use crate::models::{
     AuthConfig, BodyType, CollectionItem, EnvVariable, HttpMethod, MultipartField, RequestBody,
-    RequestState, ResponseCapture,
+    RequestScripts, RequestState, ResponseCapture,
 };
 use once_cell::sync::Lazy;
 use serde::{Deserialize, Serialize};
@@ -248,6 +248,7 @@ fn parse(files: &Files, dir: &Path) -> anyhow::Result<CollectionItem> {
             .collect(),
         auth: collection.auth,
         path: Some(dir.to_string_lossy().into_owned()),
+        scripts: collection.scripts,
     })
 }
 
@@ -309,6 +310,7 @@ fn parse_items(files: &Files, rel: &Path, order: &[String]) -> anyhow::Result<Ve
                 variables: vec![],
                 auth: AuthConfig::default(),
                 path: None,
+                scripts: Default::default(),
             });
         }
     }
@@ -461,6 +463,7 @@ fn render(collection: &CollectionItem) -> Files {
         source_url,
         variables,
         auth,
+        scripts,
         ..
     } = collection
     else {
@@ -472,6 +475,7 @@ fn render(collection: &CollectionItem) -> Files {
         source_url: source_url.clone(),
         variables: variables.iter().map(VariableFile::from_variable).collect(),
         auth: auth.clone(),
+        scripts: scripts.clone(),
         order,
     };
     files.insert(PathBuf::from(COLLECTION_FILE), to_yaml(&file));
@@ -604,6 +608,7 @@ pub fn stub(collection: &CollectionItem) -> CollectionItem {
                 .collect(),
             auth: AuthConfig::default(),
             path: path.clone(),
+            scripts: Default::default(),
         },
         other => other.clone(),
     }
@@ -801,6 +806,8 @@ struct CollectionFile {
     variables: Vec<VariableFile>,
     #[serde(default, skip_serializing_if = "is_default_auth", with = "auth_yaml")]
     auth: AuthConfig,
+    #[serde(default, skip_serializing_if = "RequestScripts::is_empty")]
+    scripts: RequestScripts,
     /// Request files and folders in the order the sidebar shows them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     order: Vec<String>,
@@ -891,6 +898,8 @@ struct RequestFile {
     auth: AuthConfig,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     captures: Vec<ResponseCapture>,
+    #[serde(default, skip_serializing_if = "RequestScripts::is_empty")]
+    scripts: RequestScripts,
 }
 
 impl RequestFile {
@@ -906,6 +915,7 @@ impl RequestFile {
             body: BodyFile::from_body(&request.body),
             auth: request.auth.clone(),
             captures: request.captures.clone(),
+            scripts: request.scripts.clone(),
         }
     }
 
@@ -930,8 +940,10 @@ impl RequestFile {
             body: self.body.into_body(),
             auth: self.auth,
             captures: self.captures,
+            scripts: self.scripts,
             response: None,
             capture_results: vec![],
+            script_report: Default::default(),
             is_loading: false,
         }
     }
@@ -1051,6 +1063,7 @@ mod tests {
                     variables: vec![],
                     auth: AuthConfig::default(),
                     path: None,
+                    scripts: Default::default(),
                 },
                 request("A", "{{base}}/a"),
                 request("a", "{{base}}/b"),
@@ -1064,6 +1077,7 @@ mod tests {
             }],
             auth: AuthConfig::default(),
             path: Some(dir.to_string_lossy().into_owned()),
+            scripts: Default::default(),
         }
     }
 
@@ -1134,6 +1148,51 @@ auth:
         );
         let collection = String::from_utf8(files[Path::new(COLLECTION_FILE)].clone()).unwrap();
         assert!(!collection.contains("localhost"), "{collection}");
+    }
+
+    #[test]
+    fn scripts_are_kept_as_readable_blocks() {
+        let dir = temp_dir();
+        let mut original = collection(&dir);
+        let scripts = RequestScripts {
+            pre_request: "req.set_header(\"X-Time\", unix_time());\n".into(),
+            post_response: "test(\"ok\", res.status == 200);\nenv.set(\"id\", res.json().id);"
+                .into(),
+        };
+        if let CollectionItem::Folder {
+            items,
+            scripts: collection_scripts,
+            ..
+        } = &mut original
+        {
+            *collection_scripts = RequestScripts {
+                pre_request: "print(\"collection\")".into(),
+                ..RequestScripts::default()
+            };
+            if let CollectionItem::Request(_, request) = &mut items[0] {
+                request.scripts = scripts;
+            }
+        }
+        let files = render(&original);
+        let text = String::from_utf8(files[Path::new("Get user.yaml")].clone()).unwrap();
+        assert!(
+            text.ends_with(
+                "scripts:
+  pre_request: |
+    req.set_header(\"X-Time\", unix_time());
+  post_response: |-
+    test(\"ok\", res.status == 200);
+    env.set(\"id\", res.json().id);
+"
+            ),
+            "{text}"
+        );
+        let collection = String::from_utf8(files[Path::new(COLLECTION_FILE)].clone()).unwrap();
+        assert!(
+            collection.contains("scripts:\n  pre_request: print(\"collection\")\n"),
+            "{collection}"
+        );
+        assert_eq!(parse(&files, &dir).unwrap(), without_local_values(original));
     }
 
     #[test]

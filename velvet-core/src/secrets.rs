@@ -569,6 +569,7 @@ mod tests {
             variables: vec![variable],
             auth: AuthConfig::default(),
             path: None,
+            scripts: Default::default(),
         };
         // A current value is local-only: it never reaches the folder.
         assert!(!holds_secret_values(&collection(variable(
@@ -604,6 +605,7 @@ mod tests {
                     ..AuthConfig::default()
                 },
                 path: None,
+                scripts: Default::default(),
             }],
             environments: vec![env],
             tabs: vec![Tab::new(1, request, None)],

@@ -30,6 +30,9 @@ pub enum SendError {
     /// A value the request uses is a reference to a keychain entry that
     /// isn't on this computer (see [`crate::secrets`]).
     MissingSecret,
+    /// A pre-request script failed, so the request was not sent. Holds the
+    /// script's error (see [`crate::scripting`]).
+    Script(String),
     /// The request was sent but failed (DNS, connection, TLS, timeout...).
     Network {
         message: String,
@@ -61,6 +64,9 @@ impl std::fmt::Display for SendError {
                 write!(f, "failed to read file '{}': {}", path, reason)
             }
             SendError::MissingSecret => write!(f, "{}", crate::secrets::MISSING_SECRET_MESSAGE),
+            SendError::Script(message) => {
+                write!(f, "not sent, because a script failed.\n\n{}", message)
+            }
             SendError::Token(message) | SendError::Network { message, .. } => {
                 write!(f, "{}", message)
             }
