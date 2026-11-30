@@ -13,8 +13,8 @@ use crate::components::variable_popover::{go_to_variable, VarHover, VariablePopo
 use crate::engine::capture::apply_captures;
 use crate::engine::collections::{find_request, replace_request};
 use crate::engine::models::{
-    AppData, AppView, AuthConfig, AuthType, BodyType, CollectionItem, RequestScripts,
-    ResponseCapture, ScriptReport, Tab, Workspace,
+    record_history, AppData, AppView, AuthConfig, AuthType, BodyType, CollectionItem,
+    RequestScripts, ResponseCapture, ScriptReport, Tab, Workspace,
 };
 use crate::engine::networking::{send_request, SendError};
 use crate::engine::resolver::is_dynamic_variable;
@@ -23,6 +23,7 @@ use crate::engine::variables::{collection_index_for, lookup, request_auth, reque
 use crate::icons::SendIcon;
 use crate::theme;
 use crate::theme::VarState;
+use dioxus::core::{spawn_forever, Task};
 use dioxus::prelude::*;
 
 /// Applies `f` to the active tab, if there is one.
@@ -79,6 +80,11 @@ document.addEventListener('mousemove', move);
 document.addEventListener('mousedown', down, true);
 "#;
 
+/// The sends in flight, by tab id, so Cancel can stop them. Provided by the
+/// app root, so it outlives the workbench.
+#[derive(Clone, Copy)]
+pub struct RunningSends(pub Signal<std::collections::HashMap<usize, Task>>);
+
 const SUB_TABS: [&str; 7] = [
     "Params", "Path", "Auth", "Headers", "Body", "Capture", "Scripts",
 ];
@@ -100,6 +106,7 @@ pub fn Workbench() -> Element {
         .cloned();
     drop(ws_read);
 
+    let mut running = use_context::<RunningSends>();
     let send = use_callback(move |_: ()| {
         let req = {
             let mut ws = workspace.write();
@@ -114,7 +121,9 @@ pub fn Workbench() -> Element {
         };
         if let Some((req, saved_id)) = req {
             let tab_id = workspace.read().active_tab_id;
-            spawn(async move {
+            // Not tied to this component: opening Environments unmounts the
+            // workbench, and the send must still finish (#117).
+            let task = spawn_forever(async move {
                 let collection = collection_index_for(&app_data.read(), saved_id.as_deref());
                 let mut req = req;
                 // History entries have no collection, so they keep the resolved auth.
@@ -195,16 +204,9 @@ pub fn Workbench() -> Element {
                     }
                 }
 
-                if (200..300).contains(&response.status) {
-                    let mut history_req = as_written;
-                    history_req.response = Some(response.clone());
-                    let mut data = app_data.write();
-                    data.history.insert(0, history_req);
-                    if data.history.len() > 50 {
-                        data.history.truncate(50);
-                    }
-                }
+                record_history(&mut app_data.write().history, as_written, response.clone());
 
+                running.0.write().remove(&tab_id);
                 let mut ws = workspace.write();
                 if let Some(t) = ws.tabs.iter_mut().find(|t| t.id == tab_id) {
                     t.request.response = Some(response);
@@ -213,7 +215,23 @@ pub fn Workbench() -> Element {
                     t.request.is_loading = false;
                 }
             });
+            running.0.write().insert(tab_id, task);
         }
+    });
+
+    // Stops the active tab's send. Whatever the scripts or captures already
+    // changed stays; the tab shows that the request was cancelled.
+    let cancel = use_callback(move |_: ()| {
+        let tab_id = workspace.read().active_tab_id;
+        if let Some(task) = running.0.write().remove(&tab_id) {
+            task.cancel();
+        }
+        update_active(workspace, |t| {
+            if t.request.is_loading {
+                t.request.is_loading = false;
+                t.request.response = Some(SendError::Cancelled.to_response());
+            }
+        });
     });
 
     // Saves the active tab back to its collection entry, or opens the "Save
@@ -354,6 +372,7 @@ pub fn Workbench() -> Element {
                 is_saved,
                 just_saved: *just_saved.read(),
                 on_send: send,
+                on_cancel: cancel,
                 on_save: save,
             }
 

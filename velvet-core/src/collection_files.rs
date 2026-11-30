@@ -945,6 +945,7 @@ impl RequestFile {
             capture_results: vec![],
             script_report: Default::default(),
             is_loading: false,
+            sent_at: None,
         }
     }
 }

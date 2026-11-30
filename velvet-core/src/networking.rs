@@ -33,6 +33,8 @@ pub enum SendError {
     /// A pre-request script failed, so the request was not sent. Holds the
     /// script's error (see [`crate::scripting`]).
     Script(String),
+    /// The user stopped the request before a response arrived.
+    Cancelled,
     /// The request was sent but failed (DNS, connection, TLS, timeout...).
     Network {
         message: String,
@@ -64,6 +66,7 @@ impl std::fmt::Display for SendError {
                 write!(f, "failed to read file '{}': {}", path, reason)
             }
             SendError::MissingSecret => write!(f, "{}", crate::secrets::MISSING_SECRET_MESSAGE),
+            SendError::Cancelled => write!(f, "cancelled before a response arrived"),
             SendError::Script(message) => {
                 write!(f, "not sent, because a script failed.\n\n{}", message)
             }
