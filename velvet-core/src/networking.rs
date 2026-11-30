@@ -285,6 +285,11 @@ pub async fn send_request(
 ) -> Result<ResponseData, SendError> {
     let request_builder = build_request(clients, &req, active_env.as_ref()).await?;
 
+    // Where a timeout comes from, for its error.
+    let timeout_hint = match req.settings.timeout_secs.filter(|s| *s > 0) {
+        Some(secs) => format!("{secs} s, this request's Settings tab"),
+        None => "see Network settings".to_string(),
+    };
     let start_time = web_time::Instant::now();
     let elapsed_ms = || start_time.elapsed().as_millis() as u64;
     let response = request_builder.send().await;
@@ -319,7 +324,12 @@ pub async fn send_request(
             // The time includes reading the body, not just the headers.
             let bytes = res.bytes().await.map_err(|err| SendError::Network {
                 message: format!(
-                    "the server answered {status} but the response body could not be read: {}",
+                    "the server answered {status} but the response body could not be read{}: {}",
+                    if err.is_timeout() {
+                        format!(" in time ({timeout_hint})")
+                    } else {
+                        String::new()
+                    },
                     error_chain(&err)
                 ),
                 time_ms: elapsed_ms(),
@@ -336,7 +346,7 @@ pub async fn send_request(
         Err(err) => Err(SendError::Network {
             message: if err.is_timeout() {
                 format!(
-                    "no answer from the server in time (see Network settings): {}",
+                    "no answer from the server in time ({timeout_hint}): {}",
                     error_chain(&err)
                 )
             } else {
@@ -411,6 +421,8 @@ fn reqwest_method(method: &HttpMethod) -> reqwest::Method {
         HttpMethod::PUT => reqwest::Method::PUT,
         HttpMethod::DELETE => reqwest::Method::DELETE,
         HttpMethod::PATCH => reqwest::Method::PATCH,
+        HttpMethod::HEAD => reqwest::Method::HEAD,
+        HttpMethod::OPTIONS => reqwest::Method::OPTIONS,
     }
 }
 
@@ -433,9 +445,17 @@ async fn build_request(
     active_env: Option<&Environment>,
 ) -> Result<reqwest::RequestBuilder, SendError> {
     let (base_url, query) = url_and_query(req, active_env)?;
-    let mut builder = clients
-        .for_url(&base_url)
-        .request(reqwest_method(&req.method), &base_url);
+    let client = clients
+        .for_request(&base_url, &req.settings.send_settings())
+        .map_err(|message| SendError::Network {
+            message,
+            time_ms: 0,
+        })?;
+    let mut builder = client.request(reqwest_method(&req.method), &base_url);
+    // A request's own timeout covers the whole exchange.
+    if let Some(secs) = req.settings.timeout_secs.filter(|s| *s > 0) {
+        builder = builder.timeout(std::time::Duration::from_secs(secs));
+    }
     if !query.is_empty() {
         builder = builder.query(&query);
     }
@@ -1089,6 +1109,60 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.time_ms() >= 900, "{}", err.time_ms());
+    }
+
+    #[tokio::test]
+    async fn a_request_can_stop_at_a_redirect() {
+        let reply = b"HTTP/1.1 302 Found\r\nLocation: /elsewhere\r\nContent-Length: 0\r\n\r\n";
+        let (url, _server) = one_shot_server(reply, std::time::Duration::ZERO).await;
+        let mut req = RequestState::new(HttpMethod::GET);
+        req.url = url;
+        req.settings.follow_redirects = false;
+        let res = send_request(&clients_with_timeout(5), req, None)
+            .await
+            .unwrap();
+        assert_eq!(res.status, 302);
+    }
+
+    #[tokio::test]
+    async fn a_gzip_body_is_decompressed() {
+        use std::io::Write;
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        gz.write_all(b"{\"ok\":true}").unwrap();
+        let body = gz.finish().unwrap();
+        let mut reply = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Encoding: gzip\r\nContent-Length: {}\r\n\r\n",
+            body.len()
+        )
+        .into_bytes();
+        reply.extend(body);
+        let reply: &'static [u8] = Box::leak(reply.into_boxed_slice());
+        let (url, server) = one_shot_server(reply, std::time::Duration::ZERO).await;
+        let mut req = RequestState::new(HttpMethod::GET);
+        req.url = url;
+        let res = send_request(&clients_with_timeout(5), req, None)
+            .await
+            .unwrap();
+        assert_eq!(res.body, "{\"ok\":true}");
+        let sent = server.await.unwrap().to_ascii_lowercase();
+        assert!(
+            sent.lines()
+                .any(|l| l.starts_with("accept-encoding:") && l.contains("gzip")),
+            "{sent}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_request_timeout_covers_the_whole_exchange() {
+        let reply = b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n";
+        let (url, _server) = one_shot_server(reply, std::time::Duration::from_secs(5)).await;
+        let mut req = RequestState::new(HttpMethod::GET);
+        req.url = url;
+        req.settings.timeout_secs = Some(1);
+        let err = send_request(&clients_with_timeout(0), req, None)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("Settings tab"), "{err}");
     }
 
     #[test]

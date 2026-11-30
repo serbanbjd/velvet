@@ -359,6 +359,8 @@ fn parse_request(request_val: &Value, name: &str) -> Option<RequestState> {
         "PUT" => HttpMethod::PUT,
         "DELETE" => HttpMethod::DELETE,
         "PATCH" => HttpMethod::PATCH,
+        "HEAD" => HttpMethod::HEAD,
+        "OPTIONS" => HttpMethod::OPTIONS,
         _ => HttpMethod::GET,
     };
 

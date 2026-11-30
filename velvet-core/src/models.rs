@@ -12,6 +12,8 @@ pub enum HttpMethod {
     PUT,
     DELETE,
     PATCH,
+    HEAD,
+    OPTIONS,
 }
 
 impl HttpMethod {
@@ -23,6 +25,8 @@ impl HttpMethod {
             "PUT" => HttpMethod::PUT,
             "DELETE" => HttpMethod::DELETE,
             "PATCH" => HttpMethod::PATCH,
+            "HEAD" => HttpMethod::HEAD,
+            "OPTIONS" => HttpMethod::OPTIONS,
             _ => return None,
         })
     }
@@ -35,6 +39,8 @@ impl HttpMethod {
             HttpMethod::PUT => "PUT",
             HttpMethod::DELETE => "DELETE",
             HttpMethod::PATCH => "PATCH",
+            HttpMethod::HEAD => "HEAD",
+            HttpMethod::OPTIONS => "OPTIONS",
         }
     }
 }
@@ -47,7 +53,8 @@ pub struct ResponseData {
     /// a short description instead, since the bytes aren't text.
     pub body: String,
     pub time_ms: u64,
-    /// Bytes received, before any decoding.
+    /// Size of the body. A compressed (gzip, Brotli, zstd, deflate) body
+    /// counts after decompression.
     pub size_bytes: usize,
     /// The `Content-Type` header, e.g. `image/png`. Empty for errors and
     /// for responses saved by older versions.
@@ -713,6 +720,51 @@ impl Default for RequestBody {
     }
 }
 
+/// A request's own send settings (its Settings tab).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RequestSettings {
+    /// Seconds to wait for the whole response, instead of the network
+    /// settings' timeout. `None` uses those.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub timeout_secs: Option<u64>,
+    /// Follow `3xx` redirects (on by default).
+    #[serde(skip_serializing_if = "is_true")]
+    pub follow_redirects: bool,
+    /// Check the server's TLS certificate (on by default).
+    #[serde(skip_serializing_if = "is_true")]
+    pub verify_tls: bool,
+    /// Speak only HTTP/1.1 instead of offering HTTP/2.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub http1_only: bool,
+}
+
+impl Default for RequestSettings {
+    fn default() -> Self {
+        Self {
+            timeout_secs: None,
+            follow_redirects: true,
+            verify_tls: true,
+            http1_only: false,
+        }
+    }
+}
+
+impl RequestSettings {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// The client settings these ask for.
+    pub fn send_settings(&self) -> crate::network::SendSettings {
+        crate::network::SendSettings {
+            follow_redirects: self.follow_redirects,
+            verify_tls: self.verify_tls,
+            http1_only: self.http1_only,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RequestState {
     /// Stable id of a request saved in a collection, which tabs point at
@@ -739,6 +791,10 @@ pub struct RequestState {
     /// Notes on the request, in Markdown (the Docs tab).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub description: String,
+    /// How this request is sent where it differs from the network
+    /// settings (the Settings tab).
+    #[serde(default, skip_serializing_if = "RequestSettings::is_default")]
+    pub settings: RequestSettings,
     pub response: Option<ResponseData>,
     /// What the captures did on the last response, for the Capture tab.
     #[serde(skip)]
@@ -908,6 +964,7 @@ impl RequestState {
             script_report: ScriptReport::default(),
             is_loading: false,
             sent_at: None,
+            settings: Default::default(),
         }
     }
 }
@@ -1026,6 +1083,9 @@ pub struct Workspace {
     /// Bumped by the Ctrl/Cmd+S menu item; the workbench saves the active
     /// tab whenever it changes.
     pub save_requests: u64,
+    /// Bumped by the Ctrl/Cmd+Enter menu item; the workbench sends the
+    /// active tab whenever it changes.
+    pub send_requests: u64,
     /// The collection or folder (by index path) the collection pages show.
     pub selected_folder: Option<Vec<usize>>,
     /// A variable to scroll to and highlight on the variables page, set when
@@ -1655,6 +1715,7 @@ mod tests {
             sidebar_width: 256.0,
             response_height: 300.0,
             save_requests: 0,
+            send_requests: 0,
             selected_folder: None,
             focus_variable: None,
         }

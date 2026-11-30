@@ -518,6 +518,8 @@ fn parse_method(method: &str) -> Fallible<HttpMethod> {
         "PUT" => HttpMethod::PUT,
         "DELETE" => HttpMethod::DELETE,
         "PATCH" => HttpMethod::PATCH,
+        "HEAD" => HttpMethod::HEAD,
+        "OPTIONS" => HttpMethod::OPTIONS,
         other => return fail(format!("Velvet can't send {other} requests")),
     })
 }
@@ -529,6 +531,8 @@ fn method_name(method: &HttpMethod) -> &'static str {
         HttpMethod::PUT => "PUT",
         HttpMethod::DELETE => "DELETE",
         HttpMethod::PATCH => "PATCH",
+        HttpMethod::HEAD => "HEAD",
+        HttpMethod::OPTIONS => "OPTIONS",
     }
 }
 

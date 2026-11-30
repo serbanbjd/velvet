@@ -103,8 +103,8 @@ document.addEventListener('mousedown', down, true);
 #[derive(Clone, Copy)]
 pub struct RunningSends(pub Signal<std::collections::HashMap<usize, Task>>);
 
-const SUB_TABS: [&str; 8] = [
-    "Params", "Path", "Auth", "Headers", "Body", "Capture", "Scripts", "Docs",
+const SUB_TABS: [&str; 9] = [
+    "Params", "Path", "Auth", "Headers", "Body", "Capture", "Scripts", "Docs", "Settings",
 ];
 
 #[component]
@@ -229,6 +229,14 @@ pub fn Workbench() -> Element {
             None => {}
         }
     });
+    let mut handled_send_requests = use_signal(|| workspace.peek().send_requests);
+    use_effect(move || {
+        let requested = workspace.read().send_requests;
+        if requested != *handled_send_requests.peek() {
+            handled_send_requests.set(requested);
+            send.call(());
+        }
+    });
     let mut handled_save_requests = use_signal(|| workspace.peek().save_requests);
     use_effect(move || {
         let requested = workspace.read().save_requests;
@@ -318,6 +326,7 @@ pub fn Workbench() -> Element {
     let capture_count = tab.request.captures.len();
     let has_scripts = !tab.request.scripts.is_empty();
     let has_docs = !tab.request.description.trim().is_empty();
+    let has_settings = !tab.request.settings.is_default();
     let effective_auth = request_auth(&app_data.read(), at.as_deref(), &tab.request.auth);
     let has_auth = effective_auth.auth_type != AuthType::None;
     let has_body = tab.request.body.body_type != BodyType::None;
@@ -379,6 +388,7 @@ pub fn Workbench() -> Element {
                             "Body" => has_body,
                             "Scripts" => has_scripts,
                             "Docs" => has_docs,
+                            "Settings" => has_settings,
                             _ => false,
                         };
                         rsx! {
@@ -492,6 +502,11 @@ pub fn Workbench() -> Element {
                                     }
                                 }),
                             }
+                        }
+                    },
+                    "Settings" => rsx! {
+                        crate::components::request_settings::RequestSettingsEditor {
+                            settings: tab.request.settings.clone(),
                         }
                     },
                     "Docs" => rsx! {

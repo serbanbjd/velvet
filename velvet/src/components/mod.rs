@@ -27,6 +27,7 @@ pub mod move_item_modal;
 pub mod network_settings;
 pub mod path_params;
 pub mod query_params;
+pub mod request_settings;
 pub mod response_cookies;
 pub mod response_headers;
 pub mod response_timing;

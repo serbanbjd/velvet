@@ -6,6 +6,7 @@
 //! - query params, headers and form fields, turned-off rows included;
 //! - `{id}` path parameters as Postman's `:id`, with their values;
 //! - raw, URL-encoded, multipart and file bodies;
+//! - follow-redirects and TLS-check settings (`protocolProfileBehavior`);
 //! - auth on the collection, folders and requests (no auth on a request
 //!   means it inherits, as in Velvet);
 //! - collection and folder variables (initial values; secret ones are
@@ -92,10 +93,20 @@ fn export_items(items: &[CollectionItem], headers: &[KeyValue]) -> Vec<Value> {
                 }
                 Value::Object(folder)
             }
-            CollectionItem::Request(name, request) => json!({
-                "name": name,
-                "request": export_request(request, headers),
-            }),
+            CollectionItem::Request(name, request) => {
+                let mut item = json!({
+                    "name": name,
+                    "request": export_request(request, headers),
+                });
+                let settings = &request.settings;
+                if !settings.follow_redirects || !settings.verify_tls {
+                    item["protocolProfileBehavior"] = json!({
+                        "followRedirects": settings.follow_redirects,
+                        "strictSSL": settings.verify_tls,
+                    });
+                }
+                item
+            }
         })
         .collect()
 }
@@ -346,6 +357,7 @@ mod tests {
         ];
         get.headers = vec![KeyValue::new("X-Team", "mine")];
         get.description = "Returns **one** user.".into();
+        get.settings.verify_tls = false;
 
         let mut post = RequestState::new(HttpMethod::POST);
         post.name = "Upload".into();
@@ -505,6 +517,8 @@ mod tests {
         assert_eq!(get.path_params, original.path_params);
         assert_eq!(get.params, original.params);
         assert_eq!(get.description, original.description);
+        assert!(!get.settings.verify_tls);
+        assert!(get.settings.follow_redirects);
         assert_eq!(get.auth.auth_type, AuthType::Inherit);
         let CollectionItem::Request(_, upload) = &items[1] else {
             panic!("expected Upload");

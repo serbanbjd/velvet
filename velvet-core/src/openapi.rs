@@ -83,6 +83,8 @@ pub fn parse_openapi(content: &str, source_url: Option<String>) -> Result<Collec
                     "put" => HttpMethod::PUT,
                     "delete" => HttpMethod::DELETE,
                     "patch" => HttpMethod::PATCH,
+                    "head" => HttpMethod::HEAD,
+                    "options" => HttpMethod::OPTIONS,
                     _ => continue,
                 };
 
@@ -440,7 +442,8 @@ fn parse_openapi_document(content: &str) -> Result<Value, String> {
             if let Ok(v) = serde_json::from_str(&repaired) {
                 return Ok(v);
             }
-            serde_norway::from_str(content).map_err(|_| format!("Failed to parse JSON: {}", json_err))
+            serde_norway::from_str(content)
+                .map_err(|_| format!("Failed to parse JSON: {}", json_err))
         }
     }
 }

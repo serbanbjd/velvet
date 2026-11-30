@@ -29,7 +29,7 @@
 
 use crate::models::{
     AuthConfig, BodyType, CollectionItem, EnvVariable, HttpMethod, KeyValue, MultipartField,
-    RequestBody, RequestScripts, RequestState, ResponseCapture,
+    RequestBody, RequestScripts, RequestSettings, RequestState, ResponseCapture,
 };
 use once_cell::sync::Lazy;
 use serde::{Deserialize, Serialize};
@@ -1022,6 +1022,8 @@ struct RequestFile {
     /// Notes in Markdown.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     docs: String,
+    #[serde(default, skip_serializing_if = "RequestSettings::is_default")]
+    settings: RequestSettings,
 }
 
 impl RequestFile {
@@ -1039,6 +1041,7 @@ impl RequestFile {
             captures: request.captures.clone(),
             scripts: request.scripts.clone(),
             docs: request.description.clone(),
+            settings: request.settings.clone(),
         }
     }
 
@@ -1070,6 +1073,7 @@ impl RequestFile {
             is_loading: false,
             sent_at: None,
             description: self.docs,
+            settings: self.settings,
         }
     }
 }
@@ -1519,6 +1523,8 @@ auth:
             }
             if let CollectionItem::Request(_, request) = &mut items[0] {
                 request.description = "# Get user\n\nReturns one user.".into();
+                request.settings.follow_redirects = false;
+                request.settings.timeout_secs = Some(5);
             }
         }
         let files = render(&original);
@@ -1529,6 +1535,10 @@ auth:
         let request = String::from_utf8(files[Path::new("Get user.yaml")].clone()).unwrap();
         assert!(
             request.contains("docs: |-\n  # Get user\n\n  Returns one user."),
+            "{request}"
+        );
+        assert!(
+            request.contains("settings:\n  timeout_secs: 5\n  follow_redirects: false"),
             "{request}"
         );
         assert!(!text.contains("local"), "{text}");
