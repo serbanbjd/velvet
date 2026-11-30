@@ -330,6 +330,7 @@ pub async fn send_request(
                 headers,
                 headers_ms,
                 http_version,
+                serial: ResponseData::next_serial(),
                 ..response_from_bytes(status, status_text, content_type, bytes, time_ms)
             })
         }
@@ -530,7 +531,9 @@ fn query_params(
             continue;
         }
         for pair in query_text_pairs(resolve_pair(k, v, active_env)?) {
-            if seen_keys.iter().any(|sk| *sk == percent_decode(&pair.0)) {
+            // `pair.0` is decoded already; decoding again would turn a
+            // `%2B` that became `+` into a space.
+            if seen_keys.contains(&pair.0) {
                 continue;
             }
             query.push(pair);
@@ -865,6 +868,15 @@ mod tests {
         req.headers = kv(&[("X-Off", "1"), ("X-On", "2")]);
         req.headers[0].enabled = false;
         assert_eq!(header_pairs(&req, None).unwrap(), pairs(&[("X-On", "2")]));
+    }
+
+    #[test]
+    fn an_encoded_plus_in_a_key_is_sent_once() {
+        let mut req = RequestState::new(HttpMethod::GET);
+        req.url = "https://x.dev/s?a%2Bb=1".into();
+        req.params = kv(&[("a%2Bb", "")]);
+        let (_, query) = url_and_query(&req, None).unwrap();
+        assert_eq!(query.len(), 1, "{query:?}");
     }
 
     #[test]
