@@ -122,23 +122,25 @@ pub fn parse_curl(command: &str) -> Result<RequestState, String> {
                     headers.push(header);
                 }
             }
-            "-d" | "--data" | "--data-ascii" | "--data-raw" | "--data-urlencode" => {
+            "--data-raw" | "--data-urlencode" => {
                 let v = value(&flag)?;
-                data.push(if flag == "--data-urlencode" {
-                    urlencode_data(&v)
-                } else {
-                    v
-                });
+                add_data(
+                    if flag == "--data-urlencode" {
+                        urlencode_data(&v)
+                    } else {
+                        v
+                    },
+                    false,
+                    &mut data,
+                    &mut data_file,
+                )?;
             }
-            "--data-binary" => {
-                let v = value(&flag)?;
-                match v.strip_prefix('@') {
-                    Some(path) if data.is_empty() => data_file = Some(path.to_string()),
-                    _ => data.push(v),
-                }
+            // `@file` sends the file, as curl does.
+            "-d" | "--data" | "--data-ascii" | "--data-binary" => {
+                add_data(value(&flag)?, true, &mut data, &mut data_file)?;
             }
             "--json" => {
-                data.push(value(&flag)?);
+                add_data(value(&flag)?, true, &mut data, &mut data_file)?;
                 headers.push(("Content-Type".into(), "application/json".into()));
                 headers.push(("Accept".into(), "application/json".into()));
             }
@@ -183,7 +185,7 @@ pub fn parse_curl(command: &str) -> Result<RequestState, String> {
                         headers.push(header);
                     }
                 } else if let Some(d) = attached("-d") {
-                    data.push(d);
+                    add_data(d, true, &mut data, &mut data_file)?;
                 } else if let Some(u) = attached("-u") {
                     user = Some(u);
                 }
@@ -222,9 +224,17 @@ pub fn parse_curl(command: &str) -> Result<RequestState, String> {
     req.url = url.clone();
     if get && !data.is_empty() {
         let (_, extra) = split_url(&format!("?{}", data.join("&")));
-        params.extend(extra);
         data.clear();
-        req.url = crate::models::build_url_with_params(&base, &params);
+        // The URL keeps the encoded form; the params table holds the
+        // values as sent (sending encodes them).
+        let mut in_url = params.clone();
+        in_url.extend(extra.iter().cloned());
+        req.url = crate::models::build_url_with_params(&base, &in_url);
+        params.extend(
+            extra
+                .into_iter()
+                .map(|(k, v)| (percent_decode(&k), percent_decode(&v))),
+        );
     }
     req.params = params;
     req.name = request_name(&base);
@@ -310,6 +320,34 @@ pub fn parse_curl(command: &str) -> Result<RequestState, String> {
     }
     req.headers = headers;
     Ok(req)
+}
+
+/// Adds one `-d`-style value to the body. With `file_refs`, `@path` names
+/// a file to send (`@-`, stdin, can't be imported). A file body can't be
+/// mixed with other data.
+fn add_data(
+    value: String,
+    file_refs: bool,
+    data: &mut Vec<String>,
+    data_file: &mut Option<String>,
+) -> Result<(), String> {
+    let file = if file_refs {
+        value.strip_prefix('@')
+    } else {
+        None
+    };
+    match file {
+        Some("-") => Err("the body is read from stdin (@-), which Velvet can't import".to_string()),
+        Some(path) if data.is_empty() && data_file.is_none() => {
+            *data_file = Some(path.to_string());
+            Ok(())
+        }
+        None if data_file.is_none() => {
+            data.push(value);
+            Ok(())
+        }
+        _ => Err("Velvet can't send a file body together with other data".to_string()),
+    }
 }
 
 /// A name for an imported request: the method-free last path segments of
@@ -595,6 +633,7 @@ mod tests {
         let req = parse_curl("curl -G https://x.dev/s -d q=1 --data-urlencode 'n=a b'").unwrap();
         assert_eq!(req.method, HttpMethod::GET);
         assert_eq!(req.url, "https://x.dev/s?q=1&n=a%20b");
+        assert_eq!(req.params[1], ("n".to_string(), "a b".to_string()));
         assert_eq!(req.body.body_type, BodyType::None);
     }
 
@@ -629,6 +668,28 @@ mod tests {
         let req = parse_curl("curl https://x.dev -H 'Authorization: Токен abc'").unwrap();
         assert_eq!(req.auth.auth_type, AuthType::None);
         assert_eq!(req.headers[0].1, "Токен abc");
+    }
+
+    #[test]
+    fn data_at_file_sends_the_file() {
+        for cmd in [
+            "curl https://x.dev -d @payload.json",
+            "curl https://x.dev -d@payload.json",
+            "curl https://x.dev --json @payload.json",
+        ] {
+            let req = parse_curl(cmd).unwrap();
+            assert_eq!(req.body.body_type, BodyType::Binary, "{cmd}");
+            assert_eq!(req.body.binary_file_path, "payload.json", "{cmd}");
+        }
+        // --data-raw takes @ literally.
+        let req = parse_curl("curl https://x.dev --data-raw @me").unwrap();
+        assert_eq!(req.body.raw_content, "@me");
+        assert!(parse_curl("curl https://x.dev -d @a.json -d b=1")
+            .unwrap_err()
+            .contains("file body"));
+        assert!(parse_curl("curl https://x.dev -d @-")
+            .unwrap_err()
+            .contains("stdin"));
     }
 
     #[test]
