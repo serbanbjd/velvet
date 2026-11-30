@@ -25,6 +25,7 @@ use engine::models::{
     ApiKeyLocation, AuthConfig, AuthType, CollectionItem, EnvVariable, Environment, RequestState,
     ResponseData,
 };
+use engine::pipeline::RunOutcome;
 use engine::{collection_files, collections};
 use request_spec::RequestArgs;
 use serde_json::{json, Value};
@@ -365,11 +366,11 @@ fn finish_send(
     out: bool,
     method: &engine::models::HttpMethod,
     url: Option<&str>,
-    response: &ResponseData,
+    outcome: &RunOutcome,
     fail: bool,
     saved: Result<()>,
 ) -> i32 {
-    let code = print_response(out, method, url, response, fail);
+    let code = print_response(out, method, url, outcome, fail);
     match saved {
         Ok(()) => code,
         Err(err) => {
@@ -683,8 +684,10 @@ fn run(cli: Cli) -> Result<i32> {
             let mut outgoing = request.clone();
             outgoing.auth = tree::effective_auth(ws.collections, Some(&path), &request.auth);
             let url = final_url(&outgoing, env.as_ref());
-            let response = execute(outgoing, env, &send.network(&store.data.network))?;
+            let (outcome, edits) = execute(&mut store, ws_name.as_deref(), &request, None, &send)?;
+            let response = outcome.response.clone();
             let saved = save_after_send(&mut store, |store| {
+                apply_edits(store, ws_name.as_deref(), &edits)?;
                 record(
                     store,
                     ws_name.as_deref(),
@@ -697,7 +700,7 @@ fn run(cli: Cli) -> Result<i32> {
                 out,
                 &request.method,
                 url.as_deref(),
-                &response,
+                &outcome,
                 send.fail,
                 saved,
             ));
@@ -732,13 +735,21 @@ fn run(cli: Cli) -> Result<i32> {
             let mut outgoing = request.clone();
             outgoing.auth = tree::effective_auth(ws.collections, save_as.as_deref(), &request.auth);
             let url = final_url(&outgoing, env.as_ref());
-            let response = execute(outgoing, env, &send.network(&store.data.network))?;
+            let (outcome, edits) = execute(
+                &mut store,
+                ws_name.as_deref(),
+                &request,
+                save_as.as_deref(),
+                &send,
+            )?;
+            let response = outcome.response.clone();
             let response_target = if send.save_response {
                 save_as.as_deref()
             } else {
                 None
             };
             let saved = save_after_send(&mut store, |store| {
+                apply_edits(store, ws_name.as_deref(), &edits)?;
                 if let Some(p) = &save_as {
                     let ws = store.workspace(ws_name.as_deref())?;
                     save_request(ws.collections, p, request.clone(), true)?;
@@ -762,7 +773,7 @@ fn run(cli: Cli) -> Result<i32> {
                 out,
                 &request.method,
                 url.as_deref(),
-                &response,
+                &outcome,
                 send.fail,
                 saved,
             ));
@@ -1026,22 +1037,100 @@ fn print_variables(out: bool, mut header: Value, vars: &[EnvVariable], reveal: b
     });
 }
 
+/// Runs `request` the way the app does (see `engine::pipeline`): inherited
+/// auth, collection and environment variables, scripts and captures. Works
+/// on a copy of the workspace; returns what the captures and scripts
+/// changed, for [`apply_edits`] once the data is saved. `save_as` places a
+/// request that isn't saved yet, so it sees that collection's variables.
 fn execute(
-    request: RequestState,
-    env: Option<Environment>,
-    network: &engine::network::NetworkSettings,
-) -> Result<ResponseData> {
+    store: &mut Store,
+    ws_name: Option<&str>,
+    request: &RequestState,
+    save_as: Option<&str>,
+    send: &SendOptions,
+) -> Result<(RunOutcome, Vec<engine::pipeline::VarEdit>)> {
+    let network = send.network(&store.data.network);
+    let ws = store.workspace(ws_name)?;
+    let mut copy = engine::models::AppData {
+        collections: ws.collections.clone(),
+        environments: ws.environments.clone(),
+        ..Default::default()
+    };
+    let mut request = request.clone();
+    if let Some(path) = save_as {
+        if request.id.is_empty() {
+            request.id = collections::new_id();
+        }
+        save_request(&mut copy.collections, path, request.clone(), true)?;
+    }
+    if let Some(name) = &send.env {
+        if !copy.environments.iter().any(|e| e.name == *name) {
+            bail!("no environment named '{}'", name);
+        }
+        for env in &mut copy.environments {
+            env.is_active = env.name == *name;
+        }
+    }
+    if !send.vars.is_empty() {
+        if !copy.environments.iter().any(|e| e.is_active) {
+            let mut env = Environment::new("velvet-cli");
+            env.is_active = true;
+            copy.environments.push(env);
+        }
+        let active = copy
+            .environments
+            .iter_mut()
+            .find(|e| e.is_active)
+            .expect("an active environment was just ensured");
+        for var in &send.vars {
+            let (k, v) = var
+                .split_once('=')
+                .ok_or_else(|| anyhow!("--var '{}' must look like key=value", var))?;
+            active.variables.push(EnvVariable::new(k.trim(), v));
+        }
+    }
+    let before = copy.clone();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
     // Same proxy and certificates as the app. The CLI keeps no cookies.
-    let clients = engine::network::Clients::build(network, None)
+    let clients = engine::network::Clients::build(&network, None)
         .map_err(|e| anyhow!("network settings: {e}"))?;
-    // A failed send is reported like a response with status 0, which the
-    // text and --json output already handle.
-    Ok(runtime
-        .block_on(engine::networking::send_request(&clients, request, env))
-        .unwrap_or_else(|err| err.to_response()))
+    let saved_id = (!request.id.is_empty()).then(|| request.id.clone());
+    let data = std::cell::RefCell::new(copy);
+    let outcome = runtime.block_on(engine::pipeline::run_request(
+        &data,
+        &clients,
+        request,
+        saved_id.as_deref(),
+        false,
+    ));
+    // Only what the run changed: a --var value is never saved unless a
+    // capture or script set it.
+    let edits = engine::pipeline::variable_edits(&before, &data.borrow());
+    Ok((outcome, edits))
+}
+
+/// Saves what captures and scripts changed (see [`execute`]) into the
+/// workspace, as it is now.
+fn apply_edits(
+    store: &mut Store,
+    ws_name: Option<&str>,
+    edits: &[engine::pipeline::VarEdit],
+) -> Result<()> {
+    if edits.is_empty() {
+        return Ok(());
+    }
+    let ws = store.workspace(ws_name)?;
+    let mut data = engine::models::AppData {
+        collections: std::mem::take(ws.collections),
+        environments: std::mem::take(ws.environments),
+        ..Default::default()
+    };
+    engine::pipeline::apply_variable_edits(&mut data, edits);
+    *ws.collections = data.collections;
+    *ws.environments = data.environments;
+    Ok(())
 }
 
 /// Adds the send to the workspace history like the app does (errors
@@ -1155,9 +1244,11 @@ fn print_response(
     out: bool,
     method: &engine::models::HttpMethod,
     url: Option<&str>,
-    response: &ResponseData,
+    outcome: &RunOutcome,
     fail: bool,
 ) -> i32 {
+    let response = &outcome.response;
+    let report = &outcome.report;
     let body_json: Option<Value> = serde_json::from_str(&response.body).ok();
     if out {
         let mut value = json!({
@@ -1174,6 +1265,25 @@ fn print_response(
         }
         if !response.content_type.is_empty() {
             value["content_type"] = json!(response.content_type);
+        }
+        if !report.is_empty() {
+            value["tests"] = json!(report
+                .tests
+                .iter()
+                .map(|t| json!({ "name": t.name, "passed": t.error.is_none(), "error": t.error }))
+                .collect::<Vec<_>>());
+            value["script_errors"] = json!(report.errors);
+            value["logs"] = json!(report.logs);
+        }
+        if !outcome.capture_results.is_empty() {
+            value["captures"] = json!(outcome
+                .capture_results
+                .iter()
+                .map(|c| match &c.value {
+                    Ok(v) => json!({ "variable": c.variable, "value": v }),
+                    Err(e) => json!({ "variable": c.variable, "error": e }),
+                })
+                .collect::<Vec<_>>());
         }
         say!(
             "{}",
@@ -1197,9 +1307,30 @@ fn print_response(
             None => say!("{}", response.body),
         }
     }
+    if !out {
+        for line in &report.logs {
+            eprintln!("log: {line}");
+        }
+        for error in &report.errors {
+            eprintln!("script error: {error}");
+        }
+        for test in &report.tests {
+            match &test.error {
+                None => eprintln!("✓ {}", test.name),
+                Some(e) => eprintln!("✗ {}: {e}", test.name),
+            }
+        }
+        for capture in &outcome.capture_results {
+            match &capture.value {
+                Ok(_) => eprintln!("captured {{{{{}}}}}", capture.variable),
+                Err(e) => eprintln!("capture {{{{{}}}}} failed: {e}", capture.variable),
+            }
+        }
+    }
+    let tests_failed = !report.errors.is_empty() || report.tests.iter().any(|t| t.error.is_some());
     if response.status == 0 {
         1
-    } else if fail && response.status >= 400 {
+    } else if fail && (response.status >= 400 || tests_failed) {
         2
     } else {
         0

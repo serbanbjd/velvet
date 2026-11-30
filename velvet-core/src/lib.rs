@@ -21,6 +21,7 @@ pub mod networking;
 pub mod oauth;
 pub mod openapi;
 pub mod persistence;
+pub mod pipeline;
 pub mod postman;
 pub mod resolver;
 pub mod scripting;

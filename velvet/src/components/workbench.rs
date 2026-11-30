@@ -10,15 +10,14 @@ use crate::components::save_request_modal::SaveRequestModal;
 use crate::components::script_editor::ScriptEditor;
 use crate::components::url_bar::UrlBar;
 use crate::components::variable_popover::{go_to_variable, VarHover, VariablePopover};
-use crate::engine::capture::apply_captures;
 use crate::engine::collections::{find_request, replace_request};
 use crate::engine::models::{
-    record_history, AppData, AppView, AuthConfig, AuthType, BodyType, CollectionItem,
-    RequestScripts, ResponseCapture, ScriptReport, Tab, Workspace,
+    AppData, AppView, AuthConfig, AuthType, BodyType, CollectionItem, RequestScripts,
+    ResponseCapture, Tab, Workspace,
 };
-use crate::engine::networking::{send_request, SendError};
+use crate::engine::networking::SendError;
+use crate::engine::pipeline::{run_request, DataAccess};
 use crate::engine::resolver::is_dynamic_variable;
-use crate::engine::scripting::{apply_changes, run_scripts_async, scripts_for, Phase, ScriptVars};
 use crate::engine::variables::{collection_index_for, lookup, request_auth, request_scope};
 use crate::icons::SendIcon;
 use crate::theme;
@@ -27,6 +26,22 @@ use dioxus::core::{spawn_forever, Task};
 use dioxus::prelude::*;
 
 /// Applies `f` to the active tab, if there is one.
+/// The app's data signal, for [`run_request`]: reads and writes are short
+/// and never held across the request, so the UI stays editable.
+#[derive(Clone, Copy)]
+pub struct AppDataSignal(pub Signal<AppData>);
+
+impl DataAccess for AppDataSignal {
+    fn read<R>(&self, f: impl FnOnce(&AppData) -> R) -> R {
+        f(&self.0.read())
+    }
+    fn write<R>(&self, f: impl FnOnce(&mut AppData) -> R) -> R {
+        let mut signal = self.0;
+        let mut data = signal.write();
+        f(&mut data)
+    }
+}
+
 pub fn update_active(mut workspace: Signal<Workspace>, f: impl FnOnce(&mut Tab)) {
     let mut ws = workspace.write();
     let active_id = ws.active_tab_id;
@@ -139,94 +154,20 @@ pub fn Workbench() -> Element {
             // Not tied to this component: opening Environments unmounts the
             // workbench, and the send must still finish (#117).
             let task = spawn_forever(async move {
-                let collection = collection_index_for(&app_data.read(), saved_id.as_deref());
-                let mut req = req;
-                // History entries have no collection, so they keep the resolved auth.
-                req.auth = request_auth(&app_data.read(), collection, &req.auth);
-                let mut report = ScriptReport::default();
-                // History keeps the request as written: its scripts run again
-                // when it is sent from there.
-                let as_written = req.clone();
-
-                // Pre-request scripts (the collection's, then the request's)
-                // run on a copy of the request and variables, off the UI
-                // thread; their variable changes are applied before sending.
-                let mut script_error = None;
-                let pre = scripts_for(&app_data.read(), collection, &req, Phase::PreRequest);
-                if !pre.is_empty() {
-                    let vars = ScriptVars::from_app(&app_data.read(), collection);
-                    let run =
-                        run_scripts_async(Phase::PreRequest, pre, req.clone(), None, vars).await;
-                    let collection = collection_index_for(&app_data.read(), saved_id.as_deref());
-                    apply_changes(&mut app_data.write(), collection, &run.changes);
-                    if run.failed() {
-                        script_error = Some(run.report.errors.join("\n"));
-                    } else {
-                        req = run.request;
-                    }
-                    report.extend(run.report);
-                }
-
-                let active_env = request_scope(&app_data.read(), collection);
-                let req_clone = req.clone();
-                let response = match script_error {
-                    Some(error) => SendError::Script(error).to_response(),
-                    None => match send_request(&clients(), req, active_env).await {
-                        Ok(response) => response,
-                        // Shown in the response pane as an "Error" response.
-                        Err(err) => err.to_response(),
-                    },
-                };
-
-                let capture_results = if req_clone.captures.is_empty() {
-                    Vec::new()
-                } else {
-                    // Looked up again: the request may have moved while it ran.
-                    let collection = collection_index_for(&app_data.read(), saved_id.as_deref());
-                    apply_captures(
-                        &mut app_data.write(),
-                        collection,
-                        &req_clone.captures,
-                        &response,
-                    )
-                };
-
-                // Post-response scripts, after captures so they can see and
-                // override what the captures stored. Nothing to test when no
-                // response arrived.
-                if response.status != 0 {
-                    let collection = collection_index_for(&app_data.read(), saved_id.as_deref());
-                    let post = scripts_for(
-                        &app_data.read(),
-                        collection,
-                        &req_clone,
-                        Phase::PostResponse,
-                    );
-                    if !post.is_empty() {
-                        let vars = ScriptVars::from_app(&app_data.read(), collection);
-                        let run = run_scripts_async(
-                            Phase::PostResponse,
-                            post,
-                            req_clone.clone(),
-                            Some(response.clone()),
-                            vars,
-                        )
-                        .await;
-                        let collection =
-                            collection_index_for(&app_data.read(), saved_id.as_deref());
-                        apply_changes(&mut app_data.write(), collection, &run.changes);
-                        report.extend(run.report);
-                    }
-                }
-
-                record_history(&mut app_data.write().history, as_written, response.clone());
-
+                let outcome = run_request(
+                    &AppDataSignal(app_data),
+                    &clients(),
+                    req,
+                    saved_id.as_deref(),
+                    true,
+                )
+                .await;
                 running.0.write().remove(&tab_id);
                 let mut ws = workspace.write();
                 if let Some(t) = ws.tabs.iter_mut().find(|t| t.id == tab_id) {
-                    t.request.response = Some(response);
-                    t.request.capture_results = capture_results;
-                    t.request.script_report = report;
+                    t.request.response = Some(outcome.response);
+                    t.request.capture_results = outcome.capture_results;
+                    t.request.script_report = outcome.report;
                     t.request.is_loading = false;
                 }
             });
