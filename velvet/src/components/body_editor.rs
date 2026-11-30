@@ -1,9 +1,9 @@
 use crate::components::empty_state::EmptyState;
 use crate::components::kv_table::{KvField, KvTable};
-use crate::components::response_viewer::highlight_json;
 use crate::components::workbench::update_active;
 use crate::engine::models::{BodyType, MultipartField, RequestBody, Workspace};
 use crate::icons::*;
+use crate::json_highlight::highlight_json;
 use crate::theme;
 use dioxus::document::eval;
 use dioxus::prelude::*;
