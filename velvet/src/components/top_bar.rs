@@ -51,6 +51,15 @@ pub fn TopBar() -> Element {
                 Some("Scripts".to_string()),
             )
         }
+        AppView::Runner(ref folder) => {
+            let mut trail = vec!["Collections".to_string()];
+            if let Some(path) =
+                crate::engine::collections::folder_name_path(&app_data.read().collections, folder)
+            {
+                trail.extend(path.split('/').map(str::to_string));
+            }
+            (trail, Some("Runner".to_string()))
+        }
         AppView::Collections => match &active_tab {
             Some(tab) => {
                 let mut trail = vec!["Collections".to_string()];

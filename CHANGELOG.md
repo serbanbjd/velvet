@@ -17,6 +17,16 @@ What changed in each Velvet release. Downloads for every version are on the
 - **Copy as code.** The code button next to Save copies the request as
   cURL, JavaScript `fetch`, Python `requests` or Rust `reqwest`, with its
   auth and variables filled in. velvet-cli has `code <path> --as <language>`.
+- **Collection runner.** "Run…" in a collection's or folder's menu sends
+  every request in it in order, like pressing Send on each, so a login
+  request's capture feeds the requests after it. Set iterations, a delay,
+  and whether to stop at the first failure; each request shows its status,
+  time, tests and why it failed. velvet-cli has
+  `run-collection <path> [--iterations] [--delay] [--bail] [--junit FILE]`,
+  which exits 2 when a request fails.
+- **velvet-cli runs captures and scripts.** `run` and `send` now go through
+  the same steps as Send in the app, so captures store their values and
+  Rhai scripts and tests run; results print after the response.
 - **Save a response body to a file**, including images and other binary
   responses.
 

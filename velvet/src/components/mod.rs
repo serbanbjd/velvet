@@ -3,6 +3,7 @@ pub mod body_editor;
 pub mod capture_editor;
 pub mod collection_auth;
 pub mod collection_modal;
+pub mod collection_runner;
 pub mod collection_scripts;
 pub mod collection_tree;
 pub mod collection_variables;
