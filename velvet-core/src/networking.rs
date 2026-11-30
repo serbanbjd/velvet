@@ -1,6 +1,6 @@
 use crate::models::{
-    is_text_body, media_type, split_url, ApiKeyLocation, AuthConfig, AuthType, BodyType,
-    ClientAuthMethod, Environment, HttpMethod, RequestBody, RequestState, ResponseData,
+    is_text_body, media_type, percent_decode, split_url, ApiKeyLocation, AuthConfig, AuthType,
+    BodyType, ClientAuthMethod, Environment, HttpMethod, RequestBody, RequestState, ResponseData,
 };
 use crate::network::Clients;
 use crate::resolver::{resolve_path_params, resolve_variables};
@@ -428,15 +428,10 @@ async fn build_request(
     req: &RequestState,
     active_env: Option<&Environment>,
 ) -> Result<reqwest::RequestBuilder, SendError> {
-    let resolved_url = resolve_request_url(&req.url, &req.path_params, active_env)?;
-
-    // Strip the query string from the URL; params are the source of truth.
-    let (base_url, url_params) = split_url(&resolved_url);
+    let (base_url, query) = url_and_query(req, active_env)?;
     let mut builder = clients
         .for_url(&base_url)
         .request(reqwest_method(&req.method), &base_url);
-
-    let query = query_params(&req.params, &url_params, active_env)?;
     if !query.is_empty() {
         builder = builder.query(&query);
     }
@@ -447,10 +442,30 @@ async fn build_request(
     apply_body(builder, &req.body, active_env).await
 }
 
+/// The URL to send to without its query, and the query pairs (not yet
+/// encoded), with variables resolved.
+fn url_and_query(
+    req: &RequestState,
+    active_env: Option<&Environment>,
+) -> Result<(String, Vec<(String, String)>), SendError> {
+    let resolved_url = resolve_request_url(&req.url, &req.path_params, active_env)?;
+    // Strip the query string from the URL; params are the source of truth.
+    let (base_url, url_params) = split_url(&resolved_url);
+    // The URL's query is already encoded, and sending encodes the pairs.
+    let url_params: Vec<(String, String)> = url_params
+        .into_iter()
+        .map(|(k, v)| (percent_decode(&k), percent_decode(&v)))
+        .collect();
+    let query = query_params(&req.params, &url_params, active_env)?;
+    Ok((base_url, query))
+}
+
 /// The query string to send. For backward compatibility the params table is
 /// merged with the URL's own query: a non-empty table value wins, an empty
 /// one falls back to the URL's value, and URL-only params are appended so
-/// old saved requests keep working.
+/// old saved requests keep working. `url_params` are decoded; table keys
+/// are matched against them decoded too, so `filter%5Bs%5D` in the table
+/// and `filter[s]` in the URL are one param.
 fn query_params(
     params: &[(String, String)],
     url_params: &[(String, String)],
@@ -464,16 +479,17 @@ fn query_params(
             continue;
         }
         let effective_v = if v.is_empty() {
+            let k = percent_decode(k);
             url_params
                 .iter()
-                .find(|(uk, _)| uk == k)
+                .find(|(uk, _)| *uk == k)
                 .map(|(_, uv)| uv.as_str())
                 .unwrap_or("")
         } else {
             v.as_str()
         };
         let pair = resolve_pair(k, effective_v, active_env)?;
-        seen_keys.push(pair.0.clone());
+        seen_keys.push(percent_decode(&pair.0));
         query.push(pair);
     }
 
@@ -788,6 +804,25 @@ mod tests {
             query,
             pairs(&[("id", "42"), ("page", "2"), ("sort", "asc")])
         );
+    }
+
+    #[test]
+    fn an_encoded_query_key_is_sent_once() {
+        // Browser "Copy as cURL" output encodes brackets in keys.
+        let req =
+            crate::curl::parse_curl("curl 'https://x.dev/s?filter%5Bstatus%5D=active&q=a%20b'")
+                .unwrap();
+        let (base, query) = url_and_query(&req, None).unwrap();
+        assert_eq!(base, "https://x.dev/s");
+        assert_eq!(query, pairs(&[("filter[status]", "active"), ("q", "a b")]));
+
+        // Typed into the URL bar, the table holds the key as typed.
+        let mut req = RequestState::new(HttpMethod::GET);
+        req.url = "https://x.dev/s?filter%5Bs%5D=1".into();
+        req.params = pairs(&[("filter%5Bs%5D", "")]);
+        let (_, query) = url_and_query(&req, None).unwrap();
+        assert_eq!(query.len(), 1, "{query:?}");
+        assert_eq!(query[0].1, "1");
     }
 
     #[test]
