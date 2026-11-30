@@ -66,7 +66,8 @@ Add `--json` to any command for machine-readable output. Errors go to stderr
    exits with code 2 on a 4xx/5xx status, handy in scripts.
 5. **If the API publishes a spec, import it** instead of typing requests:
    `velvet-cli import https://example.com/openapi.json` (OpenAPI 2/3,
-   Postman and Insomnia files or URLs). OpenAPI operations land in one
+   Postman, Insomnia and Bruno JSON files or URLs, or a Bruno collection
+   folder: `velvet-cli import ./my-bruno-collection`). OpenAPI operations land in one
    folder per tag, and the spec's bearer or basic security becomes the
    collection's auth with a `{{token}}` (or `{{username}}`/`{{password}}`)
    placeholder: set it in an environment. Check `collection show <name>`

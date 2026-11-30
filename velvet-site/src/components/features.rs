@@ -35,7 +35,7 @@ pub fn Features() -> Element {
                 FeatureCard {
                     icon: rsx! { Import { size: 20 } },
                     title: "Bring your workspace",
-                    body: "Import Postman collections, Insomnia exports and OpenAPI specs. Export environments in Postman format.",
+                    body: "Import Postman collections, Insomnia exports, Bruno collections and OpenAPI specs. Export environments in Postman format.",
                 }
                 FeatureCard {
                     icon: rsx! { HardDrive { size: 20 } },

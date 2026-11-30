@@ -106,9 +106,9 @@ enum Command {
     /// Manage environments and their variables
     #[command(subcommand)]
     Env(EnvCommand),
-    /// Import an OpenAPI, Postman or Insomnia file or URL as a collection
+    /// Import an OpenAPI, Postman, Insomnia or Bruno file, folder or URL as a collection
     Import {
-        /// File path or http(s) URL
+        /// File path, Bruno collection folder or http(s) URL
         source: String,
         /// Name for the new collection (defaults to the one in the file)
         #[arg(long)]
@@ -731,9 +731,14 @@ fn run(cli: Cli) -> Result<i32> {
         }
         Command::Env(cmd) => env_command(&mut store, ws_name.as_deref(), cmd, out)?,
         Command::Import { source, name } => {
-            let (content, source_url) = read_source(&source)?;
+            let dir = std::path::Path::new(&source);
+            let (mut collection, environments) = if dir.is_dir() {
+                engine::bru::parse_bruno_dir(dir).map_err(|e| anyhow!(e))?
+            } else {
+                let (content, source_url) = read_source(&source)?;
+                parse_import(&content, source_url)?
+            };
             store.refresh()?;
-            let (mut collection, environments) = parse_import(&content, source_url)?;
             if let (Some(new_name), CollectionItem::Folder { name, .. }) = (&name, &mut collection)
             {
                 *name = new_name.clone();
@@ -1229,6 +1234,9 @@ fn parse_import(
     if engine::insomnia::is_insomnia_collection(&value) {
         return engine::insomnia::parse_insomnia(content).map_err(|e| anyhow!(e));
     }
+    if engine::bruno::is_bruno_collection(&value) {
+        return engine::bruno::parse_bruno_json(content).map_err(|e| anyhow!(e));
+    }
     let collection = engine::openapi::parse_openapi(content, source_url).map_err(|e| anyhow!(e))?;
     Ok((collection, Vec::new()))
 }
@@ -1246,6 +1254,19 @@ fn count_requests(items: &[CollectionItem]) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parse_import_reads_bruno_exports() {
+        let export = r#"{"name": "Shop", "version": "1", "items": [
+            {"type": "http-request", "name": "Ping", "seq": 1,
+             "request": {"method": "GET", "url": "{{host}}/ping", "auth": {"mode": "inherit"}}}
+        ], "environments": [{"name": "Local", "variables": [
+            {"name": "host", "value": "http://localhost", "enabled": true, "secret": false}]}]}"#;
+        let (collection, environments) = parse_import(export, None).unwrap();
+        assert_eq!(collections::item_name(&collection), "Shop");
+        assert_eq!(count_requests(std::slice::from_ref(&collection)), 1);
+        assert_eq!(environments[0].name, "Local");
+    }
 
     fn auth_of(argv: &[&str]) -> Result<AuthConfig> {
         let mut full = vec!["velvet-cli", "collection", "auth", "Shop"];
