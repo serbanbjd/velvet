@@ -108,7 +108,9 @@ Request flags (for `send` and `request add`): `-X METHOD`, `--url`,
 default a request uses its collection's auth).
 
 Send flags (for `send` and `run`): `--env NAME`, `--var key=value`,
-`--save-response`, `--fail`. Global flags: `--json`, `--workspace NAME`,
+`--save-response`, `--fail`, `--timeout SECONDS` (how long to wait for a
+connection or for more data; default the app's Network setting, 30 s; `0`
+waits forever). Global flags: `--json`, `--workspace NAME`,
 `--data-file PATH` (or `VELVET_DATA_FILE`).
 
 ## Conventions
