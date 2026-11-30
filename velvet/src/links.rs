@@ -8,6 +8,10 @@ pub const CONTACT_EMAIL: &str = "contact@velvetapp.dev";
 
 pub const ISSUES_URL: &str = "https://github.com/serbanbjd/velvet/issues/new";
 
+/// The scripting reference (`docs/scripting.md`).
+pub const SCRIPTING_DOCS_URL: &str =
+    "https://github.com/serbanbjd/velvet/blob/main/docs/scripting.md";
+
 pub fn contact_mailto() -> String {
     format!(
         "mailto:{CONTACT_EMAIL}?subject=Velvet%20v{}",

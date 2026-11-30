@@ -1,4 +1,5 @@
 use crate::components::empty_state::EmptyState;
+use crate::components::test_results::TestResults;
 use crate::engine::models::{media_type, Workspace};
 use crate::icons::*;
 use crate::theme;
@@ -96,6 +97,29 @@ pub fn ResponseViewer(on_resize: EventHandler<MouseEvent>) -> Element {
             }
         }
     });
+    let script_report = selected_tab
+        .as_ref()
+        .map(|t| t.request.script_report.clone())
+        .unwrap_or_default();
+    // The Tests view is offered once the scripts reported something.
+    let has_tests = !script_report.is_empty();
+    let tests_label = match script_report.tests.len() {
+        0 => "Tests".to_string(),
+        total => {
+            let passed = script_report
+                .tests
+                .iter()
+                .filter(|t| t.error.is_none())
+                .count();
+            format!("Tests {passed}/{total}")
+        }
+    };
+    // Tests is hidden when this tab's scripts reported nothing; show the
+    // body (as Pretty) then, even if Tests was picked for another tab.
+    let mode: &str = match *active_mode.read() {
+        "Tests" if !has_tests => "Pretty",
+        picked => picked,
+    };
     let is_loading = selected_tab
         .as_ref()
         .map(|t| t.request.is_loading)
@@ -143,15 +167,16 @@ pub fn ResponseViewer(on_resize: EventHandler<MouseEvent>) -> Element {
                             }
                         }
                         div { class: theme::SEGMENTED,
-                            for mode in ["Pretty", "Raw", "Preview"] {
+                            for option in ["Pretty", "Raw", "Preview", "Tests"].into_iter().filter(|m| *m != "Tests" || has_tests) {
                                 {
-                                    let is_active = *active_mode.read() == mode;
+                                    let is_active = mode == option;
+                                    let label = if option == "Tests" { tests_label.clone() } else { option.to_string() };
                                     rsx! {
                                         button {
-                                            key: "{mode}",
+                                            key: "{option}",
                                             class: theme::segment(is_active),
-                                            onclick: move |_| active_mode.set(mode),
-                                            "{mode}"
+                                            onclick: move |_| active_mode.set(option),
+                                            "{label}"
                                         }
                                     }
                                 }
@@ -219,12 +244,14 @@ pub fn ResponseViewer(on_resize: EventHandler<MouseEvent>) -> Element {
                         span { class: "size-5 rounded-full border-2 border-accent/30 border-t-accent animate-spin" }
                         "Sending request…"
                     }
-                } else if let (Some(src), false) = (&image_src, *active_mode.read() == "Raw") {
+                } else if mode == "Tests" {
+                    TestResults { report: script_report.clone() }
+                } else if let (Some(src), false) = (&image_src, mode == "Raw") {
                     div { class: "h-full flex items-center justify-center p-4 bg-canvas",
                         img { class: "max-w-full max-h-full object-contain", src: "{src}", alt: "Response image" }
                     }
                 } else if let Some(res) = &response {
-                    match *active_mode.read() {
+                    match mode {
                         "Pretty" => {
                             let body_text = &res.body;
                             let display_text = if let Ok(json) = serde_json::from_str::<serde_json::Value>(body_text) {

@@ -220,7 +220,10 @@ pub fn Sidebar(on_resize: EventHandler<MouseEvent>) -> Element {
 
     let collections_active = matches!(
         active_view,
-        AppView::Collections | AppView::CollectionVariables | AppView::CollectionAuth
+        AppView::Collections
+            | AppView::CollectionVariables
+            | AppView::CollectionAuth
+            | AppView::CollectionScripts
     );
 
     rsx! {
