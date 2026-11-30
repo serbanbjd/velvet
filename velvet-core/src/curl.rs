@@ -220,14 +220,19 @@ pub fn parse_curl(command: &str) -> Result<RequestState, String> {
         .ok_or_else(|| format!("Velvet can't send {method_name} requests yet"))?;
 
     let mut req = RequestState::new(method);
-    let (base, mut params) = split_url(&url);
+    let (base, params) = split_url(&url);
+    // The table holds values as sent: sending encodes them again.
+    let mut params: Vec<(String, String)> = params
+        .into_iter()
+        .map(|(k, v)| (percent_decode(&k), percent_decode(&v)))
+        .collect();
     req.url = url.clone();
     if get && !data.is_empty() {
         let (_, extra) = split_url(&format!("?{}", data.join("&")));
         data.clear();
         // The URL keeps the encoded form; the params table holds the
         // values as sent (sending encodes them).
-        let mut in_url = params.clone();
+        let (_, mut in_url) = split_url(&url);
         in_url.extend(extra.iter().cloned());
         req.url = crate::models::build_url_with_params(&base, &in_url);
         params.extend(
