@@ -1180,6 +1180,7 @@ mod tests {
                     post_response: "print(2)".into(),
                 },
                 headers: Vec::new(),
+                description: String::new(),
             }],
             ..AppData::default()
         };

@@ -43,6 +43,11 @@ What changed in each Velvet release. Downloads for every version are on the
   headers unless it sets the same header itself. Collections can have
   default headers too. Postman folder auth and Insomnia folder auth,
   variables and headers are imported.
+- **Docs.** Requests have a Docs tab and collections and folders a Docs
+  page (folder menu → Docs) for notes in Markdown, shown rendered with
+  tables, code blocks and links. Descriptions from Postman, Insomnia,
+  OpenAPI and Bruno imports come in as docs, and collection files keep
+  them.
 
 ### Improved
 

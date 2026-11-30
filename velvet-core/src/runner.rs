@@ -277,6 +277,7 @@ mod tests {
                 path: None,
                 scripts: Default::default(),
                 headers: Vec::new(),
+                description: String::new(),
             }],
             ..AppData::default()
         }
@@ -295,6 +296,7 @@ mod tests {
                 path: None,
                 scripts: Default::default(),
                 headers: Vec::new(),
+                description: String::new(),
             },
             CollectionItem::Request("C".into(), request("c", "")),
         ];

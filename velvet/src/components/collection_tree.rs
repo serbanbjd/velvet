@@ -143,6 +143,7 @@ pub fn CollectionEntry(
             let index_path_for_vars = index_path.clone();
             let index_path_for_auth = index_path.clone();
             let index_path_for_scripts = index_path.clone();
+            let index_path_for_docs = index_path.clone();
 
             let folder_name_display = folder_name.clone();
             let index_path_for_toggle_guard = index_path.clone();
@@ -311,6 +312,18 @@ pub fn CollectionEntry(
                                         },
                                         CodeIcon { size: 14 }
                                         "Scripts"
+                                    }
+                                    button {
+                                        class: theme::MENU_ITEM,
+                                        onclick: move |e| {
+                                            e.stop_propagation();
+                                            let mut ws = workspace.write();
+                                            ws.selected_folder = Some(index_path_for_docs.clone());
+                                            ws.active_view = AppView::CollectionDocs;
+                                            menu_open_collection.set(None);
+                                        },
+                                        BookOpen { size: 14 }
+                                        "Docs"
                                     }
                                     button {
                                         class: theme::MENU_ITEM,

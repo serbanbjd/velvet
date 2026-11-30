@@ -279,6 +279,7 @@ mod tests {
                 path: None,
                 scripts: Default::default(),
                 headers: Vec::new(),
+                description: String::new(),
             },
             CollectionItem::Folder {
                 name: "Orders".to_string(),
@@ -289,6 +290,7 @@ mod tests {
                 path: None,
                 scripts: Default::default(),
                 headers: Vec::new(),
+                description: String::new(),
             },
         ];
         let mut env = Environment::new("Prod");
@@ -353,6 +355,7 @@ mod tests {
             path: None,
             scripts: Default::default(),
             headers,
+            description: String::new(),
         };
         let audit = folder(
             "Audit",

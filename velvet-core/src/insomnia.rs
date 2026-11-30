@@ -84,6 +84,7 @@ pub fn parse_insomnia(content: &str) -> Result<(CollectionItem, Vec<Environment>
             path: None,
             scripts: Default::default(),
             headers: Vec::new(),
+            description: String::new(),
         },
         environments,
     ))
@@ -324,6 +325,7 @@ fn parse_insomnia_v5(v: &Value, known: &HashSet<String>) -> Result<CollectionIte
         path: None,
         scripts: Default::default(),
         headers: Vec::new(),
+        description: String::new(),
     })
 }
 
@@ -362,6 +364,7 @@ fn parse_request(request_val: &Value, name: &str) -> Option<RequestState> {
 
     let mut req = RequestState::new(method);
     req.name = name.to_string();
+    req.description = insomnia_description(request_val);
     req.url = request_val["url"].as_str().unwrap_or("").to_string();
 
     if let Some(params) = request_val["parameters"].as_array() {
@@ -428,7 +431,17 @@ fn folder(
         path: None,
         scripts: Default::default(),
         headers,
+        description: insomnia_description(item),
     }
+}
+
+/// An Insomnia item's notes: `description`, or v5's `meta.description`.
+fn insomnia_description(item: &Value) -> String {
+    item["description"]
+        .as_str()
+        .or_else(|| item["meta"]["description"].as_str())
+        .unwrap_or("")
+        .to_string()
 }
 
 /// Insomnia's `authentication` object, for the kinds Velvet has. `None`

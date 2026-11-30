@@ -294,6 +294,7 @@ mod tests {
                 path: None,
                 scripts: Default::default(),
                 headers: Vec::new(),
+                description: String::new(),
             }],
             ..AppData::default()
         };
