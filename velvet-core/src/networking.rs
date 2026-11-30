@@ -444,8 +444,8 @@ async fn build_request(
 }
 
 /// The URL to send to without its query, and the query pairs (not yet
-/// encoded), with variables resolved.
-fn url_and_query(
+/// encoded), with variables resolved: what sending uses.
+pub fn url_and_query(
     req: &RequestState,
     active_env: Option<&Environment>,
 ) -> Result<(String, Vec<(String, String)>), SendError> {
