@@ -15,7 +15,7 @@ use std::rc::Rc;
 /// Bodies longer than this (after pretty-printing) show only their start
 /// until "Show all" is clicked: highlighting and laying out megabytes of
 /// text freezes the window.
-const SHOWN_LIMIT: usize = 512 * 1024;
+const SHOWN_LIMIT: usize = 256 * 1024;
 
 /// What identifies one response of one tab, cheaply: the cached body view
 /// is reused while this stays the same. The body itself isn't compared,
