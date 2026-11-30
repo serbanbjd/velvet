@@ -282,8 +282,8 @@ pub async fn send_request(
     let request_builder = build_request(clients, &req, active_env.as_ref()).await?;
 
     let start_time = web_time::Instant::now();
+    let elapsed_ms = || start_time.elapsed().as_millis() as u64;
     let response = request_builder.send().await;
-    let time_ms = start_time.elapsed().as_millis() as u64;
 
     match response {
         Ok(res) => {
@@ -310,15 +310,31 @@ pub async fn send_request(
                     )
                 })
                 .collect();
-            let bytes = res.bytes().await.map(|b| b.to_vec()).unwrap_or_default();
+            // The time includes reading the body, not just the headers.
+            let bytes = res.bytes().await.map_err(|err| SendError::Network {
+                message: format!(
+                    "the server answered {status} but the response body could not be read: {}",
+                    error_chain(&err)
+                ),
+                time_ms: elapsed_ms(),
+            })?;
+            let bytes = bytes.to_vec();
+            let time_ms = elapsed_ms();
             Ok(ResponseData {
                 headers,
                 ..response_from_bytes(status, status_text, content_type, bytes, time_ms)
             })
         }
         Err(err) => Err(SendError::Network {
-            message: error_chain(&err),
-            time_ms,
+            message: if err.is_timeout() {
+                format!(
+                    "no answer from the server in time (see Network settings): {}",
+                    error_chain(&err)
+                )
+            } else {
+                error_chain(&err)
+            },
+            time_ms: elapsed_ms(),
         }),
     }
 }
@@ -857,6 +873,110 @@ mod tests {
             .err()
             .unwrap();
         assert!(matches!(err, SendError::MissingSecret));
+    }
+
+    /// A one-shot HTTP server on localhost that reads the request, writes
+    /// `reply` and then waits `hold_open` before closing. Returns its URL
+    /// and the request it received.
+    async fn one_shot_server(
+        reply: &'static [u8],
+        hold_open: std::time::Duration,
+    ) -> (String, tokio::task::JoinHandle<String>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let task = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            let mut buf = [0u8; 1024];
+            while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                let n = stream.read(&mut buf).await.unwrap();
+                if n == 0 {
+                    break;
+                }
+                request.extend_from_slice(&buf[..n]);
+            }
+            stream.write_all(reply).await.unwrap();
+            stream.flush().await.unwrap();
+            tokio::time::sleep(hold_open).await;
+            String::from_utf8_lossy(&request).into_owned()
+        });
+        (url, task)
+    }
+
+    fn clients_with_timeout(secs: u64) -> Clients {
+        let settings = crate::network::NetworkSettings {
+            timeout_secs: Some(secs),
+            ..Default::default()
+        };
+        Clients::build(&settings, None).unwrap()
+    }
+
+    #[tokio::test]
+    async fn sends_a_default_user_agent_that_a_header_overrides() {
+        let reply = b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n";
+        let zero = std::time::Duration::ZERO;
+        let (url, server) = one_shot_server(reply, zero).await;
+        let mut req = RequestState::new(HttpMethod::GET);
+        req.url = url;
+        send_request(&clients_with_timeout(5), req.clone(), None)
+            .await
+            .unwrap();
+        let sent = server.await.unwrap().to_ascii_lowercase();
+        let expected = format!("user-agent: {}", crate::network::USER_AGENT).to_ascii_lowercase();
+        assert!(sent.contains(&expected), "{sent}");
+
+        let (url, server) = one_shot_server(reply, zero).await;
+        req.url = url;
+        req.headers = pairs(&[("User-Agent", "mine/1.0")]);
+        send_request(&clients_with_timeout(5), req, None)
+            .await
+            .unwrap();
+        let sent = server.await.unwrap().to_ascii_lowercase();
+        assert!(sent.contains("user-agent: mine/1.0"), "{sent}");
+        assert!(!sent.contains("velvet/"), "{sent}");
+    }
+
+    #[tokio::test]
+    async fn a_body_cut_off_halfway_is_an_error_not_an_empty_response() {
+        // Promises 100 bytes, sends 5 and closes.
+        let reply = b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nhello";
+        let (url, _server) = one_shot_server(reply, std::time::Duration::ZERO).await;
+        let mut req = RequestState::new(HttpMethod::GET);
+        req.url = url;
+        let err = send_request(&clients_with_timeout(5), req, None)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, SendError::Network { .. }));
+        assert!(err.to_string().contains("answered 200"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn the_time_includes_the_body_and_a_silent_server_times_out() {
+        // Headers right away, then nothing: the read timeout fires.
+        let reply = b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n";
+        let (url, _server) = one_shot_server(reply, std::time::Duration::from_secs(5)).await;
+        let mut req = RequestState::new(HttpMethod::GET);
+        req.url = url;
+        let err = send_request(&clients_with_timeout(1), req, None)
+            .await
+            .unwrap_err();
+        assert!(err.time_ms() >= 900, "{}", err.time_ms());
+    }
+
+    #[test]
+    fn timeout_defaults_and_zero_means_wait_forever() {
+        use crate::network::NetworkSettings;
+        use std::time::Duration;
+        let default = NetworkSettings::default();
+        assert_eq!(default.timeout(), Some(Duration::from_secs(30)));
+        assert!(default.is_default());
+        let never = NetworkSettings {
+            timeout_secs: Some(0),
+            ..Default::default()
+        };
+        assert_eq!(never.timeout(), None);
+        assert!(!never.is_default());
     }
 
     #[test]

@@ -252,6 +252,24 @@ struct SendOptions {
     /// Exit with code 2 when the response status is 400 or above
     #[arg(long)]
     fail: bool,
+    /// Seconds to wait for a connection or for more data before giving up;
+    /// 0 waits forever (default: the app's Network setting, 30 seconds)
+    #[arg(long, value_name = "SECONDS")]
+    timeout: Option<u64>,
+}
+
+impl SendOptions {
+    /// The app's network settings with this send's `--timeout`, if any.
+    fn network(
+        &self,
+        settings: &engine::network::NetworkSettings,
+    ) -> engine::network::NetworkSettings {
+        let mut settings = settings.clone();
+        if self.timeout.is_some() {
+            settings.timeout_secs = self.timeout;
+        }
+        settings
+    }
 }
 
 #[derive(Subcommand)]
@@ -645,7 +663,7 @@ fn run(cli: Cli) -> Result<i32> {
             let mut outgoing = request.clone();
             outgoing.auth = tree::effective_auth(ws.collections, Some(&path), &request.auth);
             let url = final_url(&outgoing, env.as_ref());
-            let response = execute(outgoing, env, &store.data.network)?;
+            let response = execute(outgoing, env, &send.network(&store.data.network))?;
             let saved = save_after_send(&mut store, |store| {
                 record(
                     store,
@@ -695,7 +713,7 @@ fn run(cli: Cli) -> Result<i32> {
             let mut outgoing = request.clone();
             outgoing.auth = tree::effective_auth(ws.collections, save_as.as_deref(), &request.auth);
             let url = final_url(&outgoing, env.as_ref());
-            let response = execute(outgoing, env, &store.data.network)?;
+            let response = execute(outgoing, env, &send.network(&store.data.network))?;
             let response_target = if send.save_response {
                 save_as.as_deref()
             } else {
@@ -1299,7 +1317,20 @@ mod tests {
             vars: vars.iter().map(|v| v.to_string()).collect(),
             save_response: false,
             fail: false,
+            timeout: None,
         }
+    }
+
+    #[test]
+    fn timeout_flag_overrides_the_app_setting() {
+        let settings = engine::network::NetworkSettings {
+            timeout_secs: Some(10),
+            ..Default::default()
+        };
+        let mut send = send_options(None, &[]);
+        assert_eq!(send.network(&settings).timeout_secs, Some(10));
+        send.timeout = Some(0);
+        assert_eq!(send.network(&settings).timeout(), None);
     }
 
     #[test]
