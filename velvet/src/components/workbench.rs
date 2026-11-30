@@ -120,6 +120,9 @@ pub fn Workbench() -> Element {
                 // History entries have no collection, so they keep the resolved auth.
                 req.auth = request_auth(&app_data.read(), collection, &req.auth);
                 let mut report = ScriptReport::default();
+                // History keeps the request as written: its scripts run again
+                // when it is sent from there.
+                let as_written = req.clone();
 
                 // Pre-request scripts (the collection's, then the request's)
                 // run on a copy of the request and variables, off the UI
@@ -193,7 +196,7 @@ pub fn Workbench() -> Element {
                 }
 
                 if (200..300).contains(&response.status) {
-                    let mut history_req = req_clone.clone();
+                    let mut history_req = as_written;
                     history_req.response = Some(response.clone());
                     let mut data = app_data.write();
                     data.history.insert(0, history_req);
