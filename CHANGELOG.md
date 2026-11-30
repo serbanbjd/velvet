@@ -3,6 +3,29 @@
 What changed in each Velvet release. Downloads for every version are on the
 [releases page](https://github.com/serbanbjd/velvet/releases).
 
+## Unreleased
+
+### New
+
+- **Response headers, cookies and timing.** The response pane has tabs
+  for the body, every response header, the cookies the response set, and
+  a timing breakdown (waiting for the server vs downloading the body),
+  with the HTTP version.
+- **Paste a curl command** into the URL bar to fill in the whole request:
+  method, URL, headers, body and auth. velvet-cli has
+  `import --curl '<command>' --name <path>`.
+- **Copy as code.** The code button next to Save copies the request as
+  cURL, JavaScript `fetch`, Python `requests` or Rust `reqwest`, with its
+  auth and variables filled in. velvet-cli has `code <path> --as <language>`.
+- **Save a response body to a file**, including images and other binary
+  responses.
+
+### Improved
+
+- **Large responses no longer freeze the window.** Formatting is done once
+  per response instead of on every keystroke, and bodies over 512 KB show
+  their start with "Show all" and "Save to file".
+
 ## 0.10.0
 
 ### New

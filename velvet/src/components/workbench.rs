@@ -106,6 +106,21 @@ pub fn Workbench() -> Element {
         .cloned();
     drop(ws_read);
 
+    // "Copy as code": the active request with the auth and variables it
+    // would be sent with.
+    let copy_as = use_callback(move |lang: crate::engine::snippet::SnippetLanguage| {
+        let ws = workspace.read();
+        let Some(tab) = ws.tabs.iter().find(|t| t.id == ws.active_tab_id) else {
+            return;
+        };
+        let app = app_data.read();
+        let collection = collection_index_for(&app, tab.saved_id.as_deref());
+        let auth = request_auth(&app, collection, &tab.request.auth);
+        let scope = request_scope(&app, collection);
+        let code = crate::engine::snippet::snippet(&tab.request, &auth, scope.as_ref(), lang);
+        crate::components::response_viewer::copy_to_clipboard(&code);
+    });
+
     let mut running = use_context::<RunningSends>();
     let send = use_callback(move |_: ()| {
         let req = {
@@ -374,6 +389,7 @@ pub fn Workbench() -> Element {
                 on_send: send,
                 on_cancel: cancel,
                 on_save: save,
+                on_copy_as: copy_as,
             }
 
             if *is_save_open.read() {

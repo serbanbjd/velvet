@@ -1,5 +1,7 @@
 use crate::components::workbench::update_active;
+use crate::engine::curl::{looks_like_curl, parse_curl};
 use crate::engine::models::{split_url, sync_path_params, HttpMethod, Workspace};
+use crate::engine::snippet::SnippetLanguage;
 use crate::icons::*;
 use crate::theme;
 use dioxus::document::eval;
@@ -14,7 +16,8 @@ fn sync_url_overlay(tab_id: usize) {
 
 /// The request bar: method, URL (with `{{variables}}` highlighted by
 /// `url_html`, drawn behind a transparent input), Send (Cancel while the
-/// request runs) and Save.
+/// request runs), "Copy as code" and Save. Pasting a curl command into the
+/// URL fills in the whole request.
 #[component]
 pub fn UrlBar(
     tab_id: usize,
@@ -27,12 +30,20 @@ pub fn UrlBar(
     on_send: Callback<()>,
     on_cancel: Callback<()>,
     on_save: Callback<()>,
+    on_copy_as: Callback<SnippetLanguage>,
 ) -> Element {
     let workspace = use_context::<Signal<Workspace>>();
+    let mut code_menu_open = use_signal(|| false);
+    let mut copied = use_signal(|| false);
+    // Why the last pasted curl command could not be read.
+    let mut curl_error = use_signal(|| None::<String>);
     let method_value = theme::method_label(&method);
     let method_text = theme::method_text_class(&method);
     let method_bg = theme::method_bg_class(&method);
     rsx! {
+        if let Some(error) = curl_error.read().clone() {
+            div { class: "px-5 pt-3 -mb-2 text-xs text-rose-400", "{error}" }
+        }
         div { class: "flex items-stretch gap-2 px-5 pt-4 pb-3",
             div { class: "flex-1 flex items-stretch h-10 min-w-0 rounded-lg border border-edge bg-raised transition-colors focus-within:border-accent focus-within:ring-2 focus-within:ring-accent/20",
                 div { class: "relative shrink-0 border-r border-edge rounded-l-lg {method_bg}",
@@ -73,6 +84,34 @@ pub fn UrlBar(
                         value: "{url}",
                         oninput: move |evt| {
                             let new_url = evt.value();
+                            if looks_like_curl(&new_url) {
+                                match parse_curl(&new_url) {
+                                    Ok(parsed) => {
+                                        curl_error.set(None);
+                                        update_active(workspace, |t| {
+                                            let req = &mut t.request;
+                                            // A saved or named request keeps its name.
+                                            if req.name == "Untitled Request" {
+                                                req.name = parsed.name.clone();
+                                            }
+                                            req.method = parsed.method.clone();
+                                            req.path_params = sync_path_params(&parsed.url, &[]);
+                                            req.url = parsed.url.clone();
+                                            req.params = parsed.params.clone();
+                                            req.headers = parsed.headers.clone();
+                                            req.body = parsed.body.clone();
+                                            req.auth = parsed.auth.clone();
+                                        });
+                                        sync_url_overlay(tab_id);
+                                        return;
+                                    }
+                                    // Still typing, or not something we can read: keep
+                                    // the text as the URL and say why.
+                                    Err(e) => curl_error.set(Some(format!("Couldn't read this curl command: {e}"))),
+                                }
+                            } else {
+                                curl_error.set(None);
+                            }
                             let (_, new_params) = split_url(&new_url);
                             update_active(workspace, |t| {
                                 t.request.path_params = sync_path_params(&new_url, &t.request.path_params);
@@ -103,6 +142,47 @@ pub fn UrlBar(
                 } else {
                     "Send"
                     SendIcon { size: 16 }
+                }
+            }
+
+            div { class: "relative",
+                button {
+                    class: "{theme::BUTTON_SECONDARY} h-10 !px-3",
+                    title: "Copy as code: cURL, JavaScript, Python or Rust",
+                    onclick: move |_| {
+                        let open = *code_menu_open.read();
+                        code_menu_open.set(!open);
+                    },
+                    if *copied.read() {
+                        Check { size: 16, class: "text-emerald-400" }
+                    } else {
+                        CodeIcon { size: 16 }
+                    }
+                }
+                if *code_menu_open.read() {
+                    div {
+                        class: "fixed inset-0 z-40",
+                        onclick: move |_| code_menu_open.set(false),
+                    }
+                    div { class: "{theme::MENU} absolute right-0 top-full mt-1 z-50 w-56",
+                        div { class: "px-3 pt-1.5 pb-1 {theme::SECTION_LABEL}", "Copy as" }
+                        for lang in SnippetLanguage::ALL {
+                            button {
+                                key: "{lang.id()}",
+                                class: theme::MENU_ITEM,
+                                onclick: move |_| {
+                                    code_menu_open.set(false);
+                                    on_copy_as.call(lang);
+                                    copied.set(true);
+                                    spawn(async move {
+                                        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                                        copied.set(false);
+                                    });
+                                },
+                                "{lang.label()}"
+                            }
+                        }
+                    }
                 }
             }
 
