@@ -55,6 +55,7 @@ pub fn ensure_folder(
                     variables: Vec::new(),
                     auth: Default::default(),
                     path: None,
+                    scripts: Default::default(),
                 };
                 collections::append_to_folder(items, &index_path, folder)
                     .ok_or_else(|| anyhow!("could not create folder '{}'", segment))?

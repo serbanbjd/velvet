@@ -746,6 +746,7 @@ mod tests {
             variables: vec![],
             auth: Default::default(),
             path: Some(folder.to_string_lossy().into_owned()),
+            scripts: Default::default(),
         };
         crate::collection_files::link(&folder, "My API").unwrap();
         let mut data = two_workspaces();
@@ -795,6 +796,7 @@ mod tests {
             variables: vec![],
             auth: Default::default(),
             path: Some(folder.to_string_lossy().into_owned()),
+            scripts: Default::default(),
         }];
         // The other workspace has the same folder open too.
         data.other_workspaces[0].collections = data.collections.clone();
@@ -818,6 +820,7 @@ mod tests {
                     variables: vec![],
                     auth: Default::default(),
                     path,
+                    scripts: Default::default(),
                 }
             }
             other => other,
@@ -884,6 +887,7 @@ mod tests {
             variables: vec![],
             auth: Default::default(),
             path: Some(folder.to_string_lossy().into_owned()),
+            scripts: Default::default(),
         }];
         data.other_workspaces[0].collections = data.collections.clone();
         crate::collection_files::link(&folder, "My API").unwrap();

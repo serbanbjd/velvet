@@ -474,10 +474,17 @@ pub struct RequestState {
     /// "Set variable from response" rules, applied after each response.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub captures: Vec<ResponseCapture>,
+    /// Rhai scripts run before sending and after the response arrives.
+    #[serde(default, skip_serializing_if = "RequestScripts::is_empty")]
+    pub scripts: RequestScripts,
     pub response: Option<ResponseData>,
     /// What the captures did on the last response, for the Capture tab.
     #[serde(skip)]
     pub capture_results: Vec<CaptureResult>,
+    /// What the scripts did on the last send: test results, log lines and
+    /// errors, for the Tests tab.
+    #[serde(skip)]
+    pub script_report: ScriptReport,
     #[serde(skip)]
     pub is_loading: bool,
 }
@@ -516,6 +523,59 @@ impl Default for ResponseCapture {
     }
 }
 
+/// Scripts in [Rhai](https://rhai.rs) run around a request (see
+/// [`crate::scripting`]). On a collection they run for every request in
+/// it, before the request's own.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RequestScripts {
+    /// Runs before the request is sent; it can change the request and
+    /// set variables.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub pre_request: String,
+    /// Runs after a response arrives; it can read it, set variables and
+    /// run tests.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub post_response: String,
+}
+
+impl RequestScripts {
+    pub fn is_empty(&self) -> bool {
+        self.pre_request.is_empty() && self.post_response.is_empty()
+    }
+}
+
+/// One `test(...)` from a script: passed when `error` is `None`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TestResult {
+    pub name: String,
+    pub error: Option<String>,
+}
+
+/// What a request's scripts did when it was last sent.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ScriptReport {
+    pub tests: Vec<TestResult>,
+    /// `print` and `debug` output, in order.
+    pub logs: Vec<String>,
+    /// Scripts that failed (syntax errors, runtime errors, limits), with
+    /// which script it was.
+    pub errors: Vec<String>,
+}
+
+impl ScriptReport {
+    pub fn is_empty(&self) -> bool {
+        self.tests.is_empty() && self.logs.is_empty() && self.errors.is_empty()
+    }
+
+    /// Adds `other`'s results after this one's.
+    pub fn extend(&mut self, other: ScriptReport) {
+        self.tests.extend(other.tests);
+        self.logs.extend(other.logs);
+        self.errors.extend(other.errors);
+    }
+}
+
 /// The outcome of one capture: the value stored, or why there was none.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CaptureResult {
@@ -536,8 +596,10 @@ impl RequestState {
             body: RequestBody::default(),
             auth: AuthConfig::inherit(),
             captures: Vec::new(),
+            scripts: RequestScripts::default(),
             response: None,
             capture_results: Vec::new(),
+            script_report: ScriptReport::default(),
             is_loading: false,
         }
     }
@@ -610,6 +672,10 @@ pub enum CollectionItem {
         /// top-level folders; the data file then stores just a stub.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         path: Option<String>,
+        /// Scripts run for every request in this collection, before the
+        /// request's own. Only used on top-level folders.
+        #[serde(default, skip_serializing_if = "RequestScripts::is_empty")]
+        scripts: RequestScripts,
     },
     Request(String, RequestState),
 }
@@ -935,6 +1001,7 @@ mod tests {
             variables: vec![],
             auth: AuthConfig::default(),
             path: None,
+            scripts: Default::default(),
         };
         let mut data = AppData {
             collections: vec![CollectionItem::Folder {
@@ -944,6 +1011,7 @@ mod tests {
                 variables: vec![],
                 auth: AuthConfig::default(),
                 path: None,
+                scripts: Default::default(),
             }],
             tabs: vec![Tab::new(1, get.clone(), None), Tab::new(2, get, None)],
             ..AppData::default()

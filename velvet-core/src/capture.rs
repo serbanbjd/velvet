@@ -294,6 +294,7 @@ mod tests {
                 variables: Vec::new(),
                 auth: Default::default(),
                 path: None,
+                scripts: Default::default(),
             }],
             ..AppData::default()
         };

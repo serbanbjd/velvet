@@ -8,7 +8,7 @@ description = "Velvet's engine, shared by the desktop app and velvet-cli"
 # velvet-core` must build without the desktop libraries.
 [dependencies]
 anyhow = "1"
-tokio = { version = "1", features = ["fs", "net", "io-util", "time"] }
+tokio = { version = "1", features = ["fs", "net", "io-util", "time", "rt"] }
 reqwest = { version = "0.13.2", default-features = false, features = ["json", "rustls", "query", "multipart", "form", "cookies"] }
 # Same versions reqwest's `cookies` feature uses, for the per-workspace jar.
 cookie_store = "0.22"
@@ -28,6 +28,10 @@ sha2 = "0.10"
 # Secret values are kept in the system keychain (see secrets.rs). The Secret
 # Service backend vendors libdbus, so Linux builds need no system package.
 keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust", "vendored"] }
+
+# Pre-request and post-response scripts (see scripting.rs): pure Rust and
+# sandboxed, with operation and size limits.
+rhai = { version = "1.27", features = ["serde"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread"] }

@@ -418,6 +418,7 @@ mod unix {
 mod tcp {
     use super::TIMEOUT;
     use super::{answer, exchange, ControlRequest, Mirror, WindowEvent};
+    use crate::crypto::{hex, hmac_sha256};
     use serde::{Deserialize, Serialize};
     use serde_json::Value;
     use std::io::{BufRead, BufReader, ErrorKind, Write};
@@ -440,36 +441,12 @@ mod tcp {
             .open(lock_path(endpoint))
     }
 
-    /// HMAC-SHA256 (RFC 2104).
-    fn hmac(key: &[u8], message: &[u8]) -> [u8; 32] {
-        use sha2::{Digest, Sha256};
-        let mut block = [0u8; 64];
-        if key.len() > block.len() {
-            block[..32].copy_from_slice(&Sha256::digest(key));
-        } else {
-            block[..key.len()].copy_from_slice(key);
-        }
-        let inner = Sha256::new()
-            .chain_update(block.map(|b| b ^ 0x36))
-            .chain_update(message)
-            .finalize();
-        Sha256::new()
-            .chain_update(block.map(|b| b ^ 0x5c))
-            .chain_update(inner)
-            .finalize()
-            .into()
-    }
-
     /// The app's answer to `challenge`.
     fn proof(token: &str, challenge: &str) -> String {
-        hex(&hmac(
+        hex(&hmac_sha256(
             token.as_bytes(),
             format!("velvet-app:{challenge}").as_bytes(),
         ))
-    }
-
-    fn hex(bytes: &[u8]) -> String {
-        bytes.iter().map(|b| format!("{b:02x}")).collect()
     }
 
     fn random_hex() -> std::io::Result<String> {
@@ -667,14 +644,6 @@ mod tcp {
     mod tests {
         use super::*;
         use crate::models::Environment;
-
-        #[test]
-        fn hmac_matches_rfc_4231() {
-            assert_eq!(
-                hex(&hmac(b"Jefe", b"what do ya want for nothing?")),
-                "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
-            );
-        }
 
         #[test]
         fn a_closed_app_is_known_from_its_free_lock() {

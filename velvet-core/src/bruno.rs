@@ -82,6 +82,7 @@ pub(crate) fn convert(v: &Value) -> (CollectionItem, Vec<Environment>) {
             variables,
             auth,
             path: None,
+            scripts: Default::default(),
         },
         environments,
     )
@@ -137,6 +138,7 @@ fn build_items(
                     variables: vec![],
                     auth: Default::default(),
                     path: None,
+                    scripts: Default::default(),
                 });
             }
             Some(kind @ ("http-request" | "graphql-request")) => {

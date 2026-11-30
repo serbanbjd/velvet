@@ -1,0 +1,1279 @@
+//! Pre-request and post-response scripts, written in [Rhai](https://rhai.rs).
+//!
+//! A request (and the collection it is saved in) can have a script that runs
+//! before it is sent and one that runs after the response arrives. Scripts
+//! see these values:
+//!
+//! | Name         | What it is                                                     |
+//! |--------------|----------------------------------------------------------------|
+//! | `req`        | The request. Changeable before sending, read-only afterwards.  |
+//! | `res`        | The response (post-response scripts only).                     |
+//! | `env`        | The active environment's variables.                            |
+//! | `collection` | The variables of the request's collection.                     |
+//! | `vars`       | Variables as `{{name}}` sees them (environment, then collection). |
+//!
+//! and these functions: `test(name, || ...)`, `test(name, condition)`,
+//! `assert(condition)`, `assert(condition, message)`, `assert_eq(a, b)`,
+//! `assert_ne(a, b)`, `print(...)`, `parse_json(text)`, `to_json(value)`,
+//! `sha256(text)`, `hmac_sha256(key, text)`, `base64_encode(text)`,
+//! `base64_decode(text)`, `uuid()` and `unix_time()` / `unix_time_ms()`.
+//! The full list is in `docs/scripting.md`.
+//!
+//! The API is small on purpose, and close enough to Postman's `pm.*` and
+//! Bruno's `bru.*`/`req`/`res` that an importer can translate their common
+//! calls (`pm.environment.set` → `env.set`, `pm.response.json()` →
+//! `res.json()`, `bru.setEnvVar` → `env.set`, `pm.test` → `test`, ...).
+//!
+//! Scripts run in a sandbox: Rhai has no file, network or process access,
+//! `eval` and `import` are disabled, and each run is limited in operations,
+//! time, call depth and data size. A script works on copies of the request
+//! and variables ([`ScriptVars`]); the caller applies the variable changes it
+//! made ([`apply_changes`]) once it has finished, so scripts can run off the
+//! UI thread.
+
+use crate::models::{
+    build_url_with_params, split_url, sync_path_params, AppData, BodyType, CollectionItem,
+    EnvVariable, Environment, HttpMethod, RequestState, ResponseData, ScriptReport, TestResult,
+};
+use crate::variables::{collection_variables, variables_of_mut, VarSource};
+use base64::Engine as _;
+use rhai::{Dynamic, Engine, EvalAltResult, FnPtr, ImmutableString, Map, NativeCallContext, Scope};
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+/// How many Rhai operations one script may run.
+pub const MAX_OPERATIONS: u64 = 5_000_000;
+/// How long one script may run.
+pub const TIME_LIMIT: Duration = Duration::from_secs(3);
+/// The largest string a script may build (response bodies included).
+const MAX_STRING_SIZE: usize = 64 * 1024 * 1024;
+const MAX_COLLECTION_SIZE: usize = 1_000_000;
+
+/// When a script runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Phase {
+    PreRequest,
+    PostResponse,
+}
+
+impl Phase {
+    fn label(self) -> &'static str {
+        match self {
+            Phase::PreRequest => "pre-request",
+            Phase::PostResponse => "post-response",
+        }
+    }
+}
+
+/// The variables a script can read and set, copied out of the app's data.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ScriptVars {
+    /// The active environment's variables; `None` with no active environment.
+    pub environment: Option<Vec<EnvVariable>>,
+    /// The request's collection variables; `None` for a draft.
+    pub collection: Option<Vec<EnvVariable>>,
+}
+
+impl ScriptVars {
+    /// The variables a request in `collection` (an index into
+    /// `app.collections`, `None` for a draft) sees.
+    pub fn from_app(app: &AppData, collection: Option<usize>) -> Self {
+        Self {
+            environment: app
+                .environments
+                .iter()
+                .find(|e| e.is_active)
+                .map(|e| e.variables.clone()),
+            collection: collection.map(|i| collection_variables(app, i).to_vec()),
+        }
+    }
+
+    fn list(&self, target: VarTarget) -> Option<&Vec<EnvVariable>> {
+        match target {
+            VarTarget::Environment => self.environment.as_ref(),
+            VarTarget::Collection => self.collection.as_ref(),
+        }
+    }
+
+    fn list_mut(&mut self, target: VarTarget) -> Option<&mut Vec<EnvVariable>> {
+        match target {
+            VarTarget::Environment => self.environment.as_mut(),
+            VarTarget::Collection => self.collection.as_mut(),
+        }
+    }
+
+    fn get(&self, target: VarTarget, name: &str) -> Option<&str> {
+        find(self.list(target)?, name).map(EnvVariable::effective_value)
+    }
+
+    /// Where `{{name}}` is defined: the environment first, like sending.
+    fn defined_in(&self, name: &str) -> Option<VarTarget> {
+        [VarTarget::Environment, VarTarget::Collection]
+            .into_iter()
+            .find(|&t| self.get(t, name).is_some())
+    }
+
+    /// One variable set for `{{name}}` resolution, with the environment's
+    /// values winning (see `variables::request_scope`).
+    fn scope(&self) -> Environment {
+        let mut scope = Environment::new("");
+        scope.is_active = true;
+        for target in [VarTarget::Collection, VarTarget::Environment] {
+            if let Some(list) = self.list(target) {
+                scope.variables.extend(list.iter().cloned());
+            }
+        }
+        scope
+    }
+}
+
+fn find<'a>(vars: &'a [EnvVariable], name: &str) -> Option<&'a EnvVariable> {
+    vars.iter().rev().find(|v| v.enabled && v.key == name)
+}
+
+/// Which variable list a change goes to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VarTarget {
+    Environment,
+    Collection,
+}
+
+/// A variable a script set (`Some`) or unset (`None`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VarChange {
+    pub target: VarTarget,
+    pub name: String,
+    pub value: Option<String>,
+}
+
+/// Sets the current value of the variable `name` in `vars`, adding it when
+/// there is none; `None` clears the current value so the initial value is
+/// used again. A variable is never removed, so its secret flag and
+/// description survive an unset.
+fn set_in(vars: &mut Vec<EnvVariable>, name: &str, value: Option<&str>) {
+    let existing = vars.iter().rposition(|v| v.enabled && v.key == name);
+    match (existing, value) {
+        (Some(i), Some(value)) => vars[i].current_value = value.to_string(),
+        (None, Some(value)) => vars.push(EnvVariable {
+            current_value: value.to_string(),
+            ..EnvVariable::new(name, "")
+        }),
+        (Some(i), None) => vars[i].current_value.clear(),
+        (None, None) => {}
+    }
+}
+
+/// Applies a script's variable changes to the app's data: environment
+/// changes to the active environment, collection changes to `collection`.
+/// A change with nowhere to go (the environment was switched off while the
+/// request ran) is dropped.
+pub fn apply_changes(app: &mut AppData, collection: Option<usize>, changes: &[VarChange]) {
+    for change in changes {
+        let source = match change.target {
+            VarTarget::Environment => app
+                .environments
+                .iter()
+                .position(|e| e.is_active)
+                .map(VarSource::Environment),
+            VarTarget::Collection => collection.map(VarSource::Collection),
+        };
+        if let Some(vars) = source.and_then(|s| variables_of_mut(app, s)) {
+            set_in(vars, &change.name, change.value.as_deref());
+        }
+    }
+}
+
+/// The scripts to run for a request in `collection`, in order: the
+/// collection's, then the request's own. Empty scripts are left out.
+pub fn scripts_for(
+    app: &AppData,
+    collection: Option<usize>,
+    request: &RequestState,
+    phase: Phase,
+) -> Vec<(String, String)> {
+    let pick = |scripts: &crate::models::RequestScripts| match phase {
+        Phase::PreRequest => scripts.pre_request.clone(),
+        Phase::PostResponse => scripts.post_response.clone(),
+    };
+    let mut list = Vec::new();
+    if let Some(CollectionItem::Folder { scripts, .. }) =
+        collection.and_then(|i| app.collections.get(i))
+    {
+        list.push((
+            format!("Collection {} script", phase.label()),
+            pick(scripts),
+        ));
+    }
+    list.push((
+        format!("{} script", capitalize(phase.label())),
+        pick(&request.scripts),
+    ));
+    list.retain(|(_, source)| !source.trim().is_empty());
+    list
+}
+
+fn capitalize(s: &str) -> String {
+    let mut chars = s.chars();
+    chars
+        .next()
+        .map(|c| c.to_uppercase().chain(chars).collect())
+        .unwrap_or_default()
+}
+
+/// What running a phase's scripts did.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ScriptRun {
+    /// The request as the scripts left it (only pre-request scripts change it).
+    pub request: RequestState,
+    /// The variables as the scripts left them.
+    pub vars: ScriptVars,
+    /// The variable changes, in order, for [`apply_changes`].
+    pub changes: Vec<VarChange>,
+    pub report: ScriptReport,
+}
+
+impl ScriptRun {
+    /// Whether a script failed. A failed pre-request script stops the send.
+    pub fn failed(&self) -> bool {
+        !self.report.errors.is_empty()
+    }
+}
+
+/// Runs `scripts` (`(label, source)` pairs, see [`scripts_for`]) in order,
+/// sharing the request and variables. Stops at the first script that fails.
+pub fn run_scripts(
+    phase: Phase,
+    scripts: &[(String, String)],
+    request: RequestState,
+    response: Option<&ResponseData>,
+    vars: ScriptVars,
+) -> ScriptRun {
+    let state = Rc::new(RefCell::new(State {
+        phase,
+        request,
+        response: response.cloned(),
+        vars,
+        changes: Vec::new(),
+        report: ScriptReport::default(),
+    }));
+    for (label, source) in scripts {
+        if let Err(err) = run_one(&state, source) {
+            state
+                .borrow_mut()
+                .report
+                .errors
+                .push(format!("{label}: {}", describe(&err)));
+            break;
+        }
+    }
+    let state = Rc::try_unwrap(state)
+        .map(RefCell::into_inner)
+        // A script kept a handle alive (it can't outlive the engine, but
+        // take a copy rather than panic if it ever did).
+        .unwrap_or_else(|rc| rc.borrow().clone());
+    ScriptRun {
+        request: state.request,
+        vars: state.vars,
+        changes: state.changes,
+        report: state.report,
+    }
+}
+
+/// [`run_scripts`] on a blocking thread, so a slow script doesn't hold up
+/// the async runtime (or the UI).
+pub async fn run_scripts_async(
+    phase: Phase,
+    scripts: Vec<(String, String)>,
+    request: RequestState,
+    response: Option<ResponseData>,
+    vars: ScriptVars,
+) -> ScriptRun {
+    let fallback = request.clone();
+    let fallback_vars = vars.clone();
+    tokio::task::spawn_blocking(move || {
+        run_scripts(phase, &scripts, request, response.as_ref(), vars)
+    })
+    .await
+    .unwrap_or_else(|err| ScriptRun {
+        request: fallback,
+        vars: fallback_vars,
+        changes: Vec::new(),
+        report: ScriptReport {
+            errors: vec![format!("The script stopped unexpectedly: {err}")],
+            ..ScriptReport::default()
+        },
+    })
+}
+
+// ------------------------------------------------------------------ engine
+
+#[derive(Clone)]
+struct State {
+    phase: Phase,
+    request: RequestState,
+    response: Option<ResponseData>,
+    vars: ScriptVars,
+    changes: Vec<VarChange>,
+    report: ScriptReport,
+}
+
+type Shared = Rc<RefCell<State>>;
+type Fallible<T> = Result<T, Box<EvalAltResult>>;
+
+fn run_one(state: &Shared, source: &str) -> Fallible<()> {
+    let engine = engine(state);
+    let mut scope = Scope::new();
+    // Not a constant: Rhai refuses property assignments (`req.url = ...`)
+    // on constants.
+    scope.push("req", RequestApi(state.clone()));
+    if state.borrow().phase == Phase::PostResponse {
+        scope.push_constant("res", ResponseApi(state.clone()));
+    }
+    scope.push_constant("env", VarsApi(state.clone(), VarsKind::Environment));
+    scope.push_constant("collection", VarsApi(state.clone(), VarsKind::Collection));
+    scope.push_constant("vars", VarsApi(state.clone(), VarsKind::Resolved));
+    engine.run_with_scope(&mut scope, source)
+}
+
+/// A sandboxed engine with Velvet's API registered.
+fn engine(state: &Shared) -> Engine {
+    let mut engine = Engine::new();
+    engine
+        .set_max_operations(MAX_OPERATIONS)
+        .set_max_call_levels(48)
+        .set_max_expr_depths(64, 32)
+        .set_max_string_size(MAX_STRING_SIZE)
+        .set_max_array_size(MAX_COLLECTION_SIZE)
+        .set_max_map_size(MAX_COLLECTION_SIZE)
+        .set_max_modules(0)
+        .set_module_resolver(rhai::module_resolvers::DummyModuleResolver::new())
+        .disable_symbol("eval");
+    let start = Instant::now();
+    engine.on_progress(move |_| (start.elapsed() > TIME_LIMIT).then_some(Dynamic::UNIT));
+
+    let logs = state.clone();
+    engine.on_print(move |text| logs.borrow_mut().report.logs.push(text.to_string()));
+    let logs = state.clone();
+    engine.on_debug(move |text, _, _| logs.borrow_mut().report.logs.push(text.to_string()));
+
+    register_request(&mut engine);
+    register_response(&mut engine);
+    register_vars(&mut engine);
+    register_tests(&mut engine, state);
+    register_helpers(&mut engine);
+    engine
+}
+
+/// A readable message for a script error: limits in plain words, runtime
+/// errors (`throw`, failed asserts) as their message.
+fn describe(err: &EvalAltResult) -> String {
+    match err {
+        EvalAltResult::ErrorTooManyOperations(_) => {
+            format!("The script ran too many operations (the limit is {MAX_OPERATIONS})")
+        }
+        EvalAltResult::ErrorTerminated(..) => format!(
+            "The script ran longer than {} seconds",
+            TIME_LIMIT.as_secs()
+        ),
+        _ => err.to_string(),
+    }
+}
+
+/// The message of an error raised inside `test(...)`: what was thrown,
+/// without the call-stack wrapping.
+fn failure_message(err: &EvalAltResult) -> String {
+    match err {
+        EvalAltResult::ErrorInFunctionCall(_, _, inner, _) => failure_message(inner),
+        EvalAltResult::ErrorRuntime(value, _) if !value.is_unit() => value.to_string(),
+        other => describe(other),
+    }
+}
+
+/// Errors that end the whole script even inside `test(...)`.
+fn is_fatal(err: &EvalAltResult) -> bool {
+    match err {
+        EvalAltResult::ErrorInFunctionCall(_, _, inner, _) => is_fatal(inner),
+        EvalAltResult::ErrorTooManyOperations(_)
+        | EvalAltResult::ErrorTerminated(..)
+        | EvalAltResult::ErrorDataTooLarge(..)
+        | EvalAltResult::ErrorStackOverflow(_) => true,
+        _ => false,
+    }
+}
+
+fn fail<T>(message: impl Into<String>) -> Fallible<T> {
+    Err(message.into().into())
+}
+
+/// A string, number or bool as variable text; maps and arrays as JSON.
+fn to_text(value: &Dynamic) -> Fallible<String> {
+    if value.is_unit() {
+        return fail("The value is () (nothing). Use unset to remove a variable");
+    }
+    if value.is_map() || value.is_array() {
+        let json: serde_json::Value = rhai::serde::from_dynamic(value)?;
+        return Ok(json.to_string());
+    }
+    Ok(value.to_string())
+}
+
+/// `text` parsed as JSON into Rhai values (objects become maps).
+fn json_to_dynamic(text: &str, what: &str) -> Fallible<Dynamic> {
+    let json: serde_json::Value = serde_json::from_str(text)
+        .map_err(|e| Box::<EvalAltResult>::from(format!("{what} isn't JSON: {e}")))?;
+    rhai::serde::to_dynamic(json)
+}
+
+fn header_value(headers: &[(String, String)], name: &str) -> Dynamic {
+    headers
+        .iter()
+        .rev()
+        .find(|(k, _)| k.trim().eq_ignore_ascii_case(name.trim()))
+        .map(|(_, v)| Dynamic::from(v.clone()))
+        .unwrap_or(Dynamic::UNIT)
+}
+
+fn header_map(headers: &[(String, String)]) -> Map {
+    headers
+        .iter()
+        .filter(|(k, _)| !k.trim().is_empty())
+        .map(|(k, v)| (k.trim().to_lowercase().into(), Dynamic::from(v.clone())))
+        .collect()
+}
+
+// ----------------------------------------------------------------- request
+
+#[derive(Clone)]
+struct RequestApi(Shared);
+
+impl RequestApi {
+    fn read<T>(&self, f: impl FnOnce(&RequestState) -> T) -> T {
+        f(&self.0.borrow().request)
+    }
+
+    /// Changes the request, which only pre-request scripts may do.
+    fn write<T>(&self, f: impl FnOnce(&mut RequestState) -> Fallible<T>) -> Fallible<T> {
+        let mut state = self.0.borrow_mut();
+        if state.phase != Phase::PreRequest {
+            return fail("The request was already sent; change it in a pre-request script");
+        }
+        f(&mut state.request)
+    }
+}
+
+fn parse_method(method: &str) -> Fallible<HttpMethod> {
+    Ok(match method.trim().to_ascii_uppercase().as_str() {
+        "GET" => HttpMethod::GET,
+        "POST" => HttpMethod::POST,
+        "PUT" => HttpMethod::PUT,
+        "DELETE" => HttpMethod::DELETE,
+        "PATCH" => HttpMethod::PATCH,
+        other => return fail(format!("Velvet can't send {other} requests")),
+    })
+}
+
+fn method_name(method: &HttpMethod) -> &'static str {
+    match method {
+        HttpMethod::GET => "GET",
+        HttpMethod::POST => "POST",
+        HttpMethod::PUT => "PUT",
+        HttpMethod::DELETE => "DELETE",
+        HttpMethod::PATCH => "PATCH",
+    }
+}
+
+/// Points the request at `url`, whose query becomes the params list.
+fn set_url(request: &mut RequestState, url: &str) {
+    request.params = split_url(url).1;
+    request.url = url.to_string();
+    request.path_params = sync_path_params(url, &request.path_params);
+}
+
+fn set_params(request: &mut RequestState, params: Vec<(String, String)>) {
+    let base = split_url(&request.url).0;
+    request.url = build_url_with_params(&base, &params);
+    request.params = params;
+}
+
+fn register_request(engine: &mut Engine) {
+    engine
+        .register_type_with_name::<RequestApi>("Request")
+        .register_get("name", |r: &mut RequestApi| r.read(|q| q.name.clone()))
+        .register_get("method", |r: &mut RequestApi| {
+            r.read(|q| method_name(&q.method).to_string())
+        })
+        .register_set("method", |r: &mut RequestApi, method: ImmutableString| {
+            r.write(|q| {
+                q.method = parse_method(&method)?;
+                Ok(())
+            })
+        })
+        .register_get("url", |r: &mut RequestApi| r.read(|q| q.url.clone()))
+        .register_set("url", |r: &mut RequestApi, url: ImmutableString| {
+            r.write(|q| {
+                set_url(q, &url);
+                Ok(())
+            })
+        })
+        .register_get("body", |r: &mut RequestApi| {
+            r.read(|q| q.body.raw_content.clone())
+        })
+        .register_set("body", |r: &mut RequestApi, body: Dynamic| {
+            let text = if body.is_string() {
+                body.to_string()
+            } else {
+                to_text(&body)?
+            };
+            r.write(|q| {
+                q.body.raw_content = text;
+                if q.body.body_type == BodyType::None {
+                    q.body.body_type = BodyType::Raw;
+                }
+                Ok(())
+            })
+        })
+        .register_fn("json", |r: &mut RequestApi| {
+            let body = r.read(|q| q.body.raw_content.clone());
+            json_to_dynamic(&body, "The request body")
+        })
+        .register_get("headers", |r: &mut RequestApi| {
+            r.read(|q| header_map(&q.headers))
+        })
+        .register_fn("header", |r: &mut RequestApi, name: &str| {
+            r.read(|q| header_value(&q.headers, name))
+        })
+        .register_fn(
+            "set_header",
+            |r: &mut RequestApi, name: &str, value: Dynamic| {
+                let value = to_text(&value)?;
+                let name = name.trim().to_string();
+                if name.is_empty() {
+                    return fail("A header needs a name");
+                }
+                r.write(|q| {
+                    let mut matching = q
+                        .headers
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, (k, _))| k.trim().eq_ignore_ascii_case(&name))
+                        .map(|(i, _)| i);
+                    match matching.next() {
+                        Some(first) => {
+                            q.headers[first].1 = value;
+                            let mut index = 0;
+                            q.headers.retain(|(k, _)| {
+                                let keep = index <= first || !k.trim().eq_ignore_ascii_case(&name);
+                                index += 1;
+                                keep
+                            });
+                        }
+                        None => q.headers.push((name, value)),
+                    }
+                    Ok(())
+                })
+            },
+        )
+        .register_fn("remove_header", |r: &mut RequestApi, name: &str| {
+            r.write(|q| {
+                q.headers
+                    .retain(|(k, _)| !k.trim().eq_ignore_ascii_case(name.trim()));
+                Ok(())
+            })
+        })
+        .register_fn("param", |r: &mut RequestApi, name: &str| {
+            r.read(|q| {
+                q.params
+                    .iter()
+                    .rev()
+                    .find(|(k, _)| k == name)
+                    .map(|(_, v)| Dynamic::from(v.clone()))
+                    .unwrap_or(Dynamic::UNIT)
+            })
+        })
+        .register_fn(
+            "set_param",
+            |r: &mut RequestApi, name: &str, value: Dynamic| {
+                let value = to_text(&value)?;
+                r.write(|q| {
+                    let mut params = q.params.clone();
+                    match params.iter().position(|(k, _)| k == name) {
+                        Some(i) => {
+                            params[i].1 = value;
+                            let mut index = 0;
+                            params.retain(|(k, _)| {
+                                let keep = index <= i || k != name;
+                                index += 1;
+                                keep
+                            });
+                        }
+                        None => params.push((name.to_string(), value)),
+                    }
+                    set_params(q, params);
+                    Ok(())
+                })
+            },
+        )
+        .register_fn("remove_param", |r: &mut RequestApi, name: &str| {
+            r.write(|q| {
+                let params = q
+                    .params
+                    .iter()
+                    .filter(|(k, _)| k != name)
+                    .cloned()
+                    .collect();
+                set_params(q, params);
+                Ok(())
+            })
+        });
+}
+
+// ---------------------------------------------------------------- response
+
+#[derive(Clone)]
+struct ResponseApi(Shared);
+
+impl ResponseApi {
+    fn read<T>(&self, f: impl FnOnce(&ResponseData) -> T) -> Fallible<T> {
+        match &self.0.borrow().response {
+            Some(response) => Ok(f(response)),
+            None => fail("There is no response"),
+        }
+    }
+}
+
+fn register_response(engine: &mut Engine) {
+    engine
+        .register_type_with_name::<ResponseApi>("Response")
+        .register_get("status", |r: &mut ResponseApi| r.read(|s| s.status as i64))
+        .register_get("status_text", |r: &mut ResponseApi| {
+            r.read(|s| s.status_text.clone())
+        })
+        .register_get("time", |r: &mut ResponseApi| r.read(|s| s.time_ms as i64))
+        .register_get("size", |r: &mut ResponseApi| {
+            r.read(|s| s.size_bytes as i64)
+        })
+        .register_get("content_type", |r: &mut ResponseApi| {
+            r.read(|s| s.content_type.clone())
+        })
+        .register_get("body", |r: &mut ResponseApi| r.read(|s| s.body.clone()))
+        .register_fn("json", |r: &mut ResponseApi| {
+            let body = r.read(|s| s.body.clone())?;
+            json_to_dynamic(&body, "The response body")
+        })
+        .register_get("headers", |r: &mut ResponseApi| {
+            r.read(|s| header_map(&s.headers))
+        })
+        .register_fn("header", |r: &mut ResponseApi, name: &str| {
+            r.read(|s| header_value(&s.headers, name))
+        });
+}
+
+// --------------------------------------------------------------- variables
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum VarsKind {
+    Environment,
+    Collection,
+    /// `vars`: reads like `{{name}}`, writes where the variable is defined.
+    Resolved,
+}
+
+#[derive(Clone)]
+struct VarsApi(Shared, VarsKind);
+
+impl VarsApi {
+    fn get(&self, name: &str) -> Option<String> {
+        let state = self.0.borrow();
+        let vars = &state.vars;
+        let target = match self.1 {
+            VarsKind::Environment => Some(VarTarget::Environment),
+            VarsKind::Collection => Some(VarTarget::Collection),
+            VarsKind::Resolved => vars.defined_in(name),
+        }?;
+        vars.get(target, name).map(str::to_string)
+    }
+
+    /// Where a change to `name` goes: `env`/`collection` to their own list,
+    /// `vars` to where it is defined, else the environment, else the
+    /// collection (like "Set variable from response").
+    fn target(&self, name: &str) -> Fallible<VarTarget> {
+        let state = self.0.borrow();
+        let vars = &state.vars;
+        let target = match self.1 {
+            VarsKind::Environment => VarTarget::Environment,
+            VarsKind::Collection => VarTarget::Collection,
+            VarsKind::Resolved => vars
+                .defined_in(name)
+                .unwrap_or(if vars.environment.is_some() {
+                    VarTarget::Environment
+                } else {
+                    VarTarget::Collection
+                }),
+        };
+        if vars.list(target).is_none() {
+            return fail(match target {
+                VarTarget::Environment => "No environment is active",
+                VarTarget::Collection => "The request isn't saved in a collection",
+            });
+        }
+        Ok(target)
+    }
+
+    fn change(&self, name: &str, value: Option<String>) -> Fallible<()> {
+        let name = name.trim();
+        if name.is_empty() {
+            return fail("A variable needs a name");
+        }
+        if let Some(value) = &value {
+            // Variable values are themselves resolved, so a value with {{ in
+            // it (say, from a response) could pull other variables, secrets
+            // included, into a later request. Same rule as captures.
+            if value.contains("{{") {
+                return fail(format!(
+                    "Not setting {name}: the value contains {{{{, which would be read as a variable"
+                ));
+            }
+        }
+        let target = self.target(name)?;
+        let mut state = self.0.borrow_mut();
+        if let Some(list) = state.vars.list_mut(target) {
+            set_in(list, name, value.as_deref());
+        }
+        state.changes.push(VarChange {
+            target,
+            name: name.to_string(),
+            value,
+        });
+        Ok(())
+    }
+}
+
+fn register_vars(engine: &mut Engine) {
+    engine
+        .register_type_with_name::<VarsApi>("Variables")
+        .register_fn("get", |v: &mut VarsApi, name: &str| {
+            v.get(name).map(Dynamic::from).unwrap_or(Dynamic::UNIT)
+        })
+        .register_fn("has", |v: &mut VarsApi, name: &str| v.get(name).is_some())
+        .register_fn("set", |v: &mut VarsApi, name: &str, value: Dynamic| {
+            let text = to_text(&value)?;
+            // An empty current value falls back to the initial one.
+            v.change(name, (!text.is_empty()).then_some(text))
+        })
+        .register_fn("unset", |v: &mut VarsApi, name: &str| v.change(name, None))
+        .register_fn("resolve", |v: &mut VarsApi, text: &str| {
+            let scope = v.0.borrow().vars.scope();
+            crate::resolver::resolve_variables(text, Some(&scope))
+                .or_else(|missing| fail(format!("Not defined: {}", missing.join(", "))))
+        });
+}
+
+// ------------------------------------------------------------------- tests
+
+fn record_test(state: &Shared, name: &str, error: Option<String>) {
+    state.borrow_mut().report.tests.push(TestResult {
+        name: name.to_string(),
+        error,
+    });
+}
+
+fn values_equal(ctx: &NativeCallContext, a: &Dynamic, b: &Dynamic) -> bool {
+    ctx.call_native_fn::<bool>("==", (a.clone(), b.clone()))
+        .unwrap_or(false)
+}
+
+/// A value as it would be written in a script: strings quoted.
+fn shown(value: &Dynamic) -> String {
+    if value.is_string() {
+        format!("{:?}", value.to_string())
+    } else if value.is_unit() {
+        "()".to_string()
+    } else {
+        value.to_string()
+    }
+}
+
+fn register_tests(engine: &mut Engine, state: &Shared) {
+    let tests = state.clone();
+    engine.register_fn(
+        "test",
+        move |ctx: NativeCallContext, name: &str, body: FnPtr| -> Fallible<()> {
+            match body.call_within_context::<Dynamic>(&ctx, ()) {
+                Ok(_) => record_test(&tests, name, None),
+                Err(err) if is_fatal(&err) => return Err(err),
+                Err(err) => record_test(&tests, name, Some(failure_message(&err))),
+            }
+            Ok(())
+        },
+    );
+    let tests = state.clone();
+    engine.register_fn("test", move |name: &str, passed: bool| {
+        record_test(
+            &tests,
+            name,
+            (!passed).then(|| "The condition was false".to_string()),
+        );
+    });
+    engine
+        .register_fn("assert", |passed: bool| -> Fallible<()> {
+            if passed {
+                Ok(())
+            } else {
+                fail("Assertion failed")
+            }
+        })
+        .register_fn("assert", |passed: bool, message: &str| -> Fallible<()> {
+            if passed {
+                Ok(())
+            } else {
+                fail(message)
+            }
+        })
+        .register_fn(
+            "assert_eq",
+            |ctx: NativeCallContext, actual: Dynamic, expected: Dynamic| -> Fallible<()> {
+                if values_equal(&ctx, &actual, &expected) {
+                    Ok(())
+                } else {
+                    fail(format!(
+                        "Expected {}, got {}",
+                        shown(&expected),
+                        shown(&actual)
+                    ))
+                }
+            },
+        )
+        .register_fn(
+            "assert_ne",
+            |ctx: NativeCallContext, actual: Dynamic, unexpected: Dynamic| -> Fallible<()> {
+                if values_equal(&ctx, &actual, &unexpected) {
+                    fail(format!(
+                        "Expected something other than {}",
+                        shown(&unexpected)
+                    ))
+                } else {
+                    Ok(())
+                }
+            },
+        );
+}
+
+// ----------------------------------------------------------------- helpers
+
+fn register_helpers(engine: &mut Engine) {
+    use crate::crypto::{hex, hmac_sha256, sha256};
+    use base64::engine::general_purpose::STANDARD as b64;
+    engine
+        .register_fn("to_json", |value: Dynamic| -> Fallible<String> {
+            let json: serde_json::Value = rhai::serde::from_dynamic(&value)?;
+            Ok(json.to_string())
+        })
+        .register_fn("sha256", |text: &str| hex(&sha256(text.as_bytes())))
+        .register_fn("hmac_sha256", |key: &str, text: &str| {
+            hex(&hmac_sha256(key.as_bytes(), text.as_bytes()))
+        })
+        .register_fn("base64_encode", |text: &str| b64.encode(text))
+        .register_fn("base64_decode", |text: &str| -> Fallible<String> {
+            let bytes = b64
+                .decode(text.trim())
+                .map_err(|e| Box::<EvalAltResult>::from(format!("Not base64: {e}")))?;
+            String::from_utf8(bytes).or_else(|_| fail("The decoded bytes aren't text"))
+        })
+        .register_fn("uuid", || {
+            crate::resolver::dynamic_value("$guid").unwrap_or_default()
+        })
+        .register_fn("unix_time", || unix_time().as_secs() as i64)
+        .register_fn("unix_time_ms", || unix_time().as_millis() as i64);
+}
+
+fn unix_time() -> Duration {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::RequestScripts;
+
+    fn request() -> RequestState {
+        let mut request = RequestState::new(HttpMethod::GET);
+        request.url = "https://api.test/items?page=1".into();
+        request.params = vec![("page".into(), "1".into())];
+        request.headers = vec![("Accept".into(), "application/json".into())];
+        request
+    }
+
+    fn response(status: u16, body: &str) -> ResponseData {
+        ResponseData {
+            status,
+            status_text: "OK".into(),
+            body: body.into(),
+            time_ms: 42,
+            headers: vec![("x-request-id".into(), "abc".into())],
+            ..ResponseData::default()
+        }
+    }
+
+    fn vars() -> ScriptVars {
+        ScriptVars {
+            environment: Some(vec![EnvVariable::new("token", "env-token")]),
+            collection: Some(vec![
+                EnvVariable::new("base", "https://api.test"),
+                EnvVariable::new("token", "collection-token"),
+            ]),
+        }
+    }
+
+    fn pre(source: &str) -> ScriptRun {
+        run_scripts(
+            Phase::PreRequest,
+            &[("Pre-request script".into(), source.into())],
+            request(),
+            None,
+            vars(),
+        )
+    }
+
+    fn post(source: &str, res: &ResponseData) -> ScriptRun {
+        run_scripts(
+            Phase::PostResponse,
+            &[("Post-response script".into(), source.into())],
+            request(),
+            Some(res),
+            vars(),
+        )
+    }
+
+    #[test]
+    fn pre_request_scripts_change_the_request() {
+        let run = pre(r#"
+            req.method = "post";
+            req.url = "https://api.test/things?a=1&b=2";
+            req.set_header("accept", "text/plain");
+            req.set_header("X-Sig", sha256("abc"));
+            req.set_param("b", 3);
+            req.body = #{ name: "Velvet", tags: [1, 2] };
+            print(req.header("Accept"));
+        "#);
+        assert!(!run.failed(), "{:?}", run.report.errors);
+        let q = &run.request;
+        assert_eq!(q.method, HttpMethod::POST);
+        assert_eq!(q.url, "https://api.test/things?a=1&b=3");
+        assert_eq!(
+            q.params,
+            vec![("a".into(), "1".into()), ("b".into(), "3".into())]
+        );
+        assert_eq!(q.headers[0], ("Accept".into(), "text/plain".into()));
+        assert_eq!(
+            q.headers[1].1,
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        assert_eq!(q.body.body_type, BodyType::Raw);
+        let body: serde_json::Value = serde_json::from_str(&q.body.raw_content).unwrap();
+        assert_eq!(body, serde_json::json!({"name": "Velvet", "tags": [1, 2]}));
+        assert_eq!(run.report.logs, vec!["text/plain"]);
+    }
+
+    #[test]
+    fn variables_are_read_and_set_where_they_belong() {
+        let run = pre(r#"
+            assert_eq(vars.get("token"), "env-token");
+            assert_eq(collection.get("token"), "collection-token");
+            assert_eq(env.get("base"), ());
+            assert_eq(vars.resolve("{{base}}/x"), "https://api.test/x");
+            env.set("session", 42);
+            vars.set("base", "https://staging.test");
+            collection.unset("token");
+            assert_eq(vars.get("session"), "42");
+        "#);
+        assert!(!run.failed(), "{:?}", run.report.errors);
+        assert_eq!(
+            run.changes,
+            vec![
+                VarChange {
+                    target: VarTarget::Environment,
+                    name: "session".into(),
+                    value: Some("42".into())
+                },
+                VarChange {
+                    target: VarTarget::Collection,
+                    name: "base".into(),
+                    value: Some("https://staging.test".into())
+                },
+                VarChange {
+                    target: VarTarget::Collection,
+                    name: "token".into(),
+                    value: None
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn values_that_would_read_as_variables_are_refused() {
+        let run = pre(r#"env.set("x", "{{secret}}")"#);
+        assert!(run.failed());
+        assert!(run.report.errors[0].contains("would be read as a variable"));
+        assert!(run.changes.is_empty());
+    }
+
+    #[test]
+    fn setting_without_an_environment_or_collection_fails() {
+        let run = run_scripts(
+            Phase::PreRequest,
+            &[("Pre-request script".into(), r#"env.set("a", "1")"#.into())],
+            request(),
+            None,
+            ScriptVars::default(),
+        );
+        assert!(run.report.errors[0].contains("No environment is active"));
+        let run = run_scripts(
+            Phase::PreRequest,
+            &[("Pre-request script".into(), r#"vars.set("a", "1")"#.into())],
+            request(),
+            None,
+            ScriptVars::default(),
+        );
+        assert!(run.report.errors[0].contains("isn't saved in a collection"));
+    }
+
+    #[test]
+    fn post_response_scripts_run_tests() {
+        let res = response(
+            201,
+            r#"{"data": {"id": 7, "name": "a"}, "items": [1, 2, 3]}"#,
+        );
+        let run = post(
+            r#"
+            let body = res.json();
+            test("status is 201", res.status == 201);
+            test("has an id", || assert(body.data.id == 7));
+            test("three items", || assert_eq(body.items.len(), 4));
+            test("name", || assert_eq(body.data.name, "b"));
+            test("thrown", || throw "custom failure");
+            test("header", || assert_eq(res.header("X-Request-ID"), "abc"));
+            env.set("id", body.data.id);
+            "#,
+            &res,
+        );
+        assert!(!run.failed(), "{:?}", run.report.errors);
+        let tests: Vec<_> = run
+            .report
+            .tests
+            .iter()
+            .map(|t| (t.name.as_str(), t.error.as_deref()))
+            .collect();
+        assert_eq!(
+            tests,
+            vec![
+                ("status is 201", None),
+                ("has an id", None),
+                ("three items", Some("Expected 4, got 3")),
+                ("name", Some(r#"Expected "b", got "a""#)),
+                ("thrown", Some("custom failure")),
+                ("header", None),
+            ]
+        );
+        assert_eq!(run.changes[0].value.as_deref(), Some("7"));
+    }
+
+    #[test]
+    fn the_request_is_read_only_after_sending() {
+        let run = post(r#"req.url = "https://elsewhere""#, &response(200, ""));
+        assert!(run.report.errors[0].contains("already sent"));
+        assert_eq!(run.request.url, request().url);
+    }
+
+    #[test]
+    fn res_is_only_there_after_the_response() {
+        let run = pre("print(res.status)");
+        assert!(run.failed());
+        assert!(run.report.errors[0].starts_with("Pre-request script: "));
+    }
+
+    #[test]
+    fn runaway_scripts_are_stopped() {
+        let run = pre("loop { }");
+        assert!(
+            run.report.errors[0].contains("too many operations")
+                || run.report.errors[0].contains("longer than"),
+            "{:?}",
+            run.report.errors
+        );
+        // Inside a test the limit still ends the script.
+        let run = post(
+            r#"test("spin", || { loop {} }); test("never", true);"#,
+            &response(200, ""),
+        );
+        assert!(run.failed());
+        assert!(run.report.tests.is_empty());
+    }
+
+    #[test]
+    fn sandbox_symbols_are_unavailable() {
+        assert!(pre(r#"eval("1")"#).failed());
+        assert!(pre(r#"import "os" as os;"#).failed());
+    }
+
+    #[test]
+    fn a_failing_script_stops_the_ones_after_it() {
+        let run = run_scripts(
+            Phase::PreRequest,
+            &[
+                (
+                    "Collection pre-request script".into(),
+                    "throw \"stop\"".into(),
+                ),
+                ("Pre-request script".into(), r#"env.set("a", "1")"#.into()),
+            ],
+            request(),
+            None,
+            vars(),
+        );
+        assert_eq!(
+            run.report.errors,
+            vec!["Collection pre-request script: Runtime error: stop (line 1, position 1)"]
+        );
+        assert!(run.changes.is_empty());
+    }
+
+    #[test]
+    fn scripts_for_puts_the_collection_first_and_skips_empty_ones() {
+        let mut saved = request();
+        saved.scripts = RequestScripts {
+            pre_request: "print(1)".into(),
+            post_response: "  ".into(),
+        };
+        let app = AppData {
+            collections: vec![CollectionItem::Folder {
+                name: "Shop".into(),
+                items: vec![],
+                source_url: None,
+                variables: vec![],
+                auth: Default::default(),
+                path: None,
+                scripts: RequestScripts {
+                    pre_request: "print(0)".into(),
+                    post_response: "print(2)".into(),
+                },
+            }],
+            ..AppData::default()
+        };
+        assert_eq!(
+            scripts_for(&app, Some(0), &saved, Phase::PreRequest),
+            vec![
+                ("Collection pre-request script".into(), "print(0)".into()),
+                ("Pre-request script".into(), "print(1)".into()),
+            ]
+        );
+        assert_eq!(
+            scripts_for(&app, Some(0), &saved, Phase::PostResponse),
+            vec![("Collection post-response script".into(), "print(2)".into())]
+        );
+        assert_eq!(scripts_for(&app, None, &saved, Phase::PostResponse), vec![]);
+    }
+
+    #[test]
+    fn apply_changes_sets_adds_and_unsets() {
+        let mut env = Environment::new("dev");
+        env.is_active = true;
+        env.variables.push(EnvVariable::new("token", "initial"));
+        env.variables.push(EnvVariable {
+            current_value: "old".into(),
+            secret: true,
+            ..EnvVariable::new("added", "")
+        });
+        let mut app = AppData {
+            environments: vec![env],
+            ..AppData::default()
+        };
+        let change = |name: &str, value: Option<&str>| VarChange {
+            target: VarTarget::Environment,
+            name: name.into(),
+            value: value.map(str::to_string),
+        };
+        apply_changes(
+            &mut app,
+            None,
+            &[
+                change("token", Some("t2")),
+                change("new", Some("n")),
+                change("added", None),
+                VarChange {
+                    target: VarTarget::Collection,
+                    ..change("ignored", Some("x"))
+                },
+            ],
+        );
+        let vars = &app.environments[0].variables;
+        let keys: Vec<_> = vars
+            .iter()
+            .map(|v| (v.key.as_str(), v.effective_value()))
+            .collect();
+        assert_eq!(keys, vec![("token", "t2"), ("added", ""), ("new", "n")]);
+        assert_eq!(vars[0].initial_value, "initial");
+        // Unsetting keeps the row, so a secret stays a secret.
+        assert!(vars[1].secret);
+
+        apply_changes(&mut app, None, &[change("token", None)]);
+        assert_eq!(
+            app.environments[0].variables[0].effective_value(),
+            "initial"
+        );
+    }
+
+    #[test]
+    fn the_examples_in_the_docs_run() {
+        let mut vars = vars();
+        if let Some(env) = &mut vars.environment {
+            env.push(EnvVariable::new("api_secret", "s3cret"));
+        }
+        let pre_example = r#"
+            let now = unix_time();
+            req.set_header("X-Timestamp", now);
+            req.set_header("X-Signature", hmac_sha256(env.get("api_secret"), `${req.method} ${req.url} ${now}`));
+        "#;
+        let run = run_scripts(
+            Phase::PreRequest,
+            &[("Pre-request script".into(), pre_example.into())],
+            request(),
+            None,
+            vars.clone(),
+        );
+        assert!(!run.failed(), "{:?}", run.report.errors);
+        assert_eq!(run.request.headers.len(), 3);
+
+        let post_example = r#"
+            let body = res.json();
+            test("status is 200", res.status == 200);
+            test("returns a token", || assert(body.token != (), "no token in the body"));
+            env.set("token", body.token);
+        "#;
+        let run = run_scripts(
+            Phase::PostResponse,
+            &[("Post-response script".into(), post_example.into())],
+            request(),
+            Some(&response(200, r#"{"token": "t"}"#)),
+            vars,
+        );
+        assert!(!run.failed(), "{:?}", run.report.errors);
+        assert!(run.report.tests.iter().all(|t| t.error.is_none()));
+        assert_eq!(run.vars.get(VarTarget::Environment, "token"), Some("t"));
+    }
+
+    #[test]
+    fn helpers_work() {
+        let run = pre(r#"
+            assert_eq(hmac_sha256("Jefe", "what do ya want for nothing?"),
+                "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843");
+            assert_eq(base64_decode(base64_encode("user:pass")), "user:pass");
+            assert_eq(uuid().len(), 36);
+            assert(unix_time() > 1700000000);
+            assert_eq(parse_json(to_json(#{ a: 1 })).a, 1);
+        "#);
+        assert!(!run.failed(), "{:?}", run.report.errors);
+    }
+}
