@@ -105,11 +105,13 @@ fn fill(text: &str, scope: Option<&Environment>) -> String {
 fn prepare(request: &RequestState, auth: &AuthConfig, scope: Option<&Environment>) -> Prepared {
     let url = resolve_path_params(&request.url, &request.path_params)
         .unwrap_or_else(|_| request.url.clone());
-    let url = fill(&url, scope);
     // Same merge as sending: the params table wins over the URL's query,
-    // and URL-only params are kept. The URL's pairs are decoded first and
-    // everything is encoded the way sending does (reqwest's `query`).
+    // and URL-only params are kept. The URL's pairs are split off and
+    // decoded before variables are filled in (so a variable's `+` stays a
+    // `+`), and everything is encoded the way sending does (reqwest's
+    // `query`).
     let (base, url_params) = split_url(&url);
+    let base = fill(&base, scope);
     let url_params: Vec<(String, String)> = url_params
         .into_iter()
         .map(|(k, v)| (percent_decode(&k), percent_decode(&v)))
@@ -120,23 +122,24 @@ fn prepare(request: &RequestState, auth: &AuthConfig, scope: Option<&Environment
         if key.is_empty() {
             continue;
         }
-        let key = fill(key, scope);
         let value = if value.is_empty() {
-            let plain = percent_decode(&key);
+            let plain = percent_decode(key);
             url_params
                 .iter()
                 .find(|(k, _)| *k == plain)
-                .map(|(_, v)| v.clone())
+                .map(|(_, v)| fill(v, scope))
                 .unwrap_or_default()
         } else {
             fill(value, scope)
         };
+        let key = fill(key, scope);
         seen.push(percent_decode(&key));
         query.push((form_encode(&key), form_encode(&value)));
     }
     for (key, value) in url_params {
+        let key = fill(&key, scope);
         if !key.is_empty() && !seen.contains(&key) {
-            query.push((form_encode(&key), form_encode(&value)));
+            query.push((form_encode(&key), form_encode(&fill(&value, scope))));
         }
     }
 
@@ -550,6 +553,18 @@ mod tests {
         assert_eq!(back.url, "https://x.dev/users?page=2");
         assert_eq!(back.auth.bearer_token, "t0k");
         assert_eq!(back.body.raw_content, r#"{"name":"it's Ana"}"#);
+    }
+
+    #[test]
+    fn a_variable_in_the_url_query_keeps_its_plus() {
+        let mut req = RequestState::new(HttpMethod::GET);
+        req.url = "{{base}}/s?sig={{sig}}".into();
+        let scope = env(&[("base", "https://x.dev"), ("sig", "a+b=")]);
+        let text = snippet(&req, &req.auth, Some(&scope), SnippetLanguage::Curl);
+        assert!(
+            text.starts_with("curl 'https://x.dev/s?sig=a%2Bb%3D'"),
+            "{text}"
+        );
     }
 
     #[test]
