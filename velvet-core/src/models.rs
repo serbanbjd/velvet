@@ -1074,18 +1074,24 @@ impl Workspace {
 fn normalize_request_url_params(mut request: RequestState) -> RequestState {
     let (base, url_params) = split_url(&request.url);
 
-    // Fill in empty req.params values and append URL-only keys.
+    // Fill in empty req.params values and append URL-only keys. Keys match
+    // decoded, like sending does: the table may hold `filter[s]` (a curl
+    // import) for the URL's `filter%5Bs%5D`. The URL's pairs are in URL
+    // form and the table holds them decoded, since sending encodes it.
     for (url_key, url_val) in &url_params {
+        let plain_key = percent_decode(url_key);
         if let Some(param) = request
             .params
             .iter_mut()
-            .find(|p| p.enabled && p.key == *url_key)
+            .find(|p| p.enabled && percent_decode(&p.key) == plain_key)
         {
             if param.value.is_empty() {
-                param.value = url_val.clone();
+                param.value = percent_decode(url_val);
             }
         } else {
-            request.params.push(KeyValue::new(url_key, url_val));
+            request
+                .params
+                .push(KeyValue::new(plain_key, percent_decode(url_val)));
         }
     }
 
@@ -1618,6 +1624,17 @@ mod tests {
             selected_collection_index: None,
             focus_variable: None,
         }
+    }
+
+    #[test]
+    fn opening_a_curl_import_keeps_one_param_per_encoded_key() {
+        let req =
+            crate::curl::parse_curl("curl 'https://x.dev/s?filter%5Bstatus%5D=active'").unwrap();
+        let opened = normalize_request_url_params(req);
+        assert_eq!(
+            opened.params,
+            vec![("filter[status]".to_string(), "active".to_string())]
+        );
     }
 
     #[test]
