@@ -329,6 +329,7 @@ pub async fn send_request(
                 headers,
                 headers_ms,
                 http_version,
+                serial: ResponseData::next_serial(),
                 ..response_from_bytes(status, status_text, content_type, bytes, time_ms)
             })
         }
