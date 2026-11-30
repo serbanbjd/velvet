@@ -2,40 +2,14 @@ use crate::components::empty_state::EmptyState;
 use crate::components::test_results::TestResults;
 use crate::engine::models::{media_type, Workspace};
 use crate::icons::*;
+use crate::json_highlight::{match_id, render};
 use crate::theme;
 use dioxus::document::eval;
 use dioxus::prelude::*;
 
-pub fn highlight_json(json: &str) -> String {
-    static RE_STRING: once_cell::sync::Lazy<regex::Regex> =
-        once_cell::sync::Lazy::new(|| regex::Regex::new(r#"(".*?")\s*:"#).unwrap());
-    static RE_VAL: once_cell::sync::Lazy<regex::Regex> =
-        once_cell::sync::Lazy::new(|| regex::Regex::new(r#":\s*(".*?")"#).unwrap());
-    static RE_NUM: once_cell::sync::Lazy<regex::Regex> =
-        once_cell::sync::Lazy::new(|| regex::Regex::new(r#":\s*([0-9.]+)"#).unwrap());
-    static RE_BOOL: once_cell::sync::Lazy<regex::Regex> =
-        once_cell::sync::Lazy::new(|| regex::Regex::new(r#":\s*(true|false|null)"#).unwrap());
-
-    let escaped_json = html_escape::encode_text(json).into_owned();
-
-    let res = RE_STRING
-        .replace_all(&escaped_json, r#"<span class="text-sky-300">$1</span>:"#)
-        .to_string();
-    let res = RE_VAL
-        .replace_all(&res, r#": <span class="text-emerald-400">$1</span>"#)
-        .to_string();
-    let res = RE_NUM
-        .replace_all(&res, r#": <span class="text-amber-400">$1</span>"#)
-        .to_string();
-    let res = RE_BOOL
-        .replace_all(&res, r#": <span class="text-accent-ink">$1</span>"#)
-        .to_string();
-    res
-}
-
 /// Splits already-escaped (and possibly highlighted) HTML into lines with a
-/// line-number gutter. Highlight spans never cross a line break: JSON
-/// strings can't hold a raw newline, and the patterns don't match one.
+/// line-number gutter. Highlight spans and search marks never cross a line
+/// break (see [`crate::json_highlight`]).
 pub fn with_line_numbers(html: &str) -> String {
     let lines: Vec<&str> = html.split('\n').collect();
     let digits = lines.len().to_string().len().max(2);
@@ -66,6 +40,10 @@ pub fn ResponseViewer(on_resize: EventHandler<MouseEvent>) -> Element {
     drop(ws_read);
     let mut active_mode = use_signal(|| "Pretty");
     let mut search_query = use_signal(String::new);
+    // Which search match is current, for Enter / Shift+Enter.
+    let mut current_match = use_signal(|| 0usize);
+    // The match count of the last render, for the search box's key handler.
+    let match_count = use_hook(|| std::rc::Rc::new(std::cell::Cell::new(0usize)));
     let mut is_copied = use_signal(|| false);
 
     let response = selected_tab
@@ -120,6 +98,25 @@ pub fn ResponseViewer(on_resize: EventHandler<MouseEvent>) -> Element {
         "Tests" if !has_tests => "Pretty",
         picked => picked,
     };
+    // The body as highlighted HTML with search marks, for Pretty and Raw.
+    let body_view = response
+        .as_ref()
+        .filter(|_| matches!(mode, "Pretty" | "Raw"))
+        .map(|res| {
+            let pretty = (mode == "Pretty")
+                .then(|| serde_json::from_str::<serde_json::Value>(&res.body).ok())
+                .flatten()
+                .and_then(|json| serde_json::to_string_pretty(&json).ok());
+            let text = pretty.as_deref().unwrap_or(&res.body);
+            render(
+                text,
+                mode == "Pretty",
+                &search_query.read(),
+                *current_match.read(),
+            )
+        });
+    let count = body_view.as_ref().map(|(_, n)| *n).unwrap_or(0);
+    match_count.set(count);
     let is_loading = selected_tab
         .as_ref()
         .map(|t| t.request.is_loading)
@@ -163,7 +160,35 @@ pub fn ResponseViewer(on_resize: EventHandler<MouseEvent>) -> Element {
                                 class: "w-40 bg-canvas border border-edge text-slate-200 placeholder:text-slate-500 rounded-md pl-8 pr-2 py-1.5 text-xs outline-none transition-colors focus:border-accent focus:ring-2 focus:ring-accent/20",
                                 placeholder: "Search",
                                 value: "{search_query}",
-                                oninput: move |evt| search_query.set(evt.value())
+                                oninput: move |evt| {
+                                    search_query.set(evt.value());
+                                    current_match.set(0);
+                                    scroll_to_match(0);
+                                },
+                                onkeydown: move |evt| {
+                                    let count = match_count.get();
+                                    if evt.key() == Key::Enter && count > 0 {
+                                        let current = *current_match.peek();
+                                        let next = if evt.modifiers().shift() {
+                                            (current + count - 1) % count
+                                        } else {
+                                            (current + 1) % count
+                                        };
+                                        current_match.set(next);
+                                        scroll_to_match(next);
+                                    }
+                                },
+                            }
+                        }
+                        if !search_query.read().is_empty() && matches!(mode, "Pretty" | "Raw") {
+                            span {
+                                class: "text-xs tabular-nums text-slate-500 whitespace-nowrap",
+                                title: "Enter: next match, Shift+Enter: previous",
+                                if count == 0 {
+                                    "No matches"
+                                } else {
+                                    "{(*current_match.read()).min(count - 1) + 1} of {count}"
+                                }
                             }
                         }
                         div { class: theme::SEGMENTED,
@@ -252,29 +277,10 @@ pub fn ResponseViewer(on_resize: EventHandler<MouseEvent>) -> Element {
                     }
                 } else if let Some(res) = &response {
                     match mode {
-                        "Pretty" => {
-                            let body_text = &res.body;
-                            let display_text = if let Ok(json) = serde_json::from_str::<serde_json::Value>(body_text) {
-                                serde_json::to_string_pretty(&json).unwrap_or_else(|_| body_text.clone())
-                            } else {
-                                body_text.clone()
-                            };
-                            let q = search_query.read().clone();
-                            let final_html = if !q.is_empty() && display_text.contains(&q) {
-                                let safe_q = html_escape::encode_text(&q).into_owned();
-                                let escaped_body = highlight_json(&display_text);
-                                escaped_body.replace(&safe_q, &format!("<mark class=\"bg-amber-400/40 text-white rounded-sm\">{}</mark>", safe_q))
-                            } else {
-                                highlight_json(&display_text)
-                            };
-
+                        "Pretty" | "Raw" => {
+                            let html = body_view.as_ref().map(|(html, _)| with_line_numbers(html)).unwrap_or_default();
                             rsx! {
-                                div { class: "py-3 pr-5", dangerous_inner_html: "{with_line_numbers(&final_html)}" }
-                            }
-                        },
-                        "Raw" => {
-                            rsx! {
-                                div { class: "py-3 pr-5", dangerous_inner_html: "{with_line_numbers(&html_escape::encode_text(&res.body))}" }
+                                div { class: "py-3 pr-5", dangerous_inner_html: "{html}" }
                             }
                         },
                         "Preview" => {
@@ -298,6 +304,14 @@ pub fn ResponseViewer(on_resize: EventHandler<MouseEvent>) -> Element {
             }
         }
     }
+}
+
+/// Scrolls the response pane to search match `index`, once it is drawn.
+fn scroll_to_match(index: usize) {
+    let _ = eval(&format!(
+        "requestAnimationFrame(() => {{ const m = document.getElementById('{}'); if (m) m.scrollIntoView({{ block: 'center' }}); }});",
+        match_id(index)
+    ));
 }
 
 #[cfg(test)]

@@ -9,6 +9,7 @@ mod components;
 // The engine lives in its own crate; `crate::engine::...` paths resolve here.
 use velvet_core as engine;
 mod icons;
+mod json_highlight;
 mod links;
 mod live_control;
 mod theme;
