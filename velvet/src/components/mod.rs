@@ -46,4 +46,4 @@ pub mod variable_table;
 pub mod workbench;
 pub mod workspace_switcher;
 
-pub use network_settings::NetworkError;
+pub use network_settings::{NetworkError, UpdateAvailable};

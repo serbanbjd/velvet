@@ -66,6 +66,10 @@ What changed in each Velvet release. Downloads for every version are on the
 - **Keyboard shortcuts.** Cmd/Ctrl+Enter sends, Cmd/Ctrl+T opens a new
   request, Cmd/Ctrl+L jumps to the URL, alongside Cmd/Ctrl+S to save and
   Cmd/Ctrl+W to close a tab (all in the Request and Window menus).
+- **Update check.** At launch Velvet asks GitHub for the latest release
+  and, when there's a newer one, says so at the top of the gear menu (with
+  a dot on the gear). Turn it off with "Check for updates when Velvet
+  starts" at the bottom of that menu.
 
 ### Improved
 
