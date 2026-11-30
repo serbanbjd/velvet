@@ -59,6 +59,9 @@ What changed in each Velvet release. Downloads for every version are on the
 
 ### Improved
 
+- Collection files and OpenAPI YAML are read and written with
+  `serde_norway`, a maintained fork of the archived `serde_yaml`. The file
+  format is unchanged.
 - **Large responses no longer freeze the window.** Formatting is done once
   per response instead of on every keystroke, and bodies over 256 KB show
   their start with "Show all" and "Save to file".
