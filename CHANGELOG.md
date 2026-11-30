@@ -29,6 +29,11 @@ What changed in each Velvet release. Downloads for every version are on the
   Rhai scripts and tests run; results print after the response.
 - **Save a response body to a file**, including images and other binary
   responses.
+- **Turn rows on and off.** Params, headers and form fields each have a
+  checkbox and a description. A row that is off stays in the table but
+  isn't sent, so you can keep a debug header around without deleting it.
+  Postman, Insomnia and Bruno imports keep their turned-off rows, and
+  collection files save them with `enabled: false`.
 
 ### Improved
 

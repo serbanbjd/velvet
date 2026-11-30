@@ -2,8 +2,8 @@
 //! saves for a request.
 
 use crate::engine::models::{
-    build_url_with_params, split_url, sync_path_params, ApiKeyLocation, AuthConfig, AuthType,
-    BodyType, HttpMethod, MultipartField, RequestBody, RequestState,
+    build_url_with_params, rows, split_url, sync_path_params, ApiKeyLocation, AuthConfig, AuthType,
+    BodyType, HttpMethod, KeyValue, MultipartField, RequestBody, RequestState,
 };
 use anyhow::{anyhow, bail, Context, Result};
 use clap::Args;
@@ -93,8 +93,10 @@ pub fn parse_method(s: &str) -> Result<HttpMethod> {
     })
 }
 
-pub fn has_header(headers: &[(String, String)], name: &str) -> bool {
-    headers.iter().any(|(k, _)| k.eq_ignore_ascii_case(name))
+pub fn has_header(headers: &[KeyValue], name: &str) -> bool {
+    headers
+        .iter()
+        .any(|h| h.enabled && h.key.eq_ignore_ascii_case(name))
 }
 
 impl RequestArgs {
@@ -107,7 +109,7 @@ impl RequestArgs {
             params.push(key_value(q, "--query")?);
         }
         request.url = build_url_with_params(&base, &params);
-        request.params = params;
+        request.params = rows(params);
 
         let given: Vec<(String, String)> = self
             .path_params
@@ -130,9 +132,7 @@ impl RequestArgs {
             let (k, v) = h
                 .split_once(':')
                 .ok_or_else(|| anyhow!("header '{}' must look like 'Name: value'", h))?;
-            request
-                .headers
-                .push((k.trim().to_string(), v.trim().to_string()));
+            request.headers.push(KeyValue::new(k.trim(), v.trim()));
         }
 
         request.body = self.build_body(&mut request.headers)?;
@@ -140,7 +140,7 @@ impl RequestArgs {
         Ok(request)
     }
 
-    fn build_body(&self, headers: &mut Vec<(String, String)>) -> Result<RequestBody> {
+    fn build_body(&self, headers: &mut Vec<KeyValue>) -> Result<RequestBody> {
         let mut body = RequestBody::default();
         if let Some(json) = &self.json_body {
             // Bodies with {{variables}} are only valid JSON after resolution.
@@ -151,7 +151,7 @@ impl RequestArgs {
             body.body_type = BodyType::Raw;
             body.raw_content = json.clone();
             if !has_header(headers, "content-type") {
-                headers.push(("Content-Type".to_string(), "application/json".to_string()));
+                headers.push(KeyValue::new("Content-Type", "application/json"));
             }
         } else if let Some(text) = &self.body {
             body.body_type = BodyType::Raw;
@@ -165,7 +165,7 @@ impl RequestArgs {
             body.url_encoded_fields = self
                 .form
                 .iter()
-                .map(|f| key_value(f, "--form"))
+                .map(|f| key_value(f, "--form").map(KeyValue::from))
                 .collect::<Result<_>>()?;
         } else if !self.multipart.is_empty() {
             body.body_type = BodyType::Multipart;
@@ -179,6 +179,8 @@ impl RequestArgs {
                     key,
                     value,
                     is_file,
+                    enabled: true,
+                    description: String::new(),
                 });
             }
         }
@@ -228,10 +230,7 @@ mod tests {
     fn merges_url_query_with_query_flags() {
         let r = build(&["--url", "{{base_url}}/users?page=1", "-q", "limit=10"]).unwrap();
         assert_eq!(r.url, "{{base_url}}/users?page=1&limit=10");
-        assert_eq!(
-            r.params,
-            vec![("page".into(), "1".into()), ("limit".into(), "10".into())]
-        );
+        assert_eq!(r.params, vec![("page", "1"), ("limit", "10")]);
         assert_eq!(r.method, HttpMethod::GET);
     }
 
@@ -296,7 +295,7 @@ mod tests {
             "me:{{pw}}",
         ])
         .unwrap();
-        assert_eq!(r.headers, vec![("X-Api-Key".into(), "{{key}}".into())]);
+        assert_eq!(r.headers, vec![("X-Api-Key", "{{key}}")]);
         assert_eq!(r.auth.auth_type, AuthType::Basic);
         assert_eq!(r.auth.basic_password, "{{pw}}");
     }

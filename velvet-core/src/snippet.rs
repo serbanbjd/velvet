@@ -9,7 +9,7 @@
 //! importing a cURL command, is [`crate::curl`].
 
 use crate::models::{
-    split_url, ApiKeyLocation, AuthConfig, AuthType, BodyType, Environment, RequestState,
+    split_url, ApiKeyLocation, AuthConfig, AuthType, BodyType, Environment, KeyValue, RequestState,
 };
 use crate::resolver::{resolve_path_params, resolve_variables};
 
@@ -101,6 +101,13 @@ fn fill(text: &str, scope: Option<&Environment>) -> String {
     }
 }
 
+/// The enabled rows, as `(key, value)`.
+fn on_rows(rows: &[KeyValue]) -> impl Iterator<Item = (&String, &String)> {
+    rows.iter()
+        .filter(|r| r.enabled)
+        .map(|r| (&r.key, &r.value))
+}
+
 fn prepare(request: &RequestState, auth: &AuthConfig, scope: Option<&Environment>) -> Prepared {
     let url = resolve_path_params(&request.url, &request.path_params)
         .unwrap_or_else(|_| request.url.clone());
@@ -109,7 +116,14 @@ fn prepare(request: &RequestState, auth: &AuthConfig, scope: Option<&Environment
     // and URL-only params are kept.
     let (base, url_params) = split_url(&url);
     let mut query: Vec<(String, String)> = Vec::new();
-    for (key, value) in &request.params {
+    // A row that is turned off isn't sent, even if the URL still has it.
+    let off: Vec<&str> = request
+        .params
+        .iter()
+        .filter(|p| !p.enabled)
+        .map(|p| p.key.as_str())
+        .collect();
+    for (key, value) in on_rows(&request.params) {
         if key.is_empty() {
             continue;
         }
@@ -127,7 +141,8 @@ fn prepare(request: &RequestState, auth: &AuthConfig, scope: Option<&Environment
         query.push((form_encode(&fill(key, scope)), form_encode(&value)));
     }
     for (key, value) in url_params {
-        if !key.is_empty() && !query.iter().any(|(k, _)| *k == key) {
+        if !key.is_empty() && !off.contains(&key.as_str()) && !query.iter().any(|(k, _)| *k == key)
+        {
             query.push((key, value));
         }
     }
@@ -163,7 +178,7 @@ fn prepare(request: &RequestState, auth: &AuthConfig, scope: Option<&Environment
         request.body.body_type,
         BodyType::Multipart | BodyType::UrlEncoded
     );
-    for (key, value) in &request.headers {
+    for (key, value) in on_rows(&request.headers) {
         if key.trim().is_empty()
             || auth.overrides_header(key)
             || (form_body && key.eq_ignore_ascii_case("content-type"))
@@ -181,7 +196,8 @@ fn prepare(request: &RequestState, auth: &AuthConfig, scope: Option<&Environment
                 .body
                 .url_encoded_fields
                 .iter()
-                .filter(|(k, _)| !k.is_empty())
+                .filter(|r| r.enabled && !r.key.is_empty())
+                .map(|r| (&r.key, &r.value))
                 .map(|(k, v)| (fill(k, scope), fill(v, scope)))
                 .collect(),
         ),
@@ -190,7 +206,7 @@ fn prepare(request: &RequestState, auth: &AuthConfig, scope: Option<&Environment
                 .body
                 .multipart_fields
                 .iter()
-                .filter(|f| !f.key.is_empty())
+                .filter(|f| f.enabled && !f.key.is_empty())
                 .map(|f| (fill(&f.key, scope), fill(&f.value, scope), f.is_file))
                 .collect(),
         ),
@@ -500,8 +516,8 @@ mod tests {
     fn json_post() -> RequestState {
         let mut req = RequestState::new(HttpMethod::POST);
         req.url = "{{base}}/users".into();
-        req.params = vec![("page".into(), "2".into())];
-        req.headers = vec![("Content-Type".into(), "application/json".into())];
+        req.params = vec![("page", "2").into()];
+        req.headers = vec![("Content-Type", "application/json").into()];
         req.body.body_type = BodyType::Raw;
         req.body.raw_content = r#"{"name":"it's {{who}}"}"#.into();
         req.auth = AuthConfig {
@@ -547,11 +563,15 @@ mod tests {
                 key: "file".into(),
                 value: "/tmp/a.png".into(),
                 is_file: true,
+                enabled: true,
+                description: String::new(),
             },
             MultipartField {
                 key: "note".into(),
                 value: "hi".into(),
                 is_file: false,
+                enabled: true,
+                description: String::new(),
             },
         ];
         let auth = AuthConfig::default();

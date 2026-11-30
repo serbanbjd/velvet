@@ -511,11 +511,171 @@ pub enum BodyType {
     Binary,
 }
 
+/// One row of a params, headers or form table. Turning a row off keeps it
+/// (with its description) without sending it.
+///
+/// Saved as a plain `["key", "value"]` pair while it is on and has no
+/// description, which is how every row was saved before rows could be
+/// turned off, so older files load and unchanged files don't change.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyValue {
+    pub key: String,
+    pub value: String,
+    pub enabled: bool,
+    pub description: String,
+}
+
+/// An empty row, turned on.
+impl Default for KeyValue {
+    fn default() -> Self {
+        Self::new("", "")
+    }
+}
+
+impl KeyValue {
+    /// An enabled row with no description.
+    pub fn new(key: impl Into<String>, value: impl Into<String>) -> Self {
+        Self {
+            key: key.into(),
+            value: value.into(),
+            enabled: true,
+            description: String::new(),
+        }
+    }
+
+    fn is_plain(&self) -> bool {
+        self.enabled && self.description.is_empty()
+    }
+}
+
+impl<K: Into<String>, V: Into<String>> From<(K, V)> for KeyValue {
+    fn from((key, value): (K, V)) -> Self {
+        Self::new(key, value)
+    }
+}
+
+/// A plain row (enabled, no description) equals its `(key, value)` pair,
+/// which keeps comparisons against literal tuples short.
+impl<K: AsRef<str>, V: AsRef<str>> PartialEq<(K, V)> for KeyValue {
+    fn eq(&self, (key, value): &(K, V)) -> bool {
+        self.is_plain() && self.key == key.as_ref() && self.value == value.as_ref()
+    }
+}
+
+/// The enabled rows of `rows` as `(key, value)` pairs, in order.
+pub fn enabled_pairs(rows: &[KeyValue]) -> Vec<(String, String)> {
+    rows.iter()
+        .filter(|r| r.enabled)
+        .map(|r| (r.key.clone(), r.value.clone()))
+        .collect()
+}
+
+/// `pairs` as enabled rows.
+pub fn rows(pairs: Vec<(String, String)>) -> Vec<KeyValue> {
+    pairs.into_iter().map(KeyValue::from).collect()
+}
+
+impl Serialize for KeyValue {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        if self.is_plain() {
+            return (&self.key, &self.value).serialize(serializer);
+        }
+        let mut row = serializer.serialize_struct("KeyValue", 4)?;
+        row.serialize_field("key", &self.key)?;
+        row.serialize_field("value", &self.value)?;
+        if !self.enabled {
+            row.serialize_field("enabled", &false)?;
+        }
+        if !self.description.is_empty() {
+            row.serialize_field("description", &self.description)?;
+        }
+        row.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for KeyValue {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Stored {
+            Pair(String, String),
+            Row {
+                key: String,
+                #[serde(default)]
+                value: String,
+                #[serde(default = "yes")]
+                enabled: bool,
+                #[serde(default)]
+                description: String,
+            },
+        }
+        fn yes() -> bool {
+            true
+        }
+        Ok(match Stored::deserialize(deserializer)? {
+            Stored::Pair(key, value) => KeyValue::new(key, value),
+            Stored::Row {
+                key,
+                value,
+                enabled,
+                description,
+            } => KeyValue {
+                key,
+                value,
+                enabled,
+                description,
+            },
+        })
+    }
+}
+
+/// The params table after the URL's query was edited to `from_url`: the
+/// enabled rows follow the URL (keeping the description of a row with the
+/// same key), and turned-off rows stay where they were.
+pub fn params_from_url(existing: &[KeyValue], from_url: Vec<(String, String)>) -> Vec<KeyValue> {
+    let mut enabled: Vec<&KeyValue> = existing.iter().filter(|r| r.enabled).collect();
+    let mut out: Vec<KeyValue> = from_url
+        .into_iter()
+        .map(|(key, value)| {
+            let description = enabled
+                .iter()
+                .position(|r| r.key == key)
+                .map(|i| enabled.remove(i).description.clone())
+                .unwrap_or_default();
+            KeyValue {
+                key,
+                value,
+                enabled: true,
+                description,
+            }
+        })
+        .collect();
+    for (i, row) in existing.iter().enumerate() {
+        if !row.enabled {
+            out.insert(i.min(out.len()), row.clone());
+        }
+    }
+    out
+}
+
+fn is_true(b: &bool) -> bool {
+    *b
+}
+
+fn yes() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MultipartField {
     pub key: String,
     pub value: String,
     pub is_file: bool,
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    pub enabled: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -523,7 +683,7 @@ pub struct RequestBody {
     pub body_type: BodyType,
     pub raw_content: String,
     pub multipart_fields: Vec<MultipartField>,
-    pub url_encoded_fields: Vec<(String, String)>,
+    pub url_encoded_fields: Vec<KeyValue>,
     pub binary_file_path: String,
 }
 
@@ -549,10 +709,10 @@ pub struct RequestState {
     pub method: HttpMethod,
     pub url: String,
     #[serde(default)]
-    pub params: Vec<(String, String)>,
+    pub params: Vec<KeyValue>,
     #[serde(default)]
     pub path_params: Vec<(String, String)>,
-    pub headers: Vec<(String, String)>,
+    pub headers: Vec<KeyValue>,
     #[serde(default)]
     pub body: RequestBody,
     pub auth: AuthConfig,
@@ -916,16 +1076,20 @@ fn normalize_request_url_params(mut request: RequestState) -> RequestState {
 
     // Fill in empty req.params values and append URL-only keys.
     for (url_key, url_val) in &url_params {
-        if let Some(param) = request.params.iter_mut().find(|(k, _)| k == url_key) {
-            if param.1.is_empty() {
-                param.1 = url_val.clone();
+        if let Some(param) = request
+            .params
+            .iter_mut()
+            .find(|p| p.enabled && p.key == *url_key)
+        {
+            if param.value.is_empty() {
+                param.value = url_val.clone();
             }
         } else {
-            request.params.push((url_key.clone(), url_val.clone()));
+            request.params.push(KeyValue::new(url_key, url_val));
         }
     }
 
-    request.url = build_url_with_params(&base, &request.params);
+    request.url = build_url_with_params(&base, &enabled_pairs(&request.params));
     request.path_params = sync_path_params(&request.url, &request.path_params);
     request
 }
@@ -1123,20 +1287,77 @@ pub fn build_url_with_params(base: &str, params: &[(String, String)]) -> String 
 #[cfg(test)]
 mod tests {
     #[test]
+    fn rows_save_as_pairs_unless_off_or_described() {
+        let plain = KeyValue::new("a", "1");
+        assert_eq!(serde_json::to_string(&plain).unwrap(), r#"["a","1"]"#);
+        let off = KeyValue {
+            enabled: false,
+            ..KeyValue::new("b", "2")
+        };
+        assert_eq!(
+            serde_json::to_string(&off).unwrap(),
+            r#"{"key":"b","value":"2","enabled":false}"#
+        );
+        let described = KeyValue {
+            description: "why".into(),
+            ..KeyValue::new("c", "3")
+        };
+        assert_eq!(
+            serde_json::to_string(&described).unwrap(),
+            r#"{"key":"c","value":"3","description":"why"}"#
+        );
+        // Files from before rows could be turned off hold plain pairs.
+        let rows: Vec<KeyValue> =
+            serde_json::from_str(r#"[["a","1"],{"key":"b","value":"2","enabled":false}]"#).unwrap();
+        assert_eq!(rows, vec![plain, off]);
+        let fresh: KeyValue = serde_json::from_str(r#"{"key":"d","value":""}"#).unwrap();
+        assert!(fresh.enabled);
+    }
+
+    #[test]
+    fn editing_the_url_keeps_rows_that_are_off_and_descriptions() {
+        let existing = vec![
+            KeyValue {
+                description: "page number".into(),
+                ..KeyValue::new("page", "1")
+            },
+            KeyValue {
+                enabled: false,
+                ..KeyValue::new("debug", "true")
+            },
+            KeyValue::new("sort", "asc"),
+        ];
+        let rows = params_from_url(
+            &existing,
+            vec![
+                ("page".to_string(), "2".to_string()),
+                ("limit".to_string(), "10".to_string()),
+            ],
+        );
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].key, "page");
+        assert_eq!(rows[0].value, "2");
+        assert_eq!(rows[0].description, "page number");
+        assert_eq!(rows[1].key, "debug");
+        assert!(!rows[1].enabled);
+        assert_eq!(rows[2], ("limit", "10"));
+    }
+
+    #[test]
     fn set_cookies_reads_set_cookie_headers() {
         let res = ResponseData {
             headers: vec![
-                ("content-type".into(), "text/plain".into()),
+                ("content-type".to_string(), "text/plain".to_string()),
                 (
-                    "set-cookie".into(),
-                    "sid=abc; Path=/; HttpOnly; Secure; SameSite=Lax".into(),
+                    "set-cookie".to_string(),
+                    "sid=abc; Path=/; HttpOnly; Secure; SameSite=Lax".to_string(),
                 ),
                 (
-                    "set-cookie".into(),
-                    "theme=dark; Domain=x.dev; Expires=Wed, 21 Oct 2026 07:28:00 GMT".into(),
+                    "set-cookie".to_string(),
+                    "theme=dark; Domain=x.dev; Expires=Wed, 21 Oct 2026 07:28:00 GMT".to_string(),
                 ),
-                ("set-cookie".into(), "ttl=1; Max-Age=60".into()),
-                ("set-cookie".into(), "not a cookie".into()),
+                ("set-cookie".to_string(), "ttl=1; Max-Age=60".to_string()),
+                ("set-cookie".to_string(), "not a cookie".to_string()),
             ],
             ..ResponseData::default()
         };
@@ -1439,7 +1660,7 @@ mod tests {
     fn response_headers_are_not_saved() {
         let response = ResponseData {
             status: 200,
-            headers: vec![("set-cookie".into(), "session=abc123".into())],
+            headers: vec![("set-cookie".to_string(), "session=abc123".to_string())],
             ..ResponseData::default()
         };
         let json = serde_json::to_string(&response).unwrap();

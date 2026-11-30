@@ -22,8 +22,8 @@ mod tree;
 use anyhow::{anyhow, bail, Context, Result};
 use clap::{Parser, Subcommand};
 use engine::models::{
-    ApiKeyLocation, AuthConfig, AuthType, CollectionItem, EnvVariable, Environment, RequestState,
-    ResponseData,
+    ApiKeyLocation, AuthConfig, AuthType, CollectionItem, EnvVariable, Environment, KeyValue,
+    RequestState, ResponseData,
 };
 use engine::pipeline::RunOutcome;
 use engine::{collection_files, collections};
@@ -697,9 +697,13 @@ fn run(cli: Cli) -> Result<i32> {
                 let (k, v) = q
                     .split_once('=')
                     .ok_or_else(|| anyhow!("--query '{}' must look like key=value", q))?;
-                match request.params.iter_mut().find(|(name, _)| name == k) {
-                    Some(entry) => entry.1 = v.to_string(),
-                    None => request.params.push((k.to_string(), v.to_string())),
+                // Giving a param on the command line also turns it on.
+                match request.params.iter_mut().find(|row| row.key == k) {
+                    Some(row) => {
+                        row.value = v.to_string();
+                        row.enabled = true;
+                    }
+                    None => request.params.push(KeyValue::new(k, v)),
                 }
             }
             let collection_vars = tree::collection_variables_for(ws.collections, &path);
@@ -1354,7 +1358,12 @@ fn final_url(request: &RequestState, env: Option<&Environment>) -> Option<String
     let (base, url_params) = engine::models::split_url(&resolved);
     let mut url = reqwest::Url::parse(&base).ok()?;
     let mut pairs: Vec<(String, String)> = Vec::new();
-    for (k, v) in &request.params {
+    for (k, v) in request
+        .params
+        .iter()
+        .filter(|p| p.enabled)
+        .map(|p| (&p.key, &p.value))
+    {
         if k.is_empty() {
             continue;
         }
@@ -1373,7 +1382,7 @@ fn final_url(request: &RequestState, env: Option<&Environment>) -> Option<String
         ));
     }
     for (k, v) in &url_params {
-        if !k.is_empty() && !request.params.iter().any(|(pk, _)| pk == k) {
+        if !k.is_empty() && !request.params.iter().any(|p| &p.key == k) {
             pairs.push((k.clone(), v.clone()));
         }
     }
@@ -1722,7 +1731,7 @@ mod tests {
         env.variables = vec![EnvVariable::new("host", "https://maps.example.com"), key];
         let mut request = RequestState::new(engine::models::HttpMethod::GET);
         request.url = "{{host}}/geocode/{{apiKey}}?key={{apiKey}}".to_string();
-        request.params = vec![("sig".to_string(), "{{apiKey}}".to_string())];
+        request.params = vec![("sig", "{{apiKey}}").into()];
 
         let url = final_url(&request, Some(&env)).unwrap();
         assert!(!url.contains("XYZ"), "{}", url);

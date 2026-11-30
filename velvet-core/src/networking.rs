@@ -1,6 +1,6 @@
 use crate::models::{
     is_text_body, media_type, split_url, ApiKeyLocation, AuthConfig, AuthType, BodyType,
-    ClientAuthMethod, Environment, HttpMethod, RequestBody, RequestState, ResponseData,
+    ClientAuthMethod, Environment, HttpMethod, KeyValue, RequestBody, RequestState, ResponseData,
 };
 use crate::network::Clients;
 use crate::resolver::{resolve_path_params, resolve_variables};
@@ -452,14 +452,23 @@ async fn build_request(
 /// one falls back to the URL's value, and URL-only params are appended so
 /// old saved requests keep working.
 fn query_params(
-    params: &[(String, String)],
+    params: &[KeyValue],
     url_params: &[(String, String)],
     active_env: Option<&Environment>,
 ) -> Result<Vec<(String, String)>, SendError> {
     let mut query = Vec::new();
-    let mut seen_keys: Vec<String> = Vec::new();
+    // A row that is turned off isn't sent, even if the URL still has it.
+    let mut seen_keys: Vec<String> = params
+        .iter()
+        .filter(|p| !p.enabled)
+        .map(|p| p.key.clone())
+        .collect();
 
-    for (k, v) in params {
+    for (k, v) in params
+        .iter()
+        .filter(|p| p.enabled)
+        .map(|p| (&p.key, &p.value))
+    {
         if k.is_empty() {
             continue;
         }
@@ -502,7 +511,12 @@ fn header_pairs(
     }
 
     let mut headers = Vec::new();
-    for (k, v) in &req.headers {
+    for (k, v) in req
+        .headers
+        .iter()
+        .filter(|h| h.enabled)
+        .map(|h| (&h.key, &h.value))
+    {
         let k_lower = k.to_lowercase();
         // reqwest sets the multipart boundary / form content type itself.
         if form_body && k_lower == "content-type" {
@@ -577,7 +591,7 @@ async fn apply_body(
     Ok(match body.body_type {
         BodyType::Multipart => {
             let mut form = reqwest::multipart::Form::new();
-            for field in &body.multipart_fields {
+            for field in body.multipart_fields.iter().filter(|f| f.enabled) {
                 let (key, value) = resolve_pair(&field.key, &field.value, active_env)?;
                 if field.is_file {
                     let bytes = read_body_file(&value).await?;
@@ -600,7 +614,8 @@ async fn apply_body(
             let fields = body
                 .url_encoded_fields
                 .iter()
-                .map(|(k, v)| resolve_pair(k, v, active_env))
+                .filter(|f| f.enabled)
+                .map(|f| resolve_pair(&f.key, &f.value, active_env))
                 .collect::<Result<Vec<_>, _>>()?;
             builder.form(&fields)
         }
@@ -771,6 +786,10 @@ mod tests {
             .contains("not valid JSON"));
     }
 
+    fn kv(items: &[(&str, &str)]) -> Vec<KeyValue> {
+        items.iter().map(|&pair| pair.into()).collect()
+    }
+
     fn pairs(items: &[(&str, &str)]) -> Vec<(String, String)> {
         items
             .iter()
@@ -781,7 +800,7 @@ mod tests {
     #[test]
     fn query_params_merge_table_and_url_query() {
         let env = env_with(&[("id", "42")]);
-        let params = pairs(&[("id", "{{id}}"), ("page", ""), ("", "ignored")]);
+        let params = kv(&[("id", "{{id}}"), ("page", ""), ("", "ignored")]);
         let url_params = pairs(&[("page", "2"), ("sort", "asc"), ("id", "1")]);
         let query = query_params(&params, &url_params, Some(&env)).unwrap();
         assert_eq!(
@@ -791,8 +810,22 @@ mod tests {
     }
 
     #[test]
+    fn rows_that_are_off_are_not_sent_even_from_the_url() {
+        let mut params = kv(&[("debug", "1"), ("page", "2")]);
+        params[0].enabled = false;
+        let url_params = pairs(&[("debug", "1"), ("page", "2")]);
+        let query = query_params(&params, &url_params, None).unwrap();
+        assert_eq!(query, pairs(&[("page", "2")]));
+
+        let mut req = RequestState::new(HttpMethod::GET);
+        req.headers = kv(&[("X-Off", "1"), ("X-On", "2")]);
+        req.headers[0].enabled = false;
+        assert_eq!(header_pairs(&req, None).unwrap(), pairs(&[("X-On", "2")]));
+    }
+
+    #[test]
     fn query_params_error_names_the_missing_variable() {
-        let params = pairs(&[("id", "{{nope}}")]);
+        let params = kv(&[("id", "{{nope}}")]);
         let err = query_params(&params, &[], None).unwrap_err();
         assert_eq!(
             err.to_string(),
@@ -803,7 +836,7 @@ mod tests {
     #[test]
     fn header_pairs_drop_headers_that_auth_and_form_bodies_set() {
         let mut req = RequestState::new(HttpMethod::POST);
-        req.headers = pairs(&[
+        req.headers = kv(&[
             ("Authorization", "Bearer old"),
             ("Content-Type", "text/plain"),
             ("X-Trace", "{{trace}}"),
@@ -819,8 +852,11 @@ mod tests {
     fn header_pairs_keep_authorization_without_auth_type() {
         let mut req = RequestState::new(HttpMethod::GET);
         req.auth.auth_type = AuthType::None;
-        req.headers = pairs(&[("Authorization", "Bearer mine")]);
-        assert_eq!(header_pairs(&req, None).unwrap(), req.headers);
+        req.headers = kv(&[("Authorization", "Bearer mine")]);
+        assert_eq!(
+            header_pairs(&req, None).unwrap(),
+            crate::models::enabled_pairs(&req.headers)
+        );
     }
 
     fn api_key_auth(location: ApiKeyLocation) -> AuthConfig {
@@ -839,7 +875,7 @@ mod tests {
         let env = env_with(&[("key_name", "X-API-Key"), ("key", "s3cret")]);
         let mut req = RequestState::new(HttpMethod::GET);
         req.url = "https://api.example.com/items?page=2".into();
-        req.headers = pairs(&[("x-api-key", "stale"), ("Authorization", "Bearer mine")]);
+        req.headers = kv(&[("x-api-key", "stale"), ("Authorization", "Bearer mine")]);
 
         req.auth = api_key_auth(ApiKeyLocation::Header);
         let built = build_request(&client, &req, Some(&env))
@@ -937,7 +973,7 @@ mod tests {
 
         let (url, server) = one_shot_server(reply, zero).await;
         req.url = url;
-        req.headers = pairs(&[("User-Agent", "mine/1.0")]);
+        req.headers = kv(&[("User-Agent", "mine/1.0")]);
         send_request(&clients_with_timeout(5), req, None)
             .await
             .unwrap();
@@ -1003,7 +1039,7 @@ mod tests {
 
     #[test]
     fn missing_variables_keep_their_names() {
-        let err = query_params(&pairs(&[("a", "{{x}}{{y}}")]), &[], None).unwrap_err();
+        let err = query_params(&kv(&[("a", "{{x}}{{y}}")]), &[], None).unwrap_err();
         assert_eq!(
             err,
             SendError::MissingVariables(vec!["x".into(), "y".into()])

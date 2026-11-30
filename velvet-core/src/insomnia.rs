@@ -1,6 +1,7 @@
 use crate::format::parse_json_or_yaml;
 use crate::models::{
-    BodyType, CollectionItem, Environment, HttpMethod, MultipartField, RequestBody, RequestState,
+    BodyType, CollectionItem, Environment, HttpMethod, KeyValue, MultipartField, RequestBody,
+    RequestState,
 };
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -233,19 +234,16 @@ fn rewrite_template_refs(text: &str, known: &HashSet<String>) -> String {
 
 fn rewrite_request_templates(req: &mut RequestState, known: &HashSet<String>) {
     req.url = rewrite_template_refs(&req.url, known);
-    for (_, v) in req.params.iter_mut() {
-        *v = rewrite_template_refs(v, known);
-    }
-    for (_, v) in req.headers.iter_mut() {
-        *v = rewrite_template_refs(v, known);
+    for row in req.params.iter_mut().chain(req.headers.iter_mut()) {
+        row.value = rewrite_template_refs(&row.value, known);
     }
     req.body.raw_content = rewrite_template_refs(&req.body.raw_content, known);
     req.body.binary_file_path = rewrite_template_refs(&req.body.binary_file_path, known);
     for field in req.body.multipart_fields.iter_mut() {
         field.value = rewrite_template_refs(&field.value, known);
     }
-    for (_, v) in req.body.url_encoded_fields.iter_mut() {
-        *v = rewrite_template_refs(v, known);
+    for row in req.body.url_encoded_fields.iter_mut() {
+        row.value = rewrite_template_refs(&row.value, known);
     }
 }
 
@@ -357,26 +355,16 @@ fn parse_request(request_val: &Value, name: &str) -> Option<RequestState> {
 
     if let Some(params) = request_val["parameters"].as_array() {
         for p in params {
-            if p["disabled"].as_bool() == Some(true) {
-                continue;
-            }
-            let key = p["name"].as_str().unwrap_or("").to_string();
-            let value = p["value"].as_str().unwrap_or("").to_string();
-            if !key.is_empty() {
-                req.params.push((key, value));
+            if let Some(row) = insomnia_row(p) {
+                req.params.push(row);
             }
         }
     }
 
     if let Some(headers) = request_val["headers"].as_array() {
         for h in headers {
-            if h["disabled"].as_bool() == Some(true) {
-                continue;
-            }
-            let key = h["name"].as_str().unwrap_or("").to_string();
-            let value = h["value"].as_str().unwrap_or("").to_string();
-            if !key.is_empty() {
-                req.headers.push((key, value));
+            if let Some(row) = insomnia_row(h) {
+                req.headers.push(row);
             }
         }
     }
@@ -390,6 +378,21 @@ fn parse_request(request_val: &Value, name: &str) -> Option<RequestState> {
     Some(req)
 }
 
+/// One Insomnia name/value row, turned-off rows included. Rows with no
+/// name are skipped.
+fn insomnia_row(row: &Value) -> Option<KeyValue> {
+    let key = row["name"].as_str().unwrap_or("").to_string();
+    if key.is_empty() {
+        return None;
+    }
+    Some(KeyValue {
+        key,
+        value: row["value"].as_str().unwrap_or("").to_string(),
+        enabled: row["disabled"].as_bool() != Some(true),
+        description: row["description"].as_str().unwrap_or("").to_string(),
+    })
+}
+
 fn parse_body(body_val: &Value) -> RequestBody {
     let mut body = RequestBody::default();
     match body_val["mimeType"].as_str().unwrap_or("") {
@@ -397,13 +400,8 @@ fn parse_body(body_val: &Value) -> RequestBody {
             body.body_type = BodyType::UrlEncoded;
             if let Some(fields) = body_val["params"].as_array() {
                 for f in fields {
-                    if f["disabled"].as_bool() == Some(true) {
-                        continue;
-                    }
-                    let key = f["name"].as_str().unwrap_or("").to_string();
-                    let value = f["value"].as_str().unwrap_or("").to_string();
-                    if !key.is_empty() {
-                        body.url_encoded_fields.push((key, value));
+                    if let Some(row) = insomnia_row(f) {
+                        body.url_encoded_fields.push(row);
                     }
                 }
             }
@@ -412,17 +410,19 @@ fn parse_body(body_val: &Value) -> RequestBody {
             body.body_type = BodyType::Multipart;
             if let Some(fields) = body_val["params"].as_array() {
                 for f in fields {
-                    if f["disabled"].as_bool() == Some(true) {
-                        continue;
-                    }
-                    let key = f["name"].as_str().unwrap_or("").to_string();
-                    let value = f["value"].as_str().unwrap_or("").to_string();
-                    let is_file = f["type"].as_str() == Some("file") || f["fileName"].is_string();
-                    if !key.is_empty() {
+                    if let Some(row) = insomnia_row(f) {
+                        let is_file =
+                            f["type"].as_str() == Some("file") || f["fileName"].is_string();
+                        let value = match (is_file, f["fileName"].as_str()) {
+                            (true, Some(file)) if row.value.is_empty() => file.to_string(),
+                            _ => row.value,
+                        };
                         body.multipart_fields.push(MultipartField {
-                            key,
+                            key: row.key,
                             value,
                             is_file,
+                            enabled: row.enabled,
+                            description: row.description,
                         });
                     }
                 }
@@ -571,7 +571,7 @@ mod tests {
                     assert_eq!(req.url, "{baseUrl}/auth/token");
                     assert_eq!(req.body.body_type, BodyType::Raw);
                     assert!(req.body.raw_content.contains("username"));
-                    assert!(req.headers.iter().any(|(k, _)| k == "Content-Type"));
+                    assert!(req.headers.iter().any(|r| r.key == "Content-Type"));
                 } else {
                     panic!("expected Request");
                 }
@@ -582,8 +582,11 @@ mod tests {
             if let CollectionItem::Request(req_name, req) = &items[1] {
                 assert_eq!(req_name, "List items");
                 assert_eq!(req.url, "{baseUrl}/items");
-                assert!(req.params.iter().any(|(k, v)| k == "page" && v == "1"));
-                assert!(req.params.iter().any(|(k, v)| k == "size" && v == "20"));
+                assert!(req.params.iter().any(|r| r.key == "page" && r.value == "1"));
+                assert!(req
+                    .params
+                    .iter()
+                    .any(|r| r.key == "size" && r.value == "20"));
             } else {
                 panic!("expected Request 'List items'");
             }
@@ -684,7 +687,7 @@ mod tests {
     }
 
     #[test]
-    fn test_disabled_header_and_param_skipped() {
+    fn test_disabled_header_and_param_kept_off() {
         let content = r#"{
           "_type": "export",
           "__export_format": 4,
@@ -711,10 +714,12 @@ mod tests {
         let (result, _environments) = parse_insomnia(content).unwrap();
         if let CollectionItem::Folder { items, .. } = result {
             if let CollectionItem::Request(_, req) = &items[0] {
-                assert_eq!(req.headers.len(), 1);
-                assert_eq!(req.headers[0].0, "X-Active");
-                assert_eq!(req.params.len(), 1);
-                assert_eq!(req.params[0].0, "active");
+                assert_eq!(req.headers.len(), 2);
+                assert_eq!(req.headers[0].key, "X-Active");
+                assert!(!req.headers[1].enabled);
+                assert_eq!(req.params.len(), 2);
+                assert_eq!(req.params[0].key, "active");
+                assert!(!req.params[1].enabled);
             } else {
                 panic!("expected Request");
             }
@@ -812,7 +817,7 @@ collection:
                     assert_eq!(req.url, "{base_url}/auth/token");
                     assert_eq!(req.body.body_type, BodyType::Raw);
                     assert!(req.body.raw_content.contains("username"));
-                    assert!(req.headers.iter().any(|(k, _)| k == "Content-Type"));
+                    assert!(req.headers.iter().any(|r| r.key == "Content-Type"));
                 } else {
                     panic!("expected Request");
                 }
@@ -823,9 +828,13 @@ collection:
             if let CollectionItem::Request(req_name, req) = &items[1] {
                 assert_eq!(req_name, "List items");
                 assert_eq!(req.url, "{base_url}/items");
-                assert_eq!(req.params.len(), 2);
-                assert!(req.params.iter().any(|(k, v)| k == "page" && v == "1"));
-                assert!(req.params.iter().any(|(k, v)| k == "size" && v == "20"));
+                assert_eq!(req.params.len(), 3);
+                assert!(req.params.iter().any(|r| r.key == "hidden" && !r.enabled));
+                assert!(req.params.iter().any(|r| r.key == "page" && r.value == "1"));
+                assert!(req
+                    .params
+                    .iter()
+                    .any(|r| r.key == "size" && r.value == "20"));
             } else {
                 panic!("expected Request 'List items'");
             }

@@ -1,6 +1,6 @@
 use crate::components::workbench::update_active;
 use crate::engine::curl::{looks_like_curl, parse_curl};
-use crate::engine::models::{split_url, sync_path_params, HttpMethod, Workspace};
+use crate::engine::models::{params_from_url, split_url, sync_path_params, HttpMethod, Workspace};
 use crate::engine::snippet::SnippetLanguage;
 use crate::icons::*;
 use crate::theme;
@@ -116,7 +116,7 @@ pub fn UrlBar(
                             update_active(workspace, |t| {
                                 t.request.path_params = sync_path_params(&new_url, &t.request.path_params);
                                 t.request.url = new_url;
-                                t.request.params = new_params;
+                                t.request.params = params_from_url(&t.request.params, new_params);
                             });
                             sync_url_overlay(tab_id);
                         },

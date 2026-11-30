@@ -135,8 +135,8 @@ pub fn parse_openapi(content: &str, source_url: Option<String>) -> Result<Collec
                     // as `name=` on every run.
                     let skip_empty = !required && example.is_empty();
                     match location {
-                        "query" if !skip_empty => request.params.push((name, example)),
-                        "header" if !skip_empty => request.headers.push((name, example)),
+                        "query" if !skip_empty => request.params.push((name, example).into()),
+                        "header" if !skip_empty => request.headers.push((name, example).into()),
                         "formData" => {
                             let is_file = param["type"].as_str() == Some("file");
                             form_data.push((name, example, is_file));
@@ -159,9 +159,7 @@ pub fn parse_openapi(content: &str, source_url: Option<String>) -> Result<Collec
                             if let Some(media_type) = content_obj.get(ct) {
                                 request.body = extract_body_from_media_type(ct, media_type, &v);
                                 if request.body.body_type != BodyType::None {
-                                    request
-                                        .headers
-                                        .push(("Content-Type".to_string(), ct.to_string()));
+                                    request.headers.push(("Content-Type", ct).into());
                                     break;
                                 }
                             }
@@ -174,9 +172,7 @@ pub fn parse_openapi(content: &str, source_url: Option<String>) -> Result<Collec
                     request.body.raw_content =
                         extract_raw_body_from_schema(schema, &v).unwrap_or_default();
                     if !request.body.raw_content.is_empty() {
-                        request
-                            .headers
-                            .push(("Content-Type".to_string(), ct.to_string()));
+                        request.headers.push(("Content-Type", ct).into());
                     }
                 } else if !form_data.is_empty() {
                     // formData parameters → URL-encoded body
@@ -188,16 +184,18 @@ pub fn parse_openapi(content: &str, source_url: Option<String>) -> Result<Collec
                                 key: name,
                                 value: val,
                                 is_file,
+                                enabled: true,
+                                description: String::new(),
                             });
                         }
                     } else {
                         request.body.body_type = BodyType::UrlEncoded;
-                        request.body.url_encoded_fields =
-                            form_data.into_iter().map(|(n, v, _)| (n, v)).collect();
+                        request.body.url_encoded_fields = form_data
+                            .into_iter()
+                            .map(|(n, v, _)| (n, v).into())
+                            .collect();
                     }
-                    request
-                        .headers
-                        .push(("Content-Type".to_string(), ct.to_string()));
+                    request.headers.push(("Content-Type", ct).into());
                 }
 
                 // Tagged operations go in one folder per tag, the way the
@@ -501,7 +499,7 @@ fn extract_body_from_media_type(ct: &str, media_type: &Value, root: &Value) -> R
                                 "string".to_string()
                             }
                         });
-                    body.url_encoded_fields.push((name.clone(), example));
+                    body.url_encoded_fields.push((name.clone(), example).into());
                 }
             }
         }
@@ -535,6 +533,8 @@ fn extract_body_from_media_type(ct: &str, media_type: &Value, root: &Value) -> R
                         key: name.clone(),
                         value: example,
                         is_file,
+                        enabled: true,
+                        description: String::new(),
                     });
                 }
             }
@@ -898,17 +898,17 @@ mod tests {
                         .body
                         .url_encoded_fields
                         .iter()
-                        .find(|(k, _)| k == "username")
+                        .find(|r| r.key == "username")
                         .unwrap();
-                    assert_eq!(username_field.1, "user1");
+                    assert_eq!(username_field.value, "user1");
 
                     let password_field = request
                         .body
                         .url_encoded_fields
                         .iter()
-                        .find(|(k, _)| k == "password")
+                        .find(|r| r.key == "password")
                         .unwrap();
-                    assert_eq!(password_field.1, "pass");
+                    assert_eq!(password_field.value, "pass");
                 } else {
                     panic!("Expected Request item");
                 }
@@ -1014,7 +1014,7 @@ paths:
             if let CollectionItem::Folder { name, items, .. } = &items[0] {
                 assert_eq!(name, "widgets");
                 assert_eq!(items.len(), 2);
-                assert!(items.iter().any(|i| matches!(i, CollectionItem::Request(n, r) if n == "List widgets" && r.params.iter().any(|(k, v)| k == "page" && v == "1"))));
+                assert!(items.iter().any(|i| matches!(i, CollectionItem::Request(n, r) if n == "List widgets" && r.params.iter().any(|r| r.key == "page" && r.value == "1"))));
                 assert!(items.iter().any(|i| matches!(i, CollectionItem::Request(n, r) if n == "Create widget" && r.body.body_type == BodyType::Raw && r.body.raw_content.contains("Foo"))));
             } else {
                 panic!("Expected Folder 'widgets'");

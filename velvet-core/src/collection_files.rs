@@ -28,8 +28,8 @@
 //! (see [`keep_app_version`], or [`open`] for the folder's version).
 
 use crate::models::{
-    AuthConfig, BodyType, CollectionItem, EnvVariable, HttpMethod, MultipartField, RequestBody,
-    RequestScripts, RequestState, ResponseCapture,
+    AuthConfig, BodyType, CollectionItem, EnvVariable, HttpMethod, KeyValue, MultipartField,
+    RequestBody, RequestScripts, RequestState, ResponseCapture,
 };
 use once_cell::sync::Lazy;
 use serde::{Deserialize, Serialize};
@@ -862,6 +862,11 @@ struct Pair {
     name: String,
     #[serde(default)]
     value: String,
+    /// Written only for a row that is turned off.
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    enabled: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    description: String,
 }
 
 fn pairs(list: &[(String, String)]) -> Vec<Pair> {
@@ -869,12 +874,36 @@ fn pairs(list: &[(String, String)]) -> Vec<Pair> {
         .map(|(name, value)| Pair {
             name: name.clone(),
             value: value.clone(),
+            enabled: true,
+            description: String::new(),
         })
         .collect()
 }
 
 fn tuples(list: Vec<Pair>) -> Vec<(String, String)> {
     list.into_iter().map(|p| (p.name, p.value)).collect()
+}
+
+fn row_pairs(list: &[KeyValue]) -> Vec<Pair> {
+    list.iter()
+        .map(|row| Pair {
+            name: row.key.clone(),
+            value: row.value.clone(),
+            enabled: row.enabled,
+            description: row.description.clone(),
+        })
+        .collect()
+}
+
+fn pair_rows(list: Vec<Pair>) -> Vec<KeyValue> {
+    list.into_iter()
+        .map(|p| KeyValue {
+            key: p.name,
+            value: p.value,
+            enabled: p.enabled,
+            description: p.description,
+        })
+        .collect()
 }
 
 #[derive(Serialize, Deserialize)]
@@ -909,9 +938,9 @@ impl RequestFile {
             name: name.to_string(),
             method: request.method.clone(),
             url: request.url.clone(),
-            params: pairs(&request.params),
+            params: row_pairs(&request.params),
             path_params: pairs(&request.path_params),
-            headers: pairs(&request.headers),
+            headers: row_pairs(&request.headers),
             body: BodyFile::from_body(&request.body),
             auth: request.auth.clone(),
             captures: request.captures.clone(),
@@ -934,9 +963,9 @@ impl RequestFile {
             name,
             method: self.method,
             url: self.url,
-            params: tuples(self.params),
+            params: pair_rows(self.params),
             path_params: tuples(self.path_params),
-            headers: tuples(self.headers),
+            headers: pair_rows(self.headers),
             body: self.body.into_body(),
             auth: self.auth,
             captures: self.captures,
@@ -978,7 +1007,7 @@ impl BodyFile {
             body_type: body.body_type.clone(),
             raw: body.raw_content.clone(),
             multipart: body.multipart_fields.clone(),
-            form: pairs(&body.url_encoded_fields),
+            form: row_pairs(&body.url_encoded_fields),
             file: body.binary_file_path.clone(),
         }
     }
@@ -988,7 +1017,7 @@ impl BodyFile {
             body_type: self.body_type,
             raw_content: self.raw,
             multipart_fields: self.multipart,
-            url_encoded_fields: tuples(self.form),
+            url_encoded_fields: pair_rows(self.form),
             binary_file_path: self.file,
         }
     }
@@ -1041,7 +1070,7 @@ mod tests {
         request.id = format!("id-{name}");
         request.name = name.into();
         request.url = url.into();
-        request.headers = vec![("Accept".into(), "application/json".into())];
+        request.headers = vec![("Accept", "application/json").into()];
         request.body.body_type = BodyType::Raw;
         request.body.raw_content = "{\n  \"name\": \"Ada\"\n}".into();
         request.auth = AuthConfig {
@@ -1149,6 +1178,38 @@ auth:
         );
         let collection = String::from_utf8(files[Path::new(COLLECTION_FILE)].clone()).unwrap();
         assert!(!collection.contains("localhost"), "{collection}");
+    }
+
+    #[test]
+    fn rows_that_are_off_keep_their_state_and_description() {
+        let dir = temp_dir();
+        let mut original = collection(&dir);
+        if let CollectionItem::Folder { items, .. } = &mut original {
+            if let CollectionItem::Request(_, request) = &mut items[0] {
+                request.headers.push(KeyValue {
+                    key: "X-Debug".into(),
+                    value: "1".into(),
+                    enabled: false,
+                    description: "Only while testing".into(),
+                });
+                request.params.push(KeyValue {
+                    key: "page".into(),
+                    value: "2".into(),
+                    enabled: true,
+                    description: "Starts at 1".into(),
+                });
+            }
+        }
+        let files = render(&original);
+        let text = String::from_utf8(files[Path::new("Get user.yaml")].clone()).unwrap();
+        assert!(
+            text.contains(
+                "- name: X-Debug\n  value: '1'\n  enabled: false\n  description: Only while testing"
+            ),
+            "{text}"
+        );
+        assert!(!text.contains("enabled: true"), "{text}");
+        assert_eq!(parse(&files, &dir).unwrap(), without_local_values(original));
     }
 
     #[test]
