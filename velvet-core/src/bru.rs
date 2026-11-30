@@ -21,6 +21,8 @@ pub fn is_bruno_dir(dir: &Path) -> bool {
 /// Reads the Bruno collection in `dir` into a collection and its
 /// environments.
 pub fn parse_bruno_dir(dir: &Path) -> Result<(CollectionItem, Vec<Environment>), String> {
+    // Absolute, so the `@file` paths joined onto it are too (see `resolve`).
+    let dir = &std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf());
     let config = std::fs::read_to_string(dir.join("bruno.json")).map_err(|e| {
         format!(
             "{} is not a Bruno collection (no bruno.json): {e}",
@@ -857,6 +859,27 @@ vars:secret [
             .unwrap();
         assert!(api_key.secret);
         assert_eq!(api_key.initial_value, "");
+    }
+
+    #[test]
+    fn file_paths_are_absolute_for_a_relative_folder() {
+        let rel = PathBuf::from(format!("bru-rel-test-{}", fastrand::u64(..)));
+        std::fs::create_dir_all(&rel).unwrap();
+        std::fs::write(rel.join("bruno.json"), r#"{"name":"R"}"#).unwrap();
+        std::fs::write(
+            rel.join("up.bru"),
+            "meta {\n  name: up\n}\n\nput {\n  url: http://x\n  body: file\n}\n\nbody:file {\n  file: @file(files/a.bin)\n}\n",
+        )
+        .unwrap();
+        let parsed = parse_bruno_dir(&rel);
+        std::fs::remove_dir_all(&rel).ok();
+        let (collection, _) = parsed.unwrap();
+        let CollectionItem::Folder { items, .. } = &collection else {
+            panic!("expected a folder");
+        };
+        let path = &request_of(&items[0]).body.binary_file_path;
+        assert!(Path::new(path).is_absolute(), "{path}");
+        assert!(path.ends_with("a.bin"), "{path}");
     }
 
     #[test]
