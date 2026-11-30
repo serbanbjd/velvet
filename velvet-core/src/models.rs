@@ -1265,6 +1265,32 @@ pub fn split_url(url: &str) -> (String, Vec<(String, String)>) {
     }
 }
 
+/// `text` from a URL's query in plain form: `%XX` escapes decoded and
+/// `+` read as a space. A `%` that starts no escape is kept.
+pub fn percent_decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'+' => out.push(b' '),
+            b'%' if i + 2 < bytes.len() => {
+                let hex = |b: u8| (b as char).to_digit(16);
+                match (hex(bytes[i + 1]), hex(bytes[i + 2])) {
+                    (Some(hi), Some(lo)) => {
+                        out.push((hi * 16 + lo) as u8);
+                        i += 2;
+                    }
+                    _ => out.push(b'%'),
+                }
+            }
+            b => out.push(b),
+        }
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 pub fn build_url_with_params(base: &str, params: &[(String, String)]) -> String {
     let non_empty: Vec<_> = params.iter().filter(|(k, _)| !k.is_empty()).collect();
     if non_empty.is_empty() {

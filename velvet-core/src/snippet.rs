@@ -9,7 +9,8 @@
 //! importing a cURL command, is [`crate::curl`].
 
 use crate::models::{
-    split_url, ApiKeyLocation, AuthConfig, AuthType, BodyType, Environment, KeyValue, RequestState,
+    percent_decode, split_url, ApiKeyLocation, AuthConfig, AuthType, BodyType, Environment,
+    KeyValue, RequestState,
 };
 use crate::resolver::{resolve_path_params, resolve_variables};
 
@@ -113,37 +114,42 @@ fn prepare(request: &RequestState, auth: &AuthConfig, scope: Option<&Environment
         .unwrap_or_else(|_| request.url.clone());
     let url = fill(&url, scope);
     // Same merge as sending: the params table wins over the URL's query,
-    // and URL-only params are kept.
+    // and URL-only params are kept. The URL's pairs are decoded first and
+    // everything is encoded the way sending does (reqwest's `query`).
     let (base, url_params) = split_url(&url);
-    let mut query: Vec<(String, String)> = Vec::new();
+    let url_params: Vec<(String, String)> = url_params
+        .into_iter()
+        .map(|(k, v)| (percent_decode(&k), percent_decode(&v)))
+        .collect();
     // A row that is turned off isn't sent, even if the URL still has it.
-    let off: Vec<&str> = request
+    let mut seen: Vec<String> = request
         .params
         .iter()
         .filter(|p| !p.enabled)
-        .map(|p| p.key.as_str())
+        .map(|p| percent_decode(&p.key))
         .collect();
+    let mut query: Vec<(String, String)> = Vec::new();
     for (key, value) in on_rows(&request.params) {
         if key.is_empty() {
             continue;
         }
+        let key = fill(key, scope);
         let value = if value.is_empty() {
+            let plain = percent_decode(&key);
             url_params
                 .iter()
-                .find(|(k, _)| k == key)
+                .find(|(k, _)| *k == plain)
                 .map(|(_, v)| v.clone())
                 .unwrap_or_default()
         } else {
             fill(value, scope)
         };
-        // Encoded like sending does (reqwest's `query`); pairs taken from
-        // the URL itself are already in URL form.
-        query.push((form_encode(&fill(key, scope)), form_encode(&value)));
+        seen.push(percent_decode(&key));
+        query.push((form_encode(&key), form_encode(&value)));
     }
     for (key, value) in url_params {
-        if !key.is_empty() && !off.contains(&key.as_str()) && !query.iter().any(|(k, _)| *k == key)
-        {
-            query.push((key, value));
+        if !key.is_empty() && !seen.contains(&key) {
+            query.push((form_encode(&key), form_encode(&value)));
         }
     }
 
@@ -224,8 +230,23 @@ fn prepare(request: &RequestState, auth: &AuthConfig, scope: Option<&Environment
 
 /// `text` as a query string component, the way `application/x-www-form-urlencoded`
 /// (and so reqwest's `query`) writes it: space as `+`, other reserved bytes
-/// as `%XX`.
+/// as `%XX`. A `{{variable}}` left unresolved is kept readable.
 fn form_encode(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find("{{") {
+        let Some(len) = rest[start..].find("}}") else {
+            break;
+        };
+        out.push_str(&encode_bytes(&rest[..start]));
+        out.push_str(&rest[start..start + len + 2]);
+        rest = &rest[start + len + 2..];
+    }
+    out.push_str(&encode_bytes(rest));
+    out
+}
+
+fn encode_bytes(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for byte in text.bytes() {
         match byte {
@@ -551,6 +572,19 @@ mod tests {
         let text = snippet(&req, &req.auth, None, SnippetLanguage::Curl);
         assert!(text.contains("{{base}}/users"));
         assert!(text.contains("Bearer {{token}}"));
+    }
+
+    #[test]
+    fn url_query_matches_what_is_sent() {
+        let req = crate::curl::parse_curl(
+            "curl 'https://x.dev/s?filter%5Bstatus%5D=active&q=a%20b&t={{token}}'",
+        )
+        .unwrap();
+        let text = snippet(&req, &AuthConfig::default(), None, SnippetLanguage::Curl);
+        assert!(
+            text.contains("'https://x.dev/s?filter%5Bstatus%5D=active&q=a+b&t={{token}}'"),
+            "{text}"
+        );
     }
 
     #[test]
