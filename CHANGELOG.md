@@ -16,7 +16,8 @@ What changed in each Velvet release. Downloads for every version are on the
   `import --curl '<command>' --name <path>`.
 - **Copy as code.** The code button next to Save copies the request as
   cURL, JavaScript `fetch`, Python `requests` or Rust `reqwest`, with its
-  auth and variables filled in. velvet-cli has `code <path> --as <language>`.
+  auth and variables filled in. velvet-cli has `code <path> --as <language>`,
+  which shows secret variables as `***` unless you add `--reveal`.
 - **Save a response body to a file**, including images and other binary
   responses.
 
