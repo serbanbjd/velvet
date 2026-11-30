@@ -1,5 +1,5 @@
 use crate::engine::models::AppData;
-use crate::engine::network::{ClientCertificate, NetworkSettings};
+use crate::engine::network::{ClientCertificate, NetworkSettings, DEFAULT_TIMEOUT_SECS};
 use crate::icons::*;
 use crate::theme;
 use dioxus::prelude::*;
@@ -9,7 +9,7 @@ use dioxus::prelude::*;
 #[derive(Clone, Copy)]
 pub struct NetworkError(pub Signal<Option<String>>);
 
-/// Proxy, trusted certificate authorities and client certificates for
+/// Timeout, proxy, trusted certificate authorities and client certificates for
 /// every request. A field is applied when it loses focus, so a path is not
 /// read while it is half typed.
 #[component]
@@ -34,7 +34,7 @@ pub fn NetworkSettingsModal(on_close: EventHandler<()>) -> Element {
                         div { class: "size-8 rounded-lg bg-accent/15 text-accent flex items-center justify-center", Globe { size: 18 } }
                         div { class: "flex flex-col",
                             h3 { class: "font-semibold text-base text-slate-100", "Network" }
-                            span { class: "text-xs text-slate-500", "Proxy and certificates for every workspace and the CLI" }
+                            span { class: "text-xs text-slate-500", "Timeout, proxy and certificates for every workspace and the CLI" }
                         }
                     }
                     button {
@@ -50,6 +50,29 @@ pub fn NetworkSettingsModal(on_close: EventHandler<()>) -> Element {
                         div { class: "flex items-start gap-2 rounded-md border border-red-500/30 bg-red-500/10 px-3 py-2 text-sm text-red-300",
                             AlertCircle { size: 16, class: "mt-0.5 shrink-0" }
                             span { "{message}. Requests use the settings from before this change." }
+                        }
+                    }
+
+                    section { class: "flex flex-col gap-2",
+                        div { class: theme::SECTION_LABEL, "Timeout" }
+                        div { class: "flex items-center gap-2",
+                            input {
+                                class: "{theme::INPUT_MONO} w-24",
+                                r#type: "number",
+                                min: "0",
+                                value: "{settings.timeout_secs.unwrap_or(DEFAULT_TIMEOUT_SECS)}",
+                                onchange: move |e| {
+                                    // Anything that isn't a whole number goes back to the default.
+                                    let secs = e.value().trim().parse::<u64>().ok();
+                                    edit(Box::new(move |n| {
+                                        n.timeout_secs = secs.filter(|s| *s != DEFAULT_TIMEOUT_SECS);
+                                    }));
+                                },
+                            }
+                            span { class: "text-sm text-slate-400", "seconds" }
+                        }
+                        p { class: "text-xs text-slate-500",
+                            "How long to wait for a connection, or for more data from the server, before giving up. A download that keeps arriving is never cut off. 0 waits forever."
                         }
                     }
 

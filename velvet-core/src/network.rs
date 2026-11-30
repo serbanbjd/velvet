@@ -32,11 +32,31 @@ pub struct NetworkSettings {
     pub ca_certificates: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub client_certificates: Vec<ClientCertificate>,
+    /// Seconds to wait for a connection, or for the next data from the
+    /// server, before giving up. `None` uses [`DEFAULT_TIMEOUT_SECS`]; 0
+    /// waits forever. A slow download that keeps sending never times out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub timeout_secs: Option<u64>,
 }
+
+/// The timeout when the settings don't set one.
+pub const DEFAULT_TIMEOUT_SECS: u64 = 30;
+
+/// Sent with every request that doesn't set its own `User-Agent`. Some APIs
+/// (GitHub's, for one) refuse requests without one.
+pub const USER_AGENT: &str = concat!("Velvet/", env!("CARGO_PKG_VERSION"));
 
 impl NetworkSettings {
     pub fn is_default(&self) -> bool {
         *self == Self::default()
+    }
+
+    /// How long to wait for the server, or `None` to wait forever.
+    pub fn timeout(&self) -> Option<std::time::Duration> {
+        match self.timeout_secs.unwrap_or(DEFAULT_TIMEOUT_SECS) {
+            0 => None,
+            secs => Some(std::time::Duration::from_secs(secs)),
+        }
     }
 }
 
@@ -118,8 +138,12 @@ impl Clients {
                     .no_proxy(NoProxy::from_string(&settings.no_proxy)),
             ),
         };
+        let timeout = settings.timeout();
         let base = || {
-            let mut builder: ClientBuilder = Client::builder();
+            let mut builder: ClientBuilder = Client::builder().user_agent(USER_AGENT);
+            if let Some(timeout) = timeout {
+                builder = builder.connect_timeout(timeout).read_timeout(timeout);
+            }
             if let Some(jar) = &cookies {
                 builder = builder.cookie_provider(jar.clone());
             }
