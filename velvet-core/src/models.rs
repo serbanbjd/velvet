@@ -130,7 +130,10 @@ impl ResponseData {
     /// in memory only, so a response restored after a restart keeps just
     /// its description.
     pub fn bytes_missing(&self) -> bool {
-        self.binary.is_none() && !is_text_body(&self.content_type, self.body.as_bytes())
+        self.binary.is_none()
+            && (!is_text_body(&self.content_type, self.body.as_bytes())
+                // With no Content-Type, only the description tells.
+                || (self.content_type.is_empty() && self.body.starts_with(BINARY_DESCRIPTION)))
     }
 
     pub fn is_image(&self) -> bool {
@@ -148,6 +151,10 @@ pub fn media_type(content_type: &str) -> String {
         .trim()
         .to_ascii_lowercase()
 }
+
+/// How the description of a binary response (see [`ResponseData::body`])
+/// starts.
+pub const BINARY_DESCRIPTION: &str = "Binary response (";
 
 /// Whether a response with this `Content-Type` and these bytes should be
 /// shown as text. Text, JSON, XML, JavaScript, YAML, CSV, forms and GraphQL
@@ -1744,6 +1751,11 @@ mod tests {
             ..Default::default()
         };
         assert!(!text.bytes_missing());
+        let untyped = ResponseData {
+            body: format!("{BINARY_DESCRIPTION}binary data, 2 bytes), not shown as text."),
+            ..Default::default()
+        };
+        assert!(untyped.bytes_missing());
     }
 
     #[test]

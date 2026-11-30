@@ -392,7 +392,10 @@ fn response_from_bytes(
     ResponseData {
         status,
         status_text,
-        body: format!("Binary response ({kind}, {size_bytes} bytes), not shown as text."),
+        body: format!(
+            "{}{kind}, {size_bytes} bytes), not shown as text.",
+            crate::models::BINARY_DESCRIPTION
+        ),
         time_ms,
         size_bytes,
         content_type,
@@ -449,14 +452,17 @@ pub fn url_and_query(
     req: &RequestState,
     active_env: Option<&Environment>,
 ) -> Result<(String, Vec<(String, String)>), SendError> {
-    let resolved_url = resolve_request_url(&req.url, &req.path_params, active_env)?;
+    let path_resolved =
+        resolve_path_params(&req.url, &req.path_params).map_err(SendError::MissingPathParams)?;
     // Strip the query string from the URL; params are the source of truth.
-    let (base_url, url_params) = split_url(&resolved_url);
-    // The URL's query is already encoded, and sending encodes the pairs.
+    // It's split off and decoded before variables are filled in, so a
+    // value like `a+b` or `%41` coming from a variable is sent as it is.
+    let (base_url, url_params) = split_url(&path_resolved);
     let url_params: Vec<(String, String)> = url_params
         .into_iter()
         .map(|(k, v)| (percent_decode(&k), percent_decode(&v)))
         .collect();
+    let base_url = resolve_request_url(&base_url, &[], active_env)?;
     let query = query_params(&req.params, &url_params, active_env)?;
     Ok((base_url, query))
 }
@@ -504,10 +510,14 @@ fn query_params(
     }
 
     for (k, v) in url_params {
-        if k.is_empty() || seen_keys.iter().any(|sk| sk == k) {
+        if k.is_empty() {
             continue;
         }
-        query.push(resolve_pair(k, v, active_env)?);
+        let pair = resolve_pair(k, v, active_env)?;
+        if seen_keys.iter().any(|sk| *sk == percent_decode(&pair.0)) {
+            continue;
+        }
+        query.push(pair);
     }
     Ok(query)
 }
@@ -838,6 +848,16 @@ mod tests {
         req.headers = kv(&[("X-Off", "1"), ("X-On", "2")]);
         req.headers[0].enabled = false;
         assert_eq!(header_pairs(&req, None).unwrap(), pairs(&[("X-On", "2")]));
+    }
+
+    #[test]
+    fn a_variable_in_the_url_query_is_sent_as_it_is() {
+        let env = env_with(&[("host", "https://x.dev"), ("sig", "a+b/c==%41")]);
+        let mut req = RequestState::new(HttpMethod::GET);
+        req.url = "{{host}}/s?sig={{sig}}&q=a%2Bb".into();
+        let (base, query) = url_and_query(&req, Some(&env)).unwrap();
+        assert_eq!(base, "https://x.dev/s");
+        assert_eq!(query, pairs(&[("sig", "a+b/c==%41"), ("q", "a+b")]));
     }
 
     #[test]
