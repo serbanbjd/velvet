@@ -1346,37 +1346,9 @@ fn describe_auth(auth: &AuthConfig, reveal: bool) -> String {
 /// for display, so secret variables show as `***`: the CLI masks them
 /// everywhere unless asked to reveal them.
 fn final_url(request: &RequestState, env: Option<&Environment>) -> Option<String> {
-    use engine::resolver::{resolve_path_params, resolve_variables};
     let masked = env.map(mask_secrets);
-    let env = masked.as_ref();
-    let with_path = resolve_path_params(&request.url, &request.path_params).ok()?;
-    let resolved = resolve_variables(&with_path, env).ok()?;
-    let (base, url_params) = engine::models::split_url(&resolved);
+    let (base, pairs) = engine::networking::url_and_query(request, masked.as_ref()).ok()?;
     let mut url = reqwest::Url::parse(&base).ok()?;
-    let mut pairs: Vec<(String, String)> = Vec::new();
-    for (k, v) in &request.params {
-        if k.is_empty() {
-            continue;
-        }
-        let value = if v.is_empty() {
-            url_params
-                .iter()
-                .find(|(uk, _)| uk == k)
-                .map(|(_, uv)| uv.clone())
-                .unwrap_or_default()
-        } else {
-            v.clone()
-        };
-        pairs.push((
-            resolve_variables(k, env).ok()?,
-            resolve_variables(&value, env).ok()?,
-        ));
-    }
-    for (k, v) in &url_params {
-        if !k.is_empty() && !request.params.iter().any(|(pk, _)| pk == k) {
-            pairs.push((k.clone(), v.clone()));
-        }
-    }
     if !pairs.is_empty() {
         url.query_pairs_mut().extend_pairs(pairs);
     }
@@ -1712,6 +1684,17 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(scope.value_of("token"), Some("cli"));
+    }
+
+    #[test]
+    fn displayed_url_is_the_one_sent() {
+        let request =
+            engine::curl::parse_curl("curl 'https://x.dev/s?filter%5Bstatus%5D=active&q=a%20b'")
+                .unwrap();
+        assert_eq!(
+            final_url(&request, None).unwrap(),
+            "https://x.dev/s?filter%5Bstatus%5D=active&q=a+b"
+        );
     }
 
     #[test]
