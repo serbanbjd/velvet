@@ -108,7 +108,9 @@ pub fn EnvironmentManager() -> Element {
                                 autocorrect: "off",
                                 autocapitalize: "off",
                                 spellcheck: false,
-                                class: "flex-1 min-w-0 max-w-md text-xl font-bold bg-transparent text-slate-100 outline-none border-b-2 border-transparent hover:border-edge focus:border-accent transition-colors pb-0.5",
+                                class: "min-w-0 max-w-md text-xl font-bold bg-transparent text-slate-100 outline-none border-b-2 border-transparent hover:border-edge focus:border-accent transition-colors pb-0.5",
+                                // Sized to the name, so the pencil sits right after it.
+                                size: "{env_name.chars().count().max(4) + 1}",
                                 value: "{env_name}",
                                 placeholder: "Environment name",
                                 oninput: move |evt| {
@@ -123,7 +125,7 @@ pub fn EnvironmentManager() -> Element {
                     }
                     div { class: "flex items-center gap-2 shrink-0",
                         button {
-                            class: if is_active { theme::BUTTON_PRIMARY } else { theme::BUTTON_SECONDARY },
+                            class: if is_active { "inline-flex items-center justify-center gap-2 bg-accent/15 hover:bg-accent/20 border border-accent/40 text-accent-ink px-4 py-2 rounded-md text-sm font-semibold transition-colors" } else { theme::BUTTON_SECONDARY },
                             onclick: move |_| {
                                 for (i, e) in app_data.write().environments.iter_mut().enumerate() {
                                     e.is_active = i == idx && !is_active;
@@ -170,11 +172,9 @@ pub fn EnvironmentManager() -> Element {
 
                 VariableTable { key: "env-{idx}", source: VarSource::Environment(idx) }
 
-                div { class: "mt-10 flex flex-col items-center gap-3 text-center",
-                    div { class: "size-10 rounded-full bg-raised flex items-center justify-center",
-                        Info { size: 18, class: "text-slate-400" }
-                    }
-                    p { class: "text-sm text-slate-500 max-w-md",
+                div { class: "mt-4 flex items-start gap-2 text-slate-500",
+                    Info { size: 14, class: "mt-0.5 shrink-0" }
+                    p { class: "text-xs leading-relaxed max-w-2xl",
                         "Selecting an environment makes its variables available across all requests in the workspace using the "
                         code { class: "font-mono text-accent-ink", "{{{{variable_name}}}}" }
                         " syntax. Values can reference other variables too."

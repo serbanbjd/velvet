@@ -64,6 +64,13 @@
         -webkit-appearance: none;
     }
 
+    /* Keyboard focus ring for controls that don't draw their own. Mouse
+     * clicks don't trigger :focus-visible, so this only shows when tabbing. */
+    button:focus-visible, a:focus-visible, select:focus-visible, [tabindex]:focus-visible {
+        outline: 2px solid color-mix(in srgb, var(--color-accent) 70%, transparent);
+        outline-offset: 2px;
+    }
+
     input[type="checkbox"], input[type="radio"] {
         accent-color: var(--color-accent);
     }

@@ -126,6 +126,7 @@ pub fn CollectionEntry(
 
             let sk_for_menu_toggle = state_key.clone();
             let sk_for_menu_check = state_key.clone();
+            let folder_menu_open = menu_open_collection.read().as_ref() == Some(&state_key);
             let nav_for_new_folder = nav_path.clone();
             let sk_for_new_folder = state_key.clone();
             let nav_for_new_req = nav_path.clone();
@@ -214,7 +215,8 @@ pub fn CollectionEntry(
                                 }
                             } else {
                                 button {
-                                    class: "opacity-0 group-hover:opacity-100 p-1 hover:bg-hover rounded transition-all text-slate-400 hover:text-slate-100",
+                                    class: if folder_menu_open { "p-1 rounded text-slate-100 bg-hover" } else { "opacity-0 group-hover:opacity-100 p-1 hover:bg-hover rounded transition-all text-slate-400 hover:text-slate-100" },
+                                    title: "Folder actions",
                                     onclick: move |e| {
                                         e.stop_propagation();
                                         let mut current = menu_open_collection.write();
@@ -229,8 +231,15 @@ pub fn CollectionEntry(
                             }
                             if menu_open_collection.read().as_ref() == Some(&sk_for_menu_check) {
                                 div {
+                                    class: "fixed inset-0 z-10 cursor-default",
+                                    onclick: move |e| {
+                                        e.stop_propagation();
+                                        menu_open_collection.set(None);
+                                    },
+                                }
+                                div {
                                     class: "absolute right-0 top-full mt-1 w-44 z-20 {theme::MENU}",
-                                    onmouseleave: move |_| menu_open_collection.set(None),
+                                    onclick: move |e| e.stop_propagation(),
 
                                     button {
                                         class: theme::MENU_ITEM,
@@ -594,9 +603,15 @@ pub fn CollectionEntry(
                     }
                     if menu_is_open {
                         div {
+                            class: "fixed inset-0 z-10 cursor-default",
+                            onclick: move |e| {
+                                e.stop_propagation();
+                                menu_open_collection.set(None);
+                            },
+                        }
+                        div {
                             class: "absolute right-0 top-full mt-1 w-44 z-20 {theme::MENU}",
                             onclick: move |e| e.stop_propagation(),
-                            onmouseleave: move |_| menu_open_collection.set(None),
                             button {
                                 class: theme::MENU_ITEM,
                                 onclick: move |_| {

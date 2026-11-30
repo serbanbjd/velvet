@@ -1,6 +1,7 @@
 use crate::components::auth_editor::{AuthEdit, AuthEditor};
 use crate::components::body_editor::BodyEditor;
 use crate::components::capture_editor::CaptureEditor;
+use crate::components::empty_state::EmptyState;
 use crate::components::headers_editor::HeadersEditor;
 use crate::components::inherited_auth_note::InheritedAuthNote;
 use crate::components::path_params::PathParams;
@@ -16,6 +17,7 @@ use crate::engine::models::{
 use crate::engine::networking::send_request;
 use crate::engine::resolver::is_dynamic_variable;
 use crate::engine::variables::{collection_index_for, lookup, request_auth, request_scope};
+use crate::icons::SendIcon;
 use crate::theme;
 use crate::theme::VarState;
 use dioxus::prelude::*;
@@ -240,7 +242,11 @@ pub fn Workbench() -> Element {
 
     let Some(tab) = selected_tab else {
         return rsx! {
-            div { class: "flex-1 flex items-center justify-center text-slate-500", "No tab selected" }
+            EmptyState {
+                icon: rsx! { SendIcon { size: 20 } },
+                title: "No request open",
+                hint: "Open a request from the sidebar, or press + to start a new one.",
+            }
         };
     };
 

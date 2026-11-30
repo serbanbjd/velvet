@@ -1,3 +1,4 @@
+use crate::components::empty_state::EmptyState;
 use crate::engine::models::{media_type, Workspace};
 use crate::icons::*;
 use crate::theme;
@@ -29,6 +30,26 @@ pub fn highlight_json(json: &str) -> String {
         .replace_all(&res, r#": <span class="text-accent-ink">$1</span>"#)
         .to_string();
     res
+}
+
+/// Splits already-escaped (and possibly highlighted) HTML into lines with a
+/// line-number gutter. Highlight spans never cross a line break: JSON
+/// strings can't hold a raw newline, and the patterns don't match one.
+pub fn with_line_numbers(html: &str) -> String {
+    let lines: Vec<&str> = html.split('\n').collect();
+    let digits = lines.len().to_string().len().max(2);
+    let mut out = String::with_capacity(html.len() + lines.len() * 160);
+    for (i, line) in lines.iter().enumerate() {
+        // An empty line still needs height in a flex row.
+        let text = if line.is_empty() { " " } else { line };
+        out.push_str(&format!(
+            "<div class=\"flex\"><span class=\"shrink-0 pl-3 pr-4 text-right text-slate-600 select-none tabular-nums\" style=\"width: calc({}ch + 1.75rem)\">{}</span><span class=\"min-w-0 flex-1 whitespace-pre-wrap break-all\">{}</span></div>",
+            digits,
+            i + 1,
+            text
+        ));
+    }
+    out
 }
 
 #[component]
@@ -121,14 +142,14 @@ pub fn ResponseViewer(on_resize: EventHandler<MouseEvent>) -> Element {
                                 oninput: move |evt| search_query.set(evt.value())
                             }
                         }
-                        div { class: "flex items-center gap-0.5 p-0.5 rounded-lg bg-canvas border border-edge",
+                        div { class: theme::SEGMENTED,
                             for mode in ["Pretty", "Raw", "Preview"] {
                                 {
                                     let is_active = *active_mode.read() == mode;
                                     rsx! {
                                         button {
                                             key: "{mode}",
-                                            class: if is_active { "px-3 py-1 rounded-md text-xs font-semibold bg-accent text-white" } else { "px-3 py-1 rounded-md text-xs font-medium text-slate-400 hover:text-slate-100 transition-colors" },
+                                            class: theme::segment(is_active),
                                             onclick: move |_| active_mode.set(mode),
                                             "{mode}"
                                         }
@@ -176,12 +197,23 @@ pub fn ResponseViewer(on_resize: EventHandler<MouseEvent>) -> Element {
                         }
                     }
                 } else {
-                    span { class: "text-sm font-semibold text-slate-300", "Response" }
+                    div { class: "flex items-center gap-3",
+                        span { class: "text-sm font-semibold text-slate-300", "Response" }
+                        if is_loading {
+                            span { class: "text-xs text-slate-500", "Waiting for the server…" }
+                        } else {
+                            span { class: "text-xs text-slate-500", "Not sent yet" }
+                        }
+                    }
                 }
             }
             div { class: "flex-1 min-h-0 overflow-auto font-mono text-[13px] leading-relaxed text-slate-300 select-text",
                 if selected_tab.is_none() {
-                    div { class: "h-full flex items-center justify-center font-sans text-sm text-slate-500", "No tab selected." }
+                    EmptyState {
+                        icon: rsx! { SendIcon { size: 20 } },
+                        title: "No request open",
+                        hint: "Open a request from the sidebar, or start a new one.",
+                    }
                 } else if is_loading {
                     div { class: "h-full flex items-center justify-center gap-3 font-sans text-sm text-slate-400",
                         span { class: "size-5 rounded-full border-2 border-accent/30 border-t-accent animate-spin" }
@@ -210,12 +242,12 @@ pub fn ResponseViewer(on_resize: EventHandler<MouseEvent>) -> Element {
                             };
 
                             rsx! {
-                                pre { class: "px-5 py-4 whitespace-pre-wrap break-all", dangerous_inner_html: "{final_html}" }
+                                div { class: "py-3 pr-5", dangerous_inner_html: "{with_line_numbers(&final_html)}" }
                             }
                         },
                         "Raw" => {
                             rsx! {
-                                pre { class: "px-5 py-4 whitespace-pre-wrap break-all", "{res.body}" }
+                                div { class: "py-3 pr-5", dangerous_inner_html: "{with_line_numbers(&html_escape::encode_text(&res.body))}" }
                             }
                         },
                         "Preview" => {
@@ -230,13 +262,28 @@ pub fn ResponseViewer(on_resize: EventHandler<MouseEvent>) -> Element {
                         _ => rsx! { div {} }
                     }
                 } else {
-                    div { class: "h-full flex flex-col items-center justify-center gap-2 font-sans text-sm text-slate-500",
-                        SendIcon { size: 28, class: "text-slate-600" }
-                        span { "Send a request to see the response here" }
-                        span { class: "text-xs text-slate-600", "Press Enter in the URL bar to send" }
+                    EmptyState {
+                        icon: rsx! { SendIcon { size: 20 } },
+                        title: "Send a request to see the response here",
+                        hint: "Press Enter in the URL bar, or click Send.",
                     }
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::with_line_numbers;
+
+    #[test]
+    fn numbers_every_line_and_keeps_empty_ones() {
+        let html = with_line_numbers("{\n\n}");
+        assert_eq!(html.matches("<div class=\"flex\">").count(), 3);
+        assert!(html.contains(">1</span>"));
+        assert!(html.contains(">3</span>"));
+        // The empty middle line gets a space so it keeps its height.
+        assert!(html.contains("break-all\"> </span>"));
     }
 }
