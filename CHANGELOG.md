@@ -23,7 +23,7 @@ What changed in each Velvet release. Downloads for every version are on the
 ### Improved
 
 - **Large responses no longer freeze the window.** Formatting is done once
-  per response instead of on every keystroke, and bodies over 512 KB show
+  per response instead of on every keystroke, and bodies over 256 KB show
   their start with "Show all" and "Save to file".
 
 ## 0.10.0
