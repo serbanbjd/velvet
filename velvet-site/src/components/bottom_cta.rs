@@ -12,7 +12,7 @@ pub fn BottomCta() -> Element {
                 div { class: "relative",
                     Logo { size: 48 }
                     h2 { class: "mt-6 text-3xl sm:text-4xl font-bold tracking-tight text-white", "Ready to switch?" }
-                    p { class: "mt-4 text-slate-400", "Import your Postman or Insomnia collections and you're up and running." }
+                    p { class: "mt-4 text-slate-400", "Import your Postman, Insomnia or Bruno collections and you're up and running." }
                     a {
                         href: "#download",
                         class: "mt-8 inline-flex items-center gap-2 bg-accent hover:bg-accent-hover text-white font-medium px-6 py-3 rounded-lg shadow-lg shadow-accent/25 transition-colors",

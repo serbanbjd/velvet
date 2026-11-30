@@ -1,3 +1,5 @@
+use crate::engine::bru::{is_bruno_dir, parse_bruno_dir};
+use crate::engine::bruno::{is_bruno_collection, parse_bruno_json};
 use crate::engine::collections::add_collection;
 use crate::engine::format::parse_json_or_yaml;
 use crate::engine::insomnia::{is_insomnia_collection, parse_insomnia};
@@ -26,6 +28,19 @@ pub fn ImportModal(on_close: EventHandler<()>) -> Element {
     let mut hovered = use_signal(|| false);
     let mut import_mode = use_signal(|| ImportMode::File);
 
+    let mut finish_import = move |result: Result<(_, Vec<Environment>), String>| match result {
+        Ok((collection, environments)) => {
+            let mut data = app_data.write();
+            add_collection(&mut data.collections, collection);
+            data.environments.extend(environments);
+            drop(data);
+            on_close.call(());
+        }
+        Err(e) => {
+            error_message.set(Some(e));
+        }
+    };
+
     let mut handle_import = move |content: String, url: Option<String>| {
         // Sniff the format from a JSON-or-YAML parse of the content so
         // Postman/Insomnia collections authored as YAML (e.g. Insomnia v5's
@@ -40,6 +55,9 @@ pub fn ImportModal(on_close: EventHandler<()>) -> Element {
                 } else if is_insomnia_collection(&v) {
                     parse_insomnia(&content)
                         .map_err(|e| format!("Failed to parse Insomnia collection: {}", e))
+                } else if is_bruno_collection(&v) {
+                    parse_bruno_json(&content)
+                        .map_err(|e| format!("Failed to parse Bruno collection: {}", e))
                 } else {
                     parse_openapi(&content, url)
                         .map(|c| (c, Vec::new()))
@@ -50,18 +68,35 @@ pub fn ImportModal(on_close: EventHandler<()>) -> Element {
                     .map(|c| (c, Vec::new()))
                     .map_err(|e| format!("Failed to parse: {}", e))
             };
-        match result {
-            Ok((collection, environments)) => {
-                let mut data = app_data.write();
-                add_collection(&mut data.collections, collection);
-                data.environments.extend(environments);
-                drop(data);
-                on_close.call(());
-            }
-            Err(e) => {
-                error_message.set(Some(e));
-            }
+        finish_import(result);
+    };
+
+    // Bruno keeps a collection as a folder of `.bru` files, which the file
+    // picker can't select.
+    let import_bruno_folder = move |_| async move {
+        let Some(handle) = rfd::AsyncFileDialog::new()
+            .set_title("Import Bruno Collection Folder")
+            .pick_folder()
+            .await
+        else {
+            return;
+        };
+        let dir = handle.path().to_path_buf();
+        if !is_bruno_dir(&dir) {
+            error_message.set(Some(format!(
+                "{} is not a Bruno collection: it has no bruno.json",
+                dir.display()
+            )));
+            return;
         }
+        is_loading.set(true);
+        error_message.set(None);
+        let parsed = tokio::task::spawn_blocking(move || parse_bruno_dir(&dir))
+            .await
+            .map_err(|e| e.to_string())
+            .and_then(|r| r);
+        is_loading.set(false);
+        finish_import(parsed.map_err(|e| format!("Failed to read Bruno collection: {}", e)));
     };
 
     let mut fetch_and_import = move |_| {
@@ -199,8 +234,21 @@ pub fn ImportModal(on_close: EventHandler<()>) -> Element {
                                         span { class: "text-accent-ink hover:underline", "browse your computer" }
                                     }
                                     p { class: "text-xs text-slate-500 max-w-sm leading-relaxed",
-                                        "Supported: OpenAPI JSON / YAML, Postman Collection v2.1, Insomnia v4 / v5 export"
+                                        "Supported: OpenAPI JSON / YAML, Postman Collection v2.1, Insomnia v4 / v5 export, Bruno JSON export"
                                     }
+                                }
+                            }
+                            div { class: "flex items-center justify-between gap-4 rounded-lg border border-edge bg-panel px-4 py-3",
+                                div { class: "flex flex-col gap-0.5",
+                                    span { class: "text-sm font-medium text-slate-200", "Bruno collection folder" }
+                                    span { class: "text-xs text-slate-500", "Pick the folder that holds bruno.json and your .bru files." }
+                                }
+                                button {
+                                    class: "{theme::BUTTON_SECONDARY} shrink-0",
+                                    disabled: *is_loading.read(),
+                                    onclick: import_bruno_folder,
+                                    FolderOpen { size: 16 }
+                                    if *is_loading.read() { "Reading…" } else { "Choose Folder" }
                                 }
                             }
                         },
@@ -235,7 +283,7 @@ pub fn ImportModal(on_close: EventHandler<()>) -> Element {
                                     spellcheck: false,
                                     autofocus: true,
                                     class: "{theme::INPUT_MONO} min-h-[220px] resize-y text-[13px]",
-                                    placeholder: "Paste OpenAPI, Postman, or Insomnia collection JSON / YAML…",
+                                    placeholder: "Paste OpenAPI, Postman, Insomnia or Bruno collection JSON / YAML…",
                                     value: "{import_content}",
                                     oninput: move |e| import_content.set(e.value())
                                 }
