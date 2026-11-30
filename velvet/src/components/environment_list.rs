@@ -55,20 +55,20 @@ pub fn EnvironmentList() -> Element {
                     }
 
                     if *is_environments_expanded.read() || active_view == AppView::Environments {
-                        div { class: "flex flex-col gap-0.5 ml-5 pl-2 border-l border-edge py-1",
+                        div { class: "flex flex-col gap-0.5 py-1",
                             if app_data.read().environments.is_empty() {
-                                span { class: "px-2 py-1 text-xs text-slate-500", "No environments" }
+                                span { class: "pl-7 pr-2 py-1 text-xs text-slate-500", "No environments yet" }
                             }
                             for (i, env) in app_data.read().environments.iter().enumerate() {
                                 {
                                     let is_selected = active_view == AppView::Environments && workspace.read().selected_env_index == Some(i);
-                                    let row_class = if is_selected { "bg-accent/15 text-slate-100" } else { "text-slate-400 hover:text-slate-100 hover:bg-raised" };
+                                    let row_class = if is_selected { "bg-accent/10 text-slate-100 shadow-[inset_2px_0_0_var(--color-accent)]" } else { "text-slate-400 hover:text-slate-100 hover:bg-raised" };
                                     let dot_color = theme::env_dot_class(&env.name);
 
                                     rsx! {
                                         div {
                                             key: "{i}",
-                                            class: "flex items-center gap-2.5 px-2 h-8 rounded-md cursor-pointer transition-colors {row_class}",
+                                            class: "flex items-center gap-2.5 pl-7 pr-2 h-7 rounded-md cursor-pointer transition-colors {row_class}",
                                             onclick: move |_| {
                                                 let mut ws = workspace.write();
                                                 ws.selected_env_index = Some(i);

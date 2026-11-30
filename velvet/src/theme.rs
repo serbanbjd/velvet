@@ -15,13 +15,28 @@ pub const SELECT: &str = "w-full appearance-none bg-canvas border border-edge te
 /// Borderless cell input used inside key/value tables.
 pub const CELL_INPUT: &str = "w-full bg-transparent text-slate-200 placeholder:text-slate-600 px-3 py-2.5 text-sm font-mono outline-none rounded focus:bg-canvas focus:ring-1 focus:ring-accent/40";
 
-pub const BUTTON_PRIMARY: &str = "inline-flex items-center justify-center gap-2 bg-accent hover:bg-accent-hover text-white px-4 py-2 rounded-md text-sm font-semibold shadow-lg shadow-accent/20 transition-colors disabled:opacity-60";
+pub const BUTTON_PRIMARY: &str = "inline-flex items-center justify-center gap-2 bg-accent hover:bg-accent-hover text-white px-4 py-2 rounded-md text-sm font-semibold shadow-sm shadow-black/20 transition-colors disabled:opacity-60";
 
 pub const BUTTON_SECONDARY: &str = "inline-flex items-center justify-center gap-2 bg-raised hover:bg-hover border border-edge text-slate-200 px-4 py-2 rounded-md text-sm font-semibold transition-colors";
 
 pub const BUTTON_GHOST: &str = "inline-flex items-center justify-center gap-2 text-slate-400 hover:text-slate-100 px-3 py-2 rounded-md text-sm font-medium transition-colors";
 
 pub const ICON_BUTTON: &str = "inline-flex items-center justify-center size-8 rounded-md text-slate-400 hover:text-slate-100 hover:bg-hover transition-colors";
+
+/// Track of a segmented control (Pretty/Raw/Preview, body types): pair
+/// with [`segment`] for each option.
+pub const SEGMENTED: &str =
+    "inline-flex items-center gap-0.5 p-0.5 rounded-lg bg-canvas border border-edge";
+
+/// One option of a [`SEGMENTED`] control. The selected one is raised rather
+/// than filled with the accent, so the accent stays for primary actions.
+pub fn segment(active: bool) -> &'static str {
+    if active {
+        "px-3 py-1 rounded-md text-xs font-semibold bg-hover text-slate-100 shadow-sm shadow-black/30 ring-1 ring-inset ring-white/5"
+    } else {
+        "px-3 py-1 rounded-md text-xs font-medium text-slate-400 hover:text-slate-100 transition-colors"
+    }
+}
 
 /// Small uppercase section label ("QUERY PARAMETERS").
 pub const SECTION_LABEL: &str = "text-[11px] font-semibold uppercase tracking-wider text-slate-500";
@@ -58,13 +73,16 @@ pub fn method_short(method: &HttpMethod) -> &'static str {
     }
 }
 
+/// The usual API-client colors (GET green, POST amber, PUT blue, PATCH
+/// purple, DELETE red). They don't follow the accent, so methods stay
+/// distinct in every color scheme.
 pub fn method_text_class(method: &HttpMethod) -> &'static str {
     match method {
         HttpMethod::GET => "text-emerald-400",
-        HttpMethod::POST => "text-accent-ink",
-        HttpMethod::PUT => "text-amber-400",
+        HttpMethod::POST => "text-amber-400",
+        HttpMethod::PUT => "text-sky-400",
         HttpMethod::DELETE => "text-rose-400",
-        HttpMethod::PATCH => "text-sky-400",
+        HttpMethod::PATCH => "text-violet-400",
     }
 }
 
@@ -72,10 +90,10 @@ pub fn method_text_class(method: &HttpMethod) -> &'static str {
 pub fn method_bg_class(method: &HttpMethod) -> &'static str {
     match method {
         HttpMethod::GET => "bg-emerald-500/10",
-        HttpMethod::POST => "bg-accent/15",
-        HttpMethod::PUT => "bg-amber-500/10",
+        HttpMethod::POST => "bg-amber-500/10",
+        HttpMethod::PUT => "bg-sky-500/10",
         HttpMethod::DELETE => "bg-rose-500/10",
-        HttpMethod::PATCH => "bg-sky-500/10",
+        HttpMethod::PATCH => "bg-violet-500/10",
     }
 }
 

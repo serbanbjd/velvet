@@ -1,3 +1,4 @@
+use crate::components::empty_state::EmptyState;
 use crate::components::kv_table::{KvField, KvTable};
 use crate::components::response_viewer::highlight_json;
 use crate::components::workbench::update_active;
@@ -6,10 +7,6 @@ use crate::icons::*;
 use crate::theme;
 use dioxus::document::eval;
 use dioxus::prelude::*;
-
-pub const SEGMENT_ON: &str =
-    "px-3 py-1.5 rounded-md text-xs font-semibold bg-accent text-white shadow";
-pub const SEGMENT_OFF: &str = "px-3 py-1.5 rounded-md text-xs font-medium text-slate-400 hover:text-slate-100 transition-colors";
 
 pub fn detect_json_mode(headers: &[(String, String)]) -> bool {
     headers.iter().any(|(key, value)| {
@@ -47,7 +44,7 @@ pub fn BodyEditor(
     let current_body_type = body.body_type.clone();
     rsx! {
                 div { class: "h-full flex flex-col gap-4",
-                    div { class: "flex items-center gap-1 p-1 rounded-lg bg-panel border border-edge self-start",
+                    div { class: "{theme::SEGMENTED} self-start",
                         for (bt, label) in [
                             (BodyType::None, "None"),
                             (BodyType::Raw, "Raw"),
@@ -60,7 +57,7 @@ pub fn BodyEditor(
                                 rsx! {
                                     button {
                                         key: "{label}",
-                                        class: if is_active { SEGMENT_ON } else { SEGMENT_OFF },
+                                        class: theme::segment(is_active),
                                         onclick: move |_| {
                                             let bt = bt.clone();
                                             update_active(workspace, |t| t.request.body.body_type = bt);
@@ -74,9 +71,10 @@ pub fn BodyEditor(
 
                     match current_body_type {
                         BodyType::None => rsx! {
-                            div { class: "flex-1 flex flex-col items-center justify-center gap-2 text-slate-500",
-                                Inbox { size: 28, class: "text-slate-600" }
-                                "This request does not have a body"
+                            EmptyState {
+                                icon: rsx! { Inbox { size: 20 } },
+                                title: "This request has no body",
+                                hint: "Pick Raw, Form Data, URL Encoded or Binary above to add one.",
                             }
                         },
                         BodyType::Raw => {
@@ -100,14 +98,14 @@ pub fn BodyEditor(
                                 div { class: "flex-1 flex flex-col min-h-[200px] rounded-lg border border-edge bg-panel overflow-hidden focus-within:border-accent/60",
                                     // Sub-toolbar
                                     div { class: "flex items-center justify-between px-2 py-1.5 border-b border-edge bg-raised/60",
-                                        div { class: "flex gap-1",
+                                        div { class: theme::SEGMENTED,
                                             button {
-                                                class: if is_json_mode { SEGMENT_ON } else { SEGMENT_OFF },
+                                                class: theme::segment(is_json_mode),
                                                 onclick: move |_| { raw_format.set((tab_id, Some(true))); },
                                                 "JSON"
                                             }
                                             button {
-                                                class: if !is_json_mode { SEGMENT_ON } else { SEGMENT_OFF },
+                                                class: theme::segment(!is_json_mode),
                                                 onclick: move |_| { raw_format.set((tab_id, Some(false))); },
                                                 "Text"
                                             }

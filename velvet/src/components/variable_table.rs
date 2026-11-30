@@ -93,6 +93,20 @@ pub fn VariableTable(source: VarSource) -> Element {
                 div { class: "px-3 py-3", "Description" }
                 div {}
             }
+            if variables.is_empty() {
+                div { class: "px-5 py-8 border-b border-edge-soft text-center",
+                    p { class: "text-sm font-medium text-slate-300", "No variables yet" }
+                    p { class: "mt-1 text-xs text-slate-500",
+                        "Add one below, such as "
+                        code { class: "font-mono text-accent-ink", "base_url" }
+                        " or "
+                        code { class: "font-mono text-accent-ink", "token" }
+                        ", then use it in requests as "
+                        code { class: "font-mono text-accent-ink", "{{{{name}}}}" }
+                        "."
+                    }
+                }
+            }
             for (var_index, var) in variables.iter().cloned().enumerate() {
                 {
                     let is_revealed = revealed.read().contains(&var_index);

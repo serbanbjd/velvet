@@ -250,7 +250,7 @@ pub fn Sidebar(on_resize: EventHandler<MouseEvent>) -> Element {
                         span { class: "flex-1 text-sm font-medium", "Collections" }
                         div { class: "relative",
                             button {
-                                class: format!("p-1 rounded transition-colors flex items-center justify-center {}", if collections_active { "hover:bg-white/20" } else { "hover:bg-hover" }),
+                                class: format!("p-1 rounded transition-colors flex items-center justify-center {}", if collections_active { "hover:bg-white/10" } else { "hover:bg-hover" }),
                                 onclick: move |e| {
                                     e.stop_propagation();
                                     is_collection_menu_open.toggle();
@@ -371,7 +371,7 @@ pub fn Sidebar(on_resize: EventHandler<MouseEvent>) -> Element {
 /// Classes for a top-level sidebar row (Collections, Environments, History).
 pub fn nav_row(active: bool) -> &'static str {
     if active {
-        "bg-accent text-white shadow-lg shadow-accent/20"
+        "bg-accent/15 text-slate-50 ring-1 ring-inset ring-accent/30 [&>svg]:text-accent-ink"
     } else {
         "text-slate-400 hover:text-slate-100 hover:bg-raised"
     }

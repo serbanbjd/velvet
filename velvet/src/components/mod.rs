@@ -8,6 +8,7 @@ pub mod collection_variables;
 pub mod cookie_manager;
 pub mod data_folder_conflict;
 pub mod data_folder_settings;
+pub mod empty_state;
 pub mod environment_list;
 pub mod environment_manager;
 pub mod environment_modal;
