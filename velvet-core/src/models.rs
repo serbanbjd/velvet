@@ -126,6 +126,13 @@ impl ResponseData {
     }
 
     /// Whether the body could be shown as an image.
+    /// Whether this is a binary response whose bytes are gone: they live
+    /// in memory only, so a response restored after a restart keeps just
+    /// its description.
+    pub fn bytes_missing(&self) -> bool {
+        self.binary.is_none() && !is_text_body(&self.content_type, self.body.as_bytes())
+    }
+
     pub fn is_image(&self) -> bool {
         self.binary.is_some() && self.content_type.starts_with("image/")
     }
@@ -1486,6 +1493,26 @@ mod tests {
         };
         let json = serde_json::to_string(&response).unwrap();
         assert!(!json.contains("abc123"), "{json}");
+    }
+
+    #[test]
+    fn a_restored_binary_response_has_no_bytes() {
+        let res = ResponseData {
+            content_type: "application/pdf".into(),
+            body: "Binary response (3 bytes)".into(),
+            binary: Some(std::sync::Arc::new(vec![1, 2, 3])),
+            ..Default::default()
+        };
+        assert!(!res.bytes_missing());
+        let restored: ResponseData =
+            serde_json::from_str(&serde_json::to_string(&res).unwrap()).unwrap();
+        assert!(restored.bytes_missing());
+        let text = ResponseData {
+            content_type: "application/json".into(),
+            body: "{}".into(),
+            ..Default::default()
+        };
+        assert!(!text.bytes_missing());
     }
 
     #[test]

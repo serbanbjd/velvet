@@ -320,6 +320,8 @@ pub fn Workbench() -> Element {
         div { class: "flex-1 flex flex-col min-h-0",
             // Request bar: method + URL, Send, Save
             UrlBar {
+                // One per tab, so a curl error stays with the tab it's about.
+                key: "{tab_id}",
                 tab_id,
                 method: tab.request.method.clone(),
                 url: tab.request.url.clone(),
