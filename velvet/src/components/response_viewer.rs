@@ -2,7 +2,7 @@ use crate::components::empty_state::EmptyState;
 use crate::components::test_results::TestResults;
 use crate::engine::models::{media_type, Workspace};
 use crate::icons::*;
-use crate::json_highlight::{match_id, render};
+use crate::json_highlight::{find_matches, match_id, render};
 use crate::theme;
 use dioxus::document::eval;
 use dioxus::prelude::*;
@@ -42,8 +42,9 @@ pub fn ResponseViewer(on_resize: EventHandler<MouseEvent>) -> Element {
     let mut search_query = use_signal(String::new);
     // Which search match is current, for Enter / Shift+Enter.
     let mut current_match = use_signal(|| 0usize);
-    // The match count of the last render, for the search box's key handler.
-    let match_count = use_hook(|| std::rc::Rc::new(std::cell::Cell::new(0usize)));
+    // The match count and current match of the last render, for the search
+    // box's key handler.
+    let match_count = use_hook(|| std::rc::Rc::new(std::cell::Cell::new((0usize, 0usize))));
     let mut is_copied = use_signal(|| false);
 
     let response = selected_tab
@@ -108,15 +109,19 @@ pub fn ResponseViewer(on_resize: EventHandler<MouseEvent>) -> Element {
                 .flatten()
                 .and_then(|json| serde_json::to_string_pretty(&json).ok());
             let text = pretty.as_deref().unwrap_or(&res.body);
-            render(
-                text,
-                mode == "Pretty",
-                &search_query.read(),
-                *current_match.read(),
-            )
+            let query = search_query.read().clone();
+            // The current match may be past the end after the response,
+            // tab or mode changed under the same query.
+            let count = find_matches(text, &query).len();
+            let current = (*current_match.read()).min(count.saturating_sub(1));
+            let (html, _) = render(text, mode == "Pretty", &query, current);
+            (html, count, current)
         });
-    let count = body_view.as_ref().map(|(_, n)| *n).unwrap_or(0);
-    match_count.set(count);
+    let (count, current) = body_view
+        .as_ref()
+        .map(|(_, n, c)| (*n, *c))
+        .unwrap_or((0, 0));
+    match_count.set((count, current));
     let is_loading = selected_tab
         .as_ref()
         .map(|t| t.request.is_loading)
@@ -166,9 +171,8 @@ pub fn ResponseViewer(on_resize: EventHandler<MouseEvent>) -> Element {
                                     scroll_to_match(0);
                                 },
                                 onkeydown: move |evt| {
-                                    let count = match_count.get();
+                                    let (count, current) = match_count.get();
                                     if evt.key() == Key::Enter && count > 0 {
-                                        let current = *current_match.peek();
                                         let next = if evt.modifiers().shift() {
                                             (current + count - 1) % count
                                         } else {
@@ -187,7 +191,7 @@ pub fn ResponseViewer(on_resize: EventHandler<MouseEvent>) -> Element {
                                 if count == 0 {
                                     "No matches"
                                 } else {
-                                    "{(*current_match.read()).min(count - 1) + 1} of {count}"
+                                    "{current + 1} of {count}"
                                 }
                             }
                         }
@@ -278,7 +282,7 @@ pub fn ResponseViewer(on_resize: EventHandler<MouseEvent>) -> Element {
                 } else if let Some(res) = &response {
                     match mode {
                         "Pretty" | "Raw" => {
-                            let html = body_view.as_ref().map(|(html, _)| with_line_numbers(html)).unwrap_or_default();
+                            let html = body_view.as_ref().map(|(html, _, _)| with_line_numbers(html)).unwrap_or_default();
                             rsx! {
                                 div { class: "py-3 pr-5", dangerous_inner_html: "{html}" }
                             }
