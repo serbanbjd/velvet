@@ -1,0 +1,641 @@
+//! Turns a pasted `curl` command into a request.
+//!
+//! Covers what browser dev tools ("Copy as cURL"), API docs and Postman's
+//! snippets produce: the method, URL, headers, `-d`/`--data*` bodies,
+//! `-F` multipart forms, `-u` basic auth and `-G`. Options that only change
+//! how curl itself behaves (`-L`, `-k`, `-s`, `--compressed`, ...) are
+//! accepted and ignored. The reverse direction is [`crate::snippet`].
+
+use crate::models::{
+    split_url, AuthConfig, AuthType, BodyType, HttpMethod, MultipartField, RequestBody,
+    RequestState,
+};
+
+/// Whether `text` looks like a curl command, so the URL bar knows to import
+/// it instead of taking it as a URL.
+pub fn looks_like_curl(text: &str) -> bool {
+    let trimmed = text.trim_start();
+    let trimmed = trimmed.strip_prefix('$').unwrap_or(trimmed).trim_start();
+    let rest = trimmed
+        .strip_prefix("curl.exe")
+        .or_else(|| trimmed.strip_prefix("curl"));
+    match rest {
+        Some(rest) => {
+            rest.is_empty()
+                || rest.starts_with(|c: char| c.is_whitespace() || c == '\\' || c == '^')
+        }
+        None => false,
+    }
+}
+
+/// Options that take a value and only affect curl itself.
+const IGNORED_WITH_VALUE: &[&str] = &[
+    "-o",
+    "--output",
+    "-m",
+    "--max-time",
+    "--connect-timeout",
+    "-x",
+    "--proxy",
+    "--retry",
+    "-w",
+    "--write-out",
+    "--cert",
+    "-E",
+    "--key",
+    "--cacert",
+    "--capath",
+    "-c",
+    "--cookie-jar",
+    "--resolve",
+    "--interface",
+    "-T",
+    "--upload-file",
+    "--max-redirs",
+    "-r",
+    "--range",
+    "-y",
+    "--speed-time",
+    "-Y",
+    "--speed-limit",
+    "--limit-rate",
+    "-K",
+    "--config",
+    "--proto",
+    "--proto-redir",
+    "--dump-header",
+    "-D",
+    "--trace",
+    "--trace-ascii",
+    "--stderr",
+    "--unix-socket",
+];
+
+/// Parses a curl command into a request named after its URL. The error
+/// says what could not be understood.
+pub fn parse_curl(command: &str) -> Result<RequestState, String> {
+    let words = split_words(command)?;
+    let mut words = words.into_iter().peekable();
+    match words.next() {
+        Some(first) if first == "curl" || first == "curl.exe" => {}
+        Some(first) if first == "$" => {
+            if words.next().as_deref() != Some("curl") {
+                return Err("this is not a curl command".to_string());
+            }
+        }
+        _ => return Err("this is not a curl command".to_string()),
+    }
+
+    let mut method: Option<String> = None;
+    let mut url: Option<String> = None;
+    let mut headers: Vec<(String, String)> = Vec::new();
+    let mut data: Vec<String> = Vec::new();
+    // `--data-binary @file`: send that file as the body.
+    let mut data_file: Option<String> = None;
+    let mut form: Vec<MultipartField> = Vec::new();
+    let mut user: Option<String> = None;
+    let mut get = false;
+    let mut head = false;
+
+    while let Some(word) = words.next() {
+        // `--name=value` is the same as `--name value`.
+        let (flag, inline) = match word.split_once('=') {
+            Some((flag, value)) if word.starts_with("--") => (flag.to_string(), Some(value)),
+            _ => (word.clone(), None),
+        };
+        let mut value = |name: &str| -> Result<String, String> {
+            match inline {
+                Some(v) => Ok(v.to_string()),
+                None => words.next().ok_or_else(|| format!("{name} needs a value")),
+            }
+        };
+        // Short options can carry their value attached: `-XPOST`, `-HAccept: x`.
+        let attached = |short: &str| -> Option<String> {
+            (word.len() > 2 && word.starts_with(short) && !word.starts_with("--"))
+                .then(|| word[short.len()..].to_string())
+        };
+
+        match flag.as_str() {
+            "-X" | "--request" => method = Some(value(&flag)?),
+            "-H" | "--header" => {
+                if let Some(header) = parse_header(&value(&flag)?) {
+                    headers.push(header);
+                }
+            }
+            "-d" | "--data" | "--data-ascii" | "--data-raw" | "--data-urlencode" => {
+                let v = value(&flag)?;
+                data.push(if flag == "--data-urlencode" {
+                    urlencode_data(&v)
+                } else {
+                    v
+                });
+            }
+            "--data-binary" => {
+                let v = value(&flag)?;
+                match v.strip_prefix('@') {
+                    Some(path) if data.is_empty() => data_file = Some(path.to_string()),
+                    _ => data.push(v),
+                }
+            }
+            "--json" => {
+                data.push(value(&flag)?);
+                headers.push(("Content-Type".into(), "application/json".into()));
+                headers.push(("Accept".into(), "application/json".into()));
+            }
+            "-F" | "--form" | "--form-string" => {
+                let v = value(&flag)?;
+                let (key, val) = v.split_once('=').unwrap_or((v.as_str(), ""));
+                let is_file = flag != "--form-string" && val.starts_with('@');
+                let val = if is_file { &val[1..] } else { val };
+                // `file=@path;type=image/png`: keep only the path.
+                let val = if is_file {
+                    val.split(';').next().unwrap_or(val)
+                } else {
+                    val
+                };
+                form.push(MultipartField {
+                    key: key.to_string(),
+                    value: val.to_string(),
+                    is_file,
+                });
+            }
+            "-u" | "--user" => user = Some(value(&flag)?),
+            "-A" | "--user-agent" => headers.push(("User-Agent".into(), value(&flag)?)),
+            "-e" | "--referer" => headers.push(("Referer".into(), value(&flag)?)),
+            "-b" | "--cookie" => {
+                let v = value(&flag)?;
+                // A value without `=` names a cookie file, which we can't read.
+                if v.contains('=') {
+                    headers.push(("Cookie".into(), v));
+                }
+            }
+            "--url" => url = Some(value(&flag)?),
+            "-G" | "--get" => get = true,
+            "-I" | "--head" => head = true,
+            _ if IGNORED_WITH_VALUE.contains(&flag.as_str()) => {
+                value(&flag)?;
+            }
+            _ if flag.starts_with('-') && flag.len() > 1 => {
+                if let Some(m) = attached("-X") {
+                    method = Some(m);
+                } else if let Some(h) = attached("-H") {
+                    if let Some(header) = parse_header(&h) {
+                        headers.push(header);
+                    }
+                } else if let Some(d) = attached("-d") {
+                    data.push(d);
+                } else if let Some(u) = attached("-u") {
+                    user = Some(u);
+                }
+                // Anything else is a flag like -L, -k, -s, -v, --compressed.
+            }
+            _ => {
+                // A pasted command can lose its line breaks and leave an
+                // escaped space ("\ ") where a continuation was.
+                if url.is_none() && !word.trim().is_empty() {
+                    url = Some(word);
+                }
+            }
+        }
+    }
+
+    let url = url.ok_or_else(|| "the curl command has no URL".to_string())?;
+    let url = if url.contains("://") {
+        url
+    } else {
+        // curl assumes http:// for a bare host.
+        format!("http://{url}")
+    };
+
+    let has_body = !data.is_empty() || data_file.is_some() || !form.is_empty();
+    let method_name = match (&method, head) {
+        (Some(m), _) => m.to_uppercase(),
+        (None, true) => "HEAD".to_string(),
+        (None, false) if has_body && !get => "POST".to_string(),
+        (None, false) => "GET".to_string(),
+    };
+    let method = HttpMethod::parse(&method_name)
+        .ok_or_else(|| format!("Velvet can't send {method_name} requests yet"))?;
+
+    let mut req = RequestState::new(method);
+    let (base, mut params) = split_url(&url);
+    req.url = url.clone();
+    if get && !data.is_empty() {
+        let (_, extra) = split_url(&format!("?{}", data.join("&")));
+        params.extend(extra);
+        data.clear();
+        req.url = crate::models::build_url_with_params(&base, &params);
+    }
+    req.params = params;
+    req.name = request_name(&base);
+
+    // Basic auth from -u, or a Bearer / Basic Authorization header.
+    req.auth = AuthConfig::default();
+    if let Some(user) = user {
+        let (name, pass) = user.split_once(':').unwrap_or((user.as_str(), ""));
+        req.auth.auth_type = AuthType::Basic;
+        req.auth.basic_username = name.to_string();
+        req.auth.basic_password = pass.to_string();
+    } else if let Some(pos) = headers
+        .iter()
+        .position(|(k, _)| k.eq_ignore_ascii_case("authorization"))
+    {
+        let value = headers[pos].1.trim();
+        if let Some(token) = strip_prefix_ci(value, "Bearer ") {
+            req.auth.auth_type = AuthType::Bearer;
+            req.auth.bearer_token = token.trim().to_string();
+            headers.remove(pos);
+        } else if let Some((name, pass)) = strip_prefix_ci(value, "Basic ")
+            .and_then(decode_basic)
+            .and_then(|pair| {
+                pair.split_once(':')
+                    .map(|(a, b)| (a.to_string(), b.to_string()))
+            })
+        {
+            req.auth.auth_type = AuthType::Basic;
+            req.auth.basic_username = name;
+            req.auth.basic_password = pass;
+            headers.remove(pos);
+        }
+    }
+
+    let content_type = headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("content-type"))
+        .map(|(_, v)| v.to_lowercase());
+    req.body = if !form.is_empty() {
+        RequestBody {
+            body_type: BodyType::Multipart,
+            multipart_fields: form,
+            ..RequestBody::default()
+        }
+    } else if let Some(path) = data_file {
+        RequestBody {
+            body_type: BodyType::Binary,
+            binary_file_path: path,
+            ..RequestBody::default()
+        }
+    } else if !data.is_empty() {
+        let joined = data.join("&");
+        let form_like = content_type
+            .as_deref()
+            .map(|ct| ct.contains("x-www-form-urlencoded"))
+            .unwrap_or_else(|| looks_like_form(&joined));
+        if form_like {
+            let (_, fields) = split_url(&format!("?{joined}"));
+            RequestBody {
+                body_type: BodyType::UrlEncoded,
+                url_encoded_fields: fields
+                    .into_iter()
+                    .map(|(k, v)| (percent_decode(&k), percent_decode(&v)))
+                    .collect(),
+                ..RequestBody::default()
+            }
+        } else {
+            RequestBody {
+                body_type: BodyType::Raw,
+                raw_content: joined,
+                ..RequestBody::default()
+            }
+        }
+    } else {
+        RequestBody::default()
+    };
+    // A form body type sets its own Content-Type.
+    if matches!(
+        req.body.body_type,
+        BodyType::Multipart | BodyType::UrlEncoded
+    ) {
+        headers.retain(|(k, _)| !k.eq_ignore_ascii_case("content-type"));
+    }
+    req.headers = headers;
+    Ok(req)
+}
+
+/// A name for an imported request: the method-free last path segments of
+/// the URL, e.g. `users/42` for `https://api.example.com/v1/users/42`.
+fn request_name(base_url: &str) -> String {
+    let path = base_url
+        .split_once("://")
+        .map(|(_, rest)| rest)
+        .unwrap_or(base_url);
+    let mut parts = path.split('/');
+    let host = parts.next().unwrap_or_default();
+    let segments: Vec<&str> = parts.filter(|s| !s.is_empty()).collect();
+    match segments.len() {
+        0 => host.to_string(),
+        1 => segments[0].to_string(),
+        n => format!("{}/{}", segments[n - 2], segments[n - 1]),
+    }
+}
+
+fn parse_header(text: &str) -> Option<(String, String)> {
+    let (name, value) = text.split_once(':')?;
+    let name = name.trim();
+    if name.is_empty() {
+        return None;
+    }
+    Some((name.to_string(), value.trim().to_string()))
+}
+
+fn strip_prefix_ci<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
+    (text.len() >= prefix.len() && text[..prefix.len()].eq_ignore_ascii_case(prefix))
+        .then(|| &text[prefix.len()..])
+}
+
+fn decode_basic(encoded: &str) -> Option<String> {
+    use base64::Engine as _;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(encoded.trim())
+        .ok()?;
+    String::from_utf8(bytes).ok()
+}
+
+/// `a=1&b=two`, with no characters a form value wouldn't have.
+fn looks_like_form(data: &str) -> bool {
+    !data.is_empty()
+        && data.split('&').all(|pair| {
+            let (key, _) = pair.split_once('=').unwrap_or((pair, ""));
+            pair.contains('=')
+                && !key.is_empty()
+                && key
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "_-.[]%".contains(c))
+        })
+        && !data.contains(char::is_whitespace)
+}
+
+/// `--data-urlencode name=value` sends `value` percent-encoded.
+fn urlencode_data(text: &str) -> String {
+    match text.split_once('=') {
+        Some((name, value)) if !name.is_empty() => format!("{name}={}", percent_encode(value)),
+        Some((_, value)) => percent_encode(value),
+        None => percent_encode(text),
+    }
+}
+
+fn percent_encode(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for byte in text.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(byte as char)
+            }
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
+fn percent_decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'+' => out.push(b' '),
+            b'%' if i + 2 < bytes.len() => {
+                let hex = |b: u8| (b as char).to_digit(16);
+                match (hex(bytes[i + 1]), hex(bytes[i + 2])) {
+                    (Some(hi), Some(lo)) => {
+                        out.push((hi * 16 + lo) as u8);
+                        i += 2;
+                    }
+                    _ => out.push(b'%'),
+                }
+            }
+            b => out.push(b),
+        }
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Splits a shell command line into words the way a POSIX shell (and
+/// Windows `cmd` with `^` continuations) would: single quotes are literal,
+/// double quotes allow `\` escapes, `$'...'` understands `\n` and friends,
+/// and a backslash or caret before a line break joins the lines.
+fn split_words(command: &str) -> Result<Vec<String>, String> {
+    let mut words = Vec::new();
+    let mut current = String::new();
+    let mut in_word = false;
+    let mut chars = command.chars().peekable();
+
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' | '^' if matches!(chars.peek(), Some('\n') | Some('\r')) => {
+                // Line continuation.
+                if chars.peek() == Some(&'\r') {
+                    chars.next();
+                }
+                if chars.peek() == Some(&'\n') {
+                    chars.next();
+                }
+            }
+            '\\' => {
+                if let Some(next) = chars.next() {
+                    current.push(next);
+                    in_word = true;
+                }
+            }
+            '\'' => {
+                in_word = true;
+                loop {
+                    match chars.next() {
+                        Some('\'') => break,
+                        Some(ch) => current.push(ch),
+                        None => return Err("a single quote is never closed".to_string()),
+                    }
+                }
+            }
+            '"' => {
+                in_word = true;
+                loop {
+                    match chars.next() {
+                        Some('"') => break,
+                        Some('\\') => match chars.next() {
+                            Some(ch @ ('"' | '\\' | '$' | '`')) => current.push(ch),
+                            Some('\n') => {}
+                            Some(ch) => {
+                                current.push('\\');
+                                current.push(ch);
+                            }
+                            None => return Err("a double quote is never closed".to_string()),
+                        },
+                        Some(ch) => current.push(ch),
+                        None => return Err("a double quote is never closed".to_string()),
+                    }
+                }
+            }
+            '$' if chars.peek() == Some(&'\'') => {
+                chars.next();
+                in_word = true;
+                loop {
+                    match chars.next() {
+                        Some('\'') => break,
+                        Some('\\') => match chars.next() {
+                            Some('n') => current.push('\n'),
+                            Some('t') => current.push('\t'),
+                            Some('r') => current.push('\r'),
+                            Some(ch) => current.push(ch),
+                            None => return Err("a quote is never closed".to_string()),
+                        },
+                        Some(ch) => current.push(ch),
+                        None => return Err("a quote is never closed".to_string()),
+                    }
+                }
+            }
+            c if c.is_whitespace() => {
+                if in_word {
+                    words.push(std::mem::take(&mut current));
+                    in_word = false;
+                }
+            }
+            c => {
+                current.push(c);
+                in_word = true;
+            }
+        }
+    }
+    if in_word {
+        words.push(current);
+    }
+    Ok(words)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_curl_commands() {
+        assert!(looks_like_curl("curl https://x.dev"));
+        assert!(looks_like_curl("  $ curl -X POST x"));
+        assert!(looks_like_curl("curl\\\n  'https://x.dev'"));
+        assert!(!looks_like_curl("https://curl.se"));
+        assert!(!looks_like_curl("curly"));
+    }
+
+    #[test]
+    fn parses_a_simple_get() {
+        let req = parse_curl("curl https://api.example.com/v1/users/42").unwrap();
+        assert_eq!(req.method, HttpMethod::GET);
+        assert_eq!(req.url, "https://api.example.com/v1/users/42");
+        assert_eq!(req.name, "users/42");
+        assert_eq!(req.auth.auth_type, AuthType::None);
+    }
+
+    #[test]
+    fn parses_chrome_copy_as_curl() {
+        let cmd = r#"curl 'https://api.example.com/search?q=velvet&page=2' \
+  -H 'accept: application/json' \
+  -H 'authorization: Bearer abc.def' \
+  -H 'content-type: application/json' \
+  --data-raw '{"name":"it'\''s"}' \
+  --compressed"#;
+        let req = parse_curl(cmd).unwrap();
+        assert_eq!(req.method, HttpMethod::POST);
+        assert_eq!(req.url, "https://api.example.com/search?q=velvet&page=2");
+        assert_eq!(
+            req.params,
+            vec![
+                ("q".to_string(), "velvet".to_string()),
+                ("page".to_string(), "2".to_string())
+            ]
+        );
+        assert_eq!(req.auth.auth_type, AuthType::Bearer);
+        assert_eq!(req.auth.bearer_token, "abc.def");
+        assert_eq!(req.body.body_type, BodyType::Raw);
+        assert_eq!(req.body.raw_content, r#"{"name":"it's"}"#);
+        assert_eq!(
+            req.headers,
+            vec![
+                ("accept".to_string(), "application/json".to_string()),
+                ("content-type".to_string(), "application/json".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn parses_form_data_and_basic_auth() {
+        let req =
+            parse_curl("curl -u me:secret -d name=Ana%20B -d age=30 https://x.dev/people").unwrap();
+        assert_eq!(req.method, HttpMethod::POST);
+        assert_eq!(req.auth.auth_type, AuthType::Basic);
+        assert_eq!(req.auth.basic_username, "me");
+        assert_eq!(req.auth.basic_password, "secret");
+        assert_eq!(req.body.body_type, BodyType::UrlEncoded);
+        assert_eq!(
+            req.body.url_encoded_fields,
+            vec![
+                ("name".to_string(), "Ana B".to_string()),
+                ("age".to_string(), "30".to_string())
+            ]
+        );
+    }
+
+    #[test]
+    fn parses_multipart_and_explicit_method() {
+        let req = parse_curl(
+            "curl -XPUT https://x.dev/upload -F 'file=@/tmp/a.png;type=image/png' -F note=hi",
+        )
+        .unwrap();
+        assert_eq!(req.method, HttpMethod::PUT);
+        assert_eq!(req.body.body_type, BodyType::Multipart);
+        assert_eq!(req.body.multipart_fields.len(), 2);
+        assert!(req.body.multipart_fields[0].is_file);
+        assert_eq!(req.body.multipart_fields[0].value, "/tmp/a.png");
+        assert_eq!(req.body.multipart_fields[1].value, "hi");
+    }
+
+    #[test]
+    fn get_moves_data_into_the_query() {
+        let req = parse_curl("curl -G https://x.dev/s -d q=1 --data-urlencode 'n=a b'").unwrap();
+        assert_eq!(req.method, HttpMethod::GET);
+        assert_eq!(req.url, "https://x.dev/s?q=1&n=a%20b");
+        assert_eq!(req.body.body_type, BodyType::None);
+    }
+
+    #[test]
+    fn binary_file_body_and_ignored_options() {
+        let req = parse_curl(
+            "curl -s -L -o out.json --max-time 5 --data-binary @body.bin -H 'Content-Type: application/octet-stream' x.dev",
+        )
+        .unwrap();
+        assert_eq!(req.url, "http://x.dev");
+        assert_eq!(req.body.body_type, BodyType::Binary);
+        assert_eq!(req.body.binary_file_path, "body.bin");
+    }
+
+    #[test]
+    fn windows_caret_continuations_and_inline_values() {
+        let req =
+            parse_curl("curl ^\r\n  --request=DELETE ^\r\n  --url=https://x.dev/a/1").unwrap();
+        assert_eq!(req.method, HttpMethod::DELETE);
+        assert_eq!(req.url, "https://x.dev/a/1");
+    }
+
+    #[test]
+    fn a_command_pasted_without_its_line_breaks_still_parses() {
+        let req = parse_curl("curl \\  'https://x.dev/a' \\  -H 'x-a: 1'").unwrap();
+        assert_eq!(req.url, "https://x.dev/a");
+        assert_eq!(req.headers, vec![("x-a".to_string(), "1".to_string())]);
+    }
+
+    #[test]
+    fn non_json_data_stays_raw() {
+        let req = parse_curl("curl https://x.dev -d 'hello world'").unwrap();
+        assert_eq!(req.body.body_type, BodyType::Raw);
+        assert_eq!(req.body.raw_content, "hello world");
+    }
+
+    #[test]
+    fn reports_what_it_cannot_parse() {
+        assert!(parse_curl("wget x").is_err());
+        assert!(parse_curl("curl -H 'a: b'").unwrap_err().contains("no URL"));
+        assert!(parse_curl("curl 'https://x").unwrap_err().contains("quote"));
+        assert!(parse_curl("curl -X BREW https://x.dev")
+            .unwrap_err()
+            .contains("BREW"));
+    }
+}

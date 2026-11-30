@@ -98,6 +98,8 @@ Add `--json` to any command for machine-readable output. Errors go to stderr
 | `remove <path> [--recursive]` | Delete a request or folder |
 | `env list / show / create / set / unset / use` | Environments and variables |
 | `import <file-or-url> [--name]` | Import a spec as a new collection |
+| `import --curl '<curl command>' --name <path> [--force]` | Save a curl command (from docs or browser dev tools) as a request; `-` reads it from stdin |
+| `code <path> [--as curl\|fetch\|python\|rust] [--env NAME] [--var k=v]` | Print a saved request as code, with variables filled in |
 
 Request flags (for `send` and `request add`): `-X METHOD`, `--url`,
 `-H 'Name: value'`, `-q key=value`, `--path-param name=value`, one body of

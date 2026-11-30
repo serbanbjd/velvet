@@ -290,6 +290,8 @@ pub async fn send_request(
 
     match response {
         Ok(res) => {
+            let headers_ms = elapsed_ms();
+            let http_version = format!("{:?}", res.version());
             let status = res.status().as_u16();
             let status_text = res
                 .status()
@@ -325,6 +327,8 @@ pub async fn send_request(
             let time_ms = elapsed_ms();
             Ok(ResponseData {
                 headers,
+                headers_ms,
+                http_version,
                 ..response_from_bytes(status, status_text, content_type, bytes, time_ms)
             })
         }
@@ -922,9 +926,11 @@ mod tests {
         let (url, server) = one_shot_server(reply, zero).await;
         let mut req = RequestState::new(HttpMethod::GET);
         req.url = url;
-        send_request(&clients_with_timeout(5), req.clone(), None)
+        let res = send_request(&clients_with_timeout(5), req.clone(), None)
             .await
             .unwrap();
+        assert_eq!(res.http_version, "HTTP/1.1");
+        assert!(res.headers_ms <= res.time_ms);
         let sent = server.await.unwrap().to_ascii_lowercase();
         let expected = format!("user-agent: {}", crate::network::USER_AGENT).to_ascii_lowercase();
         assert!(sent.contains(&expected), "{sent}");

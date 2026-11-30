@@ -103,13 +103,36 @@ enum Command {
     /// Manage environments and their variables
     #[command(subcommand)]
     Env(EnvCommand),
-    /// Import an OpenAPI, Postman, Insomnia or Bruno file, folder or URL as a collection
+    /// Import an OpenAPI, Postman, Insomnia or Bruno file, folder or URL as a
+    /// collection, or with --curl a curl command as one request
     Import {
-        /// File path, Bruno collection folder or http(s) URL
+        /// File path, Bruno collection folder or http(s) URL; with --curl,
+        /// the curl command ("-" reads it from stdin)
         source: String,
-        /// Name for the new collection (defaults to the one in the file)
+        /// Name for the new collection (defaults to the one in the file);
+        /// with --curl, where to save the request: <Collection>/[Folder/...]/<Request>
         #[arg(long)]
         name: Option<String>,
+        /// SOURCE is a curl command, saved as one request at --name
+        #[arg(long)]
+        curl: bool,
+        /// With --curl, overwrite an existing request at --name
+        #[arg(long, requires = "curl")]
+        force: bool,
+    },
+    /// Print a saved request as code to run elsewhere
+    Code {
+        /// <Collection>/[Folder/...]/<Request>
+        path: String,
+        /// curl, fetch, python or rust
+        #[arg(long = "as", default_value = "curl", value_name = "LANGUAGE")]
+        language: String,
+        /// Environment to fill {{variables}} from (default: the active one)
+        #[arg(long)]
+        env: Option<String>,
+        /// Extra variable, as key=value; wins over the environment
+        #[arg(long = "var")]
+        vars: Vec<String>,
     },
 }
 
@@ -745,7 +768,76 @@ fn run(cli: Cli) -> Result<i32> {
             ));
         }
         Command::Env(cmd) => env_command(&mut store, ws_name.as_deref(), cmd, out)?,
-        Command::Import { source, name } => {
+        Command::Import {
+            source,
+            name,
+            curl: true,
+            force,
+        } => {
+            let command = if source == "-" {
+                let mut text = String::new();
+                std::io::Read::read_to_string(&mut std::io::stdin(), &mut text)?;
+                text
+            } else {
+                source
+            };
+            let path = name.ok_or_else(|| {
+                anyhow!("--curl needs --name <Collection>/[Folder/...]/<Request> to save it at")
+            })?;
+            let (_, request_name) = tree::split_request_path(&path)?;
+            let mut request = engine::curl::parse_curl(&command)
+                .map_err(|e| anyhow!("could not read the curl command: {e}"))?;
+            request.name = request_name;
+            request.path_params =
+                engine::models::sync_path_params(&request.url, &request.path_params);
+            let ws = store.workspace(ws_name.as_deref())?;
+            let replaced = save_request(ws.collections, &path, request.clone(), force)?;
+            store.save()?;
+            emit(
+                out,
+                json!({ "saved": path, "replaced": replaced, "method": request.method.as_str(), "url": request.url }),
+                || {
+                    say!(
+                        "Saved {} {} as {}",
+                        request.method.as_str(),
+                        request.url,
+                        path
+                    )
+                },
+            );
+        }
+        Command::Code {
+            path,
+            language,
+            env,
+            vars,
+        } => {
+            let lang = engine::snippet::SnippetLanguage::from_id(&language).ok_or_else(|| {
+                anyhow!("--as must be one of: curl, fetch, python, rust (got '{language}')")
+            })?;
+            let ws = store.workspace(ws_name.as_deref())?;
+            let request = tree::get_request(ws.collections, &path)?.clone();
+            let collection_vars = tree::collection_variables_for(ws.collections, &path);
+            let options = SendOptions {
+                env,
+                vars,
+                save_response: false,
+                fail: false,
+                timeout: None,
+            };
+            let scope = pick_environment(ws.environments, collection_vars, &options)?;
+            let auth = tree::effective_auth(ws.collections, Some(&path), &request.auth);
+            let code = engine::snippet::snippet(&request, &auth, scope.as_ref(), lang);
+            emit(out, json!({ "language": lang.id(), "code": code }), || {
+                say!("{}", code.trim_end())
+            });
+        }
+        Command::Import {
+            source,
+            name,
+            curl: false,
+            ..
+        } => {
             let dir = std::path::Path::new(&source);
             let (mut collection, environments) = if dir.is_dir() {
                 engine::bru::parse_bruno_dir(dir).map_err(|e| anyhow!(e))?
