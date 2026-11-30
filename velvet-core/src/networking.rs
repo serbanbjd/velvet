@@ -463,6 +463,22 @@ pub fn url_and_query(
     Ok((base_url, query))
 }
 
+/// A URL query pair after its variables are filled in. A bare `{{common}}`
+/// whose value is query text (`page=1&limit=50`) is that text's pairs, as
+/// it was when the whole URL was filled in before splitting.
+pub fn query_text_pairs((key, value): (String, String)) -> Vec<(String, String)> {
+    if !value.is_empty() || !(key.contains('=') || key.contains('&')) {
+        return vec![(key, value)];
+    }
+    key.split('&')
+        .filter(|part| !part.is_empty())
+        .map(|part| {
+            let (k, v) = part.split_once('=').unwrap_or((part, ""));
+            (percent_decode(k), percent_decode(v))
+        })
+        .collect()
+}
+
 /// The query string to send. For backward compatibility the params table is
 /// merged with the URL's own query: a non-empty table value wins, an empty
 /// one falls back to the URL's value, and URL-only params are appended so
@@ -500,11 +516,12 @@ fn query_params(
         if k.is_empty() {
             continue;
         }
-        let pair = resolve_pair(k, v, active_env)?;
-        if seen_keys.iter().any(|sk| *sk == percent_decode(&pair.0)) {
-            continue;
+        for pair in query_text_pairs(resolve_pair(k, v, active_env)?) {
+            if seen_keys.iter().any(|sk| *sk == percent_decode(&pair.0)) {
+                continue;
+            }
+            query.push(pair);
         }
-        query.push(pair);
     }
     Ok(query)
 }
@@ -811,6 +828,15 @@ mod tests {
             query,
             pairs(&[("id", "42"), ("page", "2"), ("sort", "asc")])
         );
+    }
+
+    #[test]
+    fn a_variable_holding_query_text_is_split_into_pairs() {
+        let env = env_with(&[("host", "https://x.dev"), ("common", "page=1&limit=50")]);
+        let mut req = RequestState::new(HttpMethod::GET);
+        req.url = "{{host}}/items?{{common}}&q=a".into();
+        let (_, query) = url_and_query(&req, Some(&env)).unwrap();
+        assert_eq!(query, pairs(&[("page", "1"), ("limit", "50"), ("q", "a")]));
     }
 
     #[test]
