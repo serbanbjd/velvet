@@ -32,7 +32,7 @@ pub fn item_at<'a>(
     }
 }
 
-fn item_at_mut<'a>(
+pub fn item_at_mut<'a>(
     items: &'a mut [CollectionItem],
     index_path: &[usize],
 ) -> Option<&'a mut CollectionItem> {
@@ -539,6 +539,7 @@ mod tests {
             auth: Default::default(),
             path: None,
             scripts: Default::default(),
+            headers: Vec::new(),
         }
     }
 

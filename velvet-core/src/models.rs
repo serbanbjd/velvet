@@ -947,13 +947,14 @@ pub enum CollectionItem {
         name: String,
         items: Vec<CollectionItem>,
         source_url: Option<String>,
-        /// Collection variables. Only used on top-level folders (collections):
-        /// requests inside resolve them, with the active environment
-        /// taking precedence.
+        /// Variables of this collection or folder. A request sees those of
+        /// every folder it is in, an inner folder's winning over an outer
+        /// one's, and the active environment's winning over all of them.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         variables: Vec<EnvVariable>,
-        /// Default authorization for requests in this collection whose auth
-        /// is [`AuthType::Inherit`]. Only used on top-level folders.
+        /// Default authorization for the requests inside whose auth is
+        /// [`AuthType::Inherit`]; the nearest folder that sets one wins. In
+        /// a folder below a collection, `None` also means "inherit".
         #[serde(default, skip_serializing_if = "AuthConfig::is_default")]
         auth: AuthConfig,
         /// For a collection kept as a folder of files (see
@@ -961,10 +962,14 @@ pub enum CollectionItem {
         /// top-level folders; the data file then stores just a stub.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         path: Option<String>,
-        /// Scripts run for every request in this collection, before the
-        /// request's own. Only used on top-level folders.
+        /// Scripts run for every request inside, before the request's own:
+        /// the collection's first, then each folder's down to the request.
         #[serde(default, skip_serializing_if = "RequestScripts::is_empty")]
         scripts: RequestScripts,
+        /// Headers sent with every request inside, the nearest folder's
+        /// winning; a request's own header of the same name replaces them.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        headers: Vec<KeyValue>,
     },
     Request(String, RequestState),
 }
@@ -974,11 +979,12 @@ pub enum AppView {
     #[default]
     Collections,
     Environments,
-    /// Variables of the collection at `Workspace::selected_collection_index`.
+    /// Variables of the collection or folder at `Workspace::selected_folder`.
     CollectionVariables,
-    /// Default authorization of the collection at `Workspace::selected_collection_index`.
+    /// Default authorization and headers of the collection or folder at
+    /// `Workspace::selected_folder`.
     CollectionAuth,
-    /// Scripts of the collection at `Workspace::selected_collection_index`.
+    /// Scripts of the collection or folder at `Workspace::selected_folder`.
     CollectionScripts,
     /// The collection runner, for the folder at this index path (a
     /// collection is one index long).
@@ -997,7 +1003,8 @@ pub struct Workspace {
     /// Bumped by the Ctrl/Cmd+S menu item; the workbench saves the active
     /// tab whenever it changes.
     pub save_requests: u64,
-    pub selected_collection_index: Option<usize>,
+    /// The collection or folder (by index path) the collection pages show.
+    pub selected_folder: Option<Vec<usize>>,
     /// A variable to scroll to and highlight on the variables page, set when
     /// jumping there from a `{{variable}}` in a request.
     pub focus_variable: Option<String>,
@@ -1024,7 +1031,7 @@ impl Workspace {
         (self.tabs, self.active_tab_id, self.next_tab_id) = Self::tabs_from(data);
         self.active_view = AppView::Collections;
         self.selected_env_index = None;
-        self.selected_collection_index = None;
+        self.selected_folder = None;
         self.focus_variable = None;
     }
 
@@ -1443,6 +1450,7 @@ mod tests {
             auth: AuthConfig::default(),
             path: None,
             scripts: Default::default(),
+            headers: Vec::new(),
         };
         let mut data = AppData {
             collections: vec![CollectionItem::Folder {
@@ -1453,6 +1461,7 @@ mod tests {
                 auth: AuthConfig::default(),
                 path: None,
                 scripts: Default::default(),
+                headers: Vec::new(),
             }],
             tabs: vec![Tab::new(1, get.clone(), None), Tab::new(2, get, None)],
             ..AppData::default()
@@ -1615,7 +1624,7 @@ mod tests {
             sidebar_width: 256.0,
             response_height: 300.0,
             save_requests: 0,
-            selected_collection_index: None,
+            selected_folder: None,
             focus_variable: None,
         }
     }

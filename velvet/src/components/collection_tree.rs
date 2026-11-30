@@ -140,6 +140,9 @@ pub fn CollectionEntry(
             let index_path_for_duplicate = index_path.clone();
             let index_path_for_move = index_path.clone();
             let index_path_for_run = index_path.clone();
+            let index_path_for_vars = index_path.clone();
+            let index_path_for_auth = index_path.clone();
+            let index_path_for_scripts = index_path.clone();
 
             let folder_name_display = folder_name.clone();
             let index_path_for_toggle_guard = index_path.clone();
@@ -273,43 +276,41 @@ pub fn CollectionEntry(
                                         Plus { size: 14 }
                                         "New Request"
                                     }
-                                    if let Some(idx) = root_idx {
-                                        button {
-                                            class: theme::MENU_ITEM,
-                                            onclick: move |e| {
-                                                e.stop_propagation();
-                                                let mut ws = workspace.write();
-                                                ws.selected_collection_index = Some(idx);
-                                                ws.active_view = AppView::CollectionVariables;
-                                                menu_open_collection.set(None);
-                                            },
-                                            Layers { size: 14 }
-                                            "Variables"
-                                        }
-                                        button {
-                                            class: theme::MENU_ITEM,
-                                            onclick: move |e| {
-                                                e.stop_propagation();
-                                                let mut ws = workspace.write();
-                                                ws.selected_collection_index = Some(idx);
-                                                ws.active_view = AppView::CollectionAuth;
-                                                menu_open_collection.set(None);
-                                            },
-                                            Lock { size: 14 }
-                                            "Authorization"
-                                        }
-                                        button {
-                                            class: theme::MENU_ITEM,
-                                            onclick: move |e| {
-                                                e.stop_propagation();
-                                                let mut ws = workspace.write();
-                                                ws.selected_collection_index = Some(idx);
-                                                ws.active_view = AppView::CollectionScripts;
-                                                menu_open_collection.set(None);
-                                            },
-                                            CodeIcon { size: 14 }
-                                            "Scripts"
-                                        }
+                                    button {
+                                        class: theme::MENU_ITEM,
+                                        onclick: move |e| {
+                                            e.stop_propagation();
+                                            let mut ws = workspace.write();
+                                            ws.selected_folder = Some(index_path_for_vars.clone());
+                                            ws.active_view = AppView::CollectionVariables;
+                                            menu_open_collection.set(None);
+                                        },
+                                        Layers { size: 14 }
+                                        "Variables"
+                                    }
+                                    button {
+                                        class: theme::MENU_ITEM,
+                                        onclick: move |e| {
+                                            e.stop_propagation();
+                                            let mut ws = workspace.write();
+                                            ws.selected_folder = Some(index_path_for_auth.clone());
+                                            ws.active_view = AppView::CollectionAuth;
+                                            menu_open_collection.set(None);
+                                        },
+                                        Lock { size: 14 }
+                                        "Auth & headers"
+                                    }
+                                    button {
+                                        class: theme::MENU_ITEM,
+                                        onclick: move |e| {
+                                            e.stop_propagation();
+                                            let mut ws = workspace.write();
+                                            ws.selected_folder = Some(index_path_for_scripts.clone());
+                                            ws.active_view = AppView::CollectionScripts;
+                                            menu_open_collection.set(None);
+                                        },
+                                        CodeIcon { size: 14 }
+                                        "Scripts"
                                     }
                                     button {
                                         class: theme::MENU_ITEM,

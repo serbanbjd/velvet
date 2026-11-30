@@ -55,6 +55,7 @@ pub fn parse_postman(content: &str) -> Result<CollectionItem, String> {
         auth: parse_auth(&v["auth"]).unwrap_or_default(),
         path: None,
         scripts: Default::default(),
+        headers: Vec::new(),
     })
 }
 
@@ -132,9 +133,11 @@ fn parse_items(items: &[Value]) -> Vec<CollectionItem> {
                 items: parse_items(sub_items),
                 source_url: None,
                 variables: vec![],
-                auth: Default::default(),
+                // A folder's own auth, which its requests that inherit use.
+                auth: parse_auth(&item["auth"]).unwrap_or_default(),
                 path: None,
                 scripts: Default::default(),
+                headers: Vec::new(),
             });
         } else if let Some(request_val) = item.get("request") {
             let request_name = item["name"].as_str().unwrap_or("Request").to_string();
@@ -498,5 +501,25 @@ mod tests {
         };
         assert_eq!(auth_of(0), AuthType::Inherit);
         assert_eq!(auth_of(1), AuthType::None);
+    }
+
+    #[test]
+    fn folders_keep_their_auth() {
+        let content = r#"{
+          "info": { "name": "T", "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json" },
+          "item": [{
+            "name": "Admin",
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{adminToken}}" }] },
+            "item": [{ "name": "req", "request": { "method": "GET", "url": "https://x.dev" } }]
+          }]
+        }"#;
+        let CollectionItem::Folder { items, .. } = parse_postman(content).unwrap() else {
+            panic!()
+        };
+        let CollectionItem::Folder { auth, .. } = &items[0] else {
+            panic!()
+        };
+        assert_eq!(auth.auth_type, AuthType::Bearer);
+        assert_eq!(auth.bearer_token, "{{adminToken}}");
     }
 }

@@ -223,7 +223,7 @@ struct AuthArgs {
     /// No auth
     #[arg(long, group = "auth_choice")]
     none: bool,
-    /// Use the collection's auth (requests only)
+    /// Use the auth of the request's folders or collection (requests only)
     #[arg(long, group = "auth_choice")]
     inherit: bool,
 }
@@ -707,7 +707,7 @@ fn run(cli: Cli) -> Result<i32> {
                 }
             }
             let collection_vars = tree::collection_variables_for(ws.collections, &path);
-            let env = pick_environment(ws.environments, collection_vars, &send)?;
+            let env = pick_environment(ws.environments, &collection_vars, &send)?;
             let mut outgoing = request.clone();
             outgoing.auth = tree::effective_auth(ws.collections, Some(&path), &request.auth);
             let url = final_url(&outgoing, env.as_ref());
@@ -757,8 +757,8 @@ fn run(cli: Cli) -> Result<i32> {
             let collection_vars = save_as
                 .as_deref()
                 .map(|p| tree::collection_variables_for(ws.collections, p))
-                .unwrap_or(&[]);
-            let env = pick_environment(ws.environments, collection_vars, &send)?;
+                .unwrap_or_default();
+            let env = pick_environment(ws.environments, &collection_vars, &send)?;
             let mut outgoing = request.clone();
             outgoing.auth = tree::effective_auth(ws.collections, save_as.as_deref(), &request.auth);
             let url = final_url(&outgoing, env.as_ref());
@@ -967,7 +967,11 @@ fn run(cli: Cli) -> Result<i32> {
                 anyhow!("--as must be one of: curl, fetch, python, rust (got '{language}')")
             })?;
             let ws = store.workspace(ws_name.as_deref())?;
-            let request = tree::get_request(ws.collections, &path)?.clone();
+            let mut request = tree::get_request(ws.collections, &path)?.clone();
+            request.headers = engine::variables::with_inherited_headers(
+                tree::inherited_headers_for(ws.collections, &path),
+                request.headers,
+            );
             let collection_vars = tree::collection_variables_for(ws.collections, &path);
             let options = SendOptions {
                 env,
@@ -976,7 +980,7 @@ fn run(cli: Cli) -> Result<i32> {
                 fail: false,
                 timeout: None,
             };
-            let scope = pick_environment(ws.environments, collection_vars, &options)?;
+            let scope = pick_environment(ws.environments, &collection_vars, &options)?;
             let auth = tree::effective_auth(ws.collections, Some(&path), &request.auth);
             let code = engine::snippet::snippet(&request, &auth, scope.as_ref(), lang);
             emit(out, json!({ "language": lang.id(), "code": code }), || {

@@ -53,7 +53,7 @@ pub struct RequestArgs {
     #[arg(long, requires = "api_key")]
     pub api_key_in_query: bool,
     /// Send no auth, even if the collection has some (the default is to use
-    /// the collection's auth)
+    /// its folders' or collection's auth)
     #[arg(long, group = "auth_kind")]
     pub no_auth: bool,
 }

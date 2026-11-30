@@ -2,7 +2,9 @@
 //! the first segment is the collection, the last one the item itself.
 
 use crate::engine::collections;
-use crate::engine::models::{AuthConfig, AuthType, CollectionItem, EnvVariable, RequestState};
+use crate::engine::models::{
+    AuthConfig, AuthType, CollectionItem, EnvVariable, KeyValue, RequestState,
+};
 use anyhow::{anyhow, bail, Result};
 use serde_json::{json, Value};
 
@@ -56,6 +58,7 @@ pub fn ensure_folder(
                     auth: Default::default(),
                     path: None,
                     scripts: Default::default(),
+                    headers: Vec::new(),
                 };
                 collections::append_to_folder(items, &index_path, folder)
                     .ok_or_else(|| anyhow!("could not create folder '{}'", segment))?
@@ -109,8 +112,15 @@ pub fn collection_path_mut<'a>(
         .ok_or_else(|| anyhow!("no collection named '{}'", name))
 }
 
+/// Index path of the folder a request saved at `path` would be in, when
+/// that folder exists.
+fn folder_of(items: &[CollectionItem], path: &str) -> Option<Vec<usize>> {
+    let (folders, _) = split_request_path(path).ok()?;
+    collections::find_folder_by_name_path(items, &folders.join("/"))
+}
+
 /// The auth a request saved at `path` is sent with: its own, or its
-/// collection's when it inherits (like the app's `variables::request_auth`).
+/// folders' when it inherits (like the app's `variables::request_auth`).
 pub fn effective_auth(
     items: &[CollectionItem],
     path: Option<&str>,
@@ -119,35 +129,21 @@ pub fn effective_auth(
     if own.auth_type != AuthType::Inherit {
         return own.clone();
     }
-    let Some(root) = path.and_then(|p| segments(p).into_iter().next()) else {
-        return AuthConfig::default();
-    };
-    items
-        .iter()
-        .find_map(|item| match item {
-            CollectionItem::Folder { name, auth, .. } if *name == root => Some(auth),
-            _ => None,
-        })
-        .filter(|auth| auth.auth_type != AuthType::Inherit)
-        .cloned()
-        .unwrap_or_default()
+    let at = path.and_then(|p| folder_of(items, p));
+    crate::engine::variables::inherited_auth_in(items, at.as_deref())
 }
 
-/// Variables of the collection the item at `path` lives in; empty when
-/// there is no such collection.
-pub fn collection_variables_for<'a>(items: &'a [CollectionItem], path: &str) -> &'a [EnvVariable] {
-    let Some(root) = segments(path).into_iter().next() else {
-        return &[];
-    };
-    items
-        .iter()
-        .find_map(|item| match item {
-            CollectionItem::Folder {
-                name, variables, ..
-            } if *name == root => Some(variables.as_slice()),
-            _ => None,
-        })
-        .unwrap_or(&[])
+/// Variables of the collection and folders the request at `path` lives
+/// in, outermost first; empty when there is no such collection.
+pub fn collection_variables_for(items: &[CollectionItem], path: &str) -> Vec<EnvVariable> {
+    let at = folder_of(items, path);
+    crate::engine::variables::folder_variables_in(items, at.as_deref())
+}
+
+/// The headers the folders above a request at `path` add to it.
+pub fn inherited_headers_for(items: &[CollectionItem], path: &str) -> Vec<KeyValue> {
+    let at = folder_of(items, path);
+    crate::engine::variables::inherited_headers_in(items, at.as_deref())
 }
 
 /// Index path of the request at `path`, if it exists.

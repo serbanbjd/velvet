@@ -1,24 +1,28 @@
 use crate::components::variable_table::VariableTable;
+use crate::engine::collections::item_at;
 use crate::engine::models::{AppData, CollectionItem, Workspace};
 use crate::engine::variables::VarSource;
 use crate::icons::*;
 use crate::theme;
 use dioxus::prelude::*;
 
-/// Variables page for one collection (opened from its sidebar menu).
+/// Variables page for one collection or folder (opened from its sidebar
+/// menu).
 #[component]
 pub fn CollectionVariables() -> Element {
     let app_data = use_context::<Signal<AppData>>();
     let workspace = use_context::<Signal<Workspace>>();
 
-    let index = workspace.read().selected_collection_index;
-    let collection = index.and_then(|i| match app_data.read().collections.get(i) {
-        Some(CollectionItem::Folder {
-            name, variables, ..
-        }) => Some((name.clone(), variables.clone())),
-        _ => None,
-    });
-    let (Some(index), Some((name, variables))) = (index, collection) else {
+    let path = workspace.read().selected_folder.clone();
+    let folder = path
+        .as_ref()
+        .and_then(|p| match item_at(&app_data.read().collections, p) {
+            Some(CollectionItem::Folder {
+                name, variables, ..
+            }) => Some((name.clone(), variables.clone())),
+            _ => None,
+        });
+    let (Some(path), Some((name, variables))) = (path, folder) else {
         return rsx! {
             div { class: "flex-1 flex items-center justify-center text-slate-500", "Pick a collection from the sidebar" }
         };
@@ -39,6 +43,13 @@ pub fn CollectionVariables() -> Element {
         None => Vec::new(),
     };
     let total = variables.len();
+    let is_collection = path.len() == 1;
+    let kind = if is_collection {
+        "Collection"
+    } else {
+        "Folder"
+    };
+    let kind_lower = kind.to_lowercase();
 
     rsx! {
         div { class: "flex-1 flex flex-col min-h-0 bg-canvas",
@@ -47,16 +58,20 @@ pub fn CollectionVariables() -> Element {
                     div { class: "flex items-center gap-3",
                         div { class: "size-8 rounded-lg bg-accent/15 text-accent flex items-center justify-center shrink-0", FolderOpen { size: 18 } }
                         h2 { class: "text-xl font-bold text-slate-100 truncate", "{name}" }
-                        span { class: "px-2 py-0.5 rounded bg-raised border border-edge text-xs text-slate-400", "Collection variables" }
+                        span { class: "px-2 py-0.5 rounded bg-raised border border-edge text-xs text-slate-400", "{kind} variables" }
                     }
                     p { class: "mt-2 text-sm text-slate-400",
-                        "Every request in this collection can use these as "
+                        "Every request in this {kind_lower} can use these as "
                         code { class: "font-mono text-accent-ink", "{{{{name}}}}" }
-                        ". If the active environment defines the same name, the environment's value wins."
+                        if is_collection {
+                            ". A folder's variable of the same name wins inside that folder, and the active environment's value wins over both."
+                        } else {
+                            ". They win over the collection's and outer folders' variables of the same name; the active environment's value wins over all of them."
+                        }
                     }
                 }
 
-                VariableTable { key: "collection-{index}", source: VarSource::Collection(index) }
+                VariableTable { key: "folder-{path:?}", source: VarSource::Collection(path.clone()) }
 
                 if !overridden.is_empty() {
                     div { class: "mt-4 flex items-start gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-sm text-amber-200",
@@ -73,7 +88,7 @@ pub fn CollectionVariables() -> Element {
             div { class: "h-11 shrink-0 flex items-center gap-6 px-8 border-t border-edge bg-panel text-xs",
                 div { class: "flex items-center gap-2",
                     span { class: theme::SECTION_LABEL, "Scope" }
-                    span { class: "px-2 py-0.5 rounded bg-accent/15 text-accent-ink font-semibold border border-accent/30", "Collection ({name})" }
+                    span { class: "px-2 py-0.5 rounded bg-accent/15 text-accent-ink font-semibold border border-accent/30", "{kind} ({name})" }
                 }
                 div { class: "flex items-center gap-2",
                     span { class: theme::SECTION_LABEL, "Total variables" }

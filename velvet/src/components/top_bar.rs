@@ -1,7 +1,7 @@
 use crate::components::environment_selector::EnvironmentSelector;
 use crate::components::settings_menu::SettingsMenu;
 use crate::engine::collections::{find_request, rename_item_and_tabs, request_location};
-use crate::engine::models::{AppData, AppView, CollectionItem, Workspace};
+use crate::engine::models::{AppData, AppView, Workspace};
 use crate::icons::*;
 use dioxus::prelude::*;
 
@@ -19,37 +19,34 @@ pub fn TopBar() -> Element {
     let selected_env_name = ws
         .selected_env_index
         .and_then(|i| app_data.read().environments.get(i).map(|e| e.name.clone()));
-    let selected_collection_name =
-        ws.selected_collection_index
-            .and_then(|i| match app_data.read().collections.get(i) {
-                Some(CollectionItem::Folder { name, .. }) => Some(name.clone()),
-                _ => None,
-            });
+    // The selected collection and the folders down to the selected folder.
+    let selected_folder_trail: Vec<String> = ws
+        .selected_folder
+        .as_ref()
+        .and_then(|path| {
+            crate::engine::collections::folder_name_path(&app_data.read().collections, path)
+        })
+        .map(|names| names.split('/').map(str::to_string).collect())
+        .unwrap_or_default();
     drop(ws);
 
     // Breadcrumb segments before the final (current) item.
     let (trail, current): (Vec<String>, Option<String>) = match active_view {
         AppView::Environments => (vec!["Environments".to_string()], selected_env_name),
         AppView::CollectionVariables => {
-            let collection_name = selected_collection_name.unwrap_or_default();
-            (
-                vec!["Collections".to_string(), collection_name],
-                Some("Variables".to_string()),
-            )
+            let mut trail = vec!["Collections".to_string()];
+            trail.extend(selected_folder_trail.clone());
+            (trail, Some("Variables".to_string()))
         }
         AppView::CollectionAuth => {
-            let collection_name = selected_collection_name.unwrap_or_default();
-            (
-                vec!["Collections".to_string(), collection_name],
-                Some("Authorization".to_string()),
-            )
+            let mut trail = vec!["Collections".to_string()];
+            trail.extend(selected_folder_trail.clone());
+            (trail, Some("Auth & headers".to_string()))
         }
         AppView::CollectionScripts => {
-            let collection_name = selected_collection_name.unwrap_or_default();
-            (
-                vec!["Collections".to_string(), collection_name],
-                Some("Scripts".to_string()),
-            )
+            let mut trail = vec!["Collections".to_string()];
+            trail.extend(selected_folder_trail.clone());
+            (trail, Some("Scripts".to_string()))
         }
         AppView::Runner(ref folder) => {
             let mut trail = vec!["Collections".to_string()];

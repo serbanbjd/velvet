@@ -12,14 +12,16 @@ use crate::components::url_bar::UrlBar;
 use crate::components::variable_popover::{go_to_variable, VarHover, VariablePopover};
 use crate::engine::collections::{find_request, replace_request};
 use crate::engine::models::{
-    enabled_pairs, AppData, AppView, AuthConfig, AuthType, BodyType, CollectionItem,
+    enabled_pairs, AppData, AppView, AuthConfig, AuthType, BodyType, CollectionItem, KeyValue,
     RequestScripts, ResponseCapture, Tab, Workspace,
 };
 use crate::engine::networking::SendError;
 use crate::engine::pipeline::{run_request, DataAccess};
 use crate::engine::resolver::is_dynamic_variable;
-use crate::engine::variables::{collection_index_for, lookup, request_auth, request_scope};
-use crate::icons::SendIcon;
+use crate::engine::variables::{
+    folder_path_for, inherited_auth_source, inherited_headers, lookup, request_auth, request_scope,
+};
+use crate::icons::{Info, SendIcon};
 use crate::theme;
 use crate::theme::VarState;
 use dioxus::core::{spawn_forever, Task};
@@ -129,10 +131,15 @@ pub fn Workbench() -> Element {
             return;
         };
         let app = app_data.read();
-        let collection = collection_index_for(&app, tab.saved_id.as_deref());
-        let auth = request_auth(&app, collection, &tab.request.auth);
-        let scope = request_scope(&app, collection);
-        let code = crate::engine::snippet::snippet(&tab.request, &auth, scope.as_ref(), lang);
+        let at = folder_path_for(&app, tab.saved_id.as_deref());
+        let auth = request_auth(&app, at.as_deref(), &tab.request.auth);
+        let scope = request_scope(&app, at.as_deref());
+        let mut request = tab.request.clone();
+        request.headers = crate::engine::variables::with_inherited_headers(
+            inherited_headers(&app, at.as_deref()),
+            request.headers,
+        );
+        let code = crate::engine::snippet::snippet(&request, &auth, scope.as_ref(), lang);
         crate::components::response_viewer::copy_to_clipboard(&code);
     });
 
@@ -251,9 +258,8 @@ pub fn Workbench() -> Element {
                                 .find(|t| t.id == ws.active_tab_id)
                                 .and_then(|t| t.saved_id.clone())
                         };
-                        let collection =
-                            collection_index_for(&app_data.read(), saved_id.as_deref());
-                        go_to_variable(app_data, workspace, collection, &hit.name);
+                        let at = folder_path_for(&app_data.read(), saved_id.as_deref());
+                        go_to_variable(app_data, workspace, at.as_deref(), &hit.name);
                     }
                     (_, Some(hit)) => {
                         *hide_generation.write() += 1;
@@ -289,12 +295,12 @@ pub fn Workbench() -> Element {
     let _method = tab.request.method.clone();
 
     let hovered = var_hover.read().clone();
-    let collection = collection_index_for(&app_data.read(), tab.saved_id.as_deref());
+    let at = folder_path_for(&app_data.read(), tab.saved_id.as_deref());
     let url_html = {
         let data = app_data.read();
         theme::highlight_variables(
             &tab.request.url,
-            |name| match lookup(&data, collection, name) {
+            |name| match lookup(&data, at.as_deref(), name) {
                 _ if is_dynamic_variable(name) => VarState::Defined,
                 Some(info) if info.value.is_empty() => VarState::Empty,
                 Some(_) => VarState::Defined,
@@ -310,7 +316,7 @@ pub fn Workbench() -> Element {
     let header_count = tab.request.headers.iter().filter(|h| h.enabled).count();
     let capture_count = tab.request.captures.len();
     let has_scripts = !tab.request.scripts.is_empty();
-    let effective_auth = request_auth(&app_data.read(), collection, &tab.request.auth);
+    let effective_auth = request_auth(&app_data.read(), at.as_deref(), &tab.request.auth);
     let has_auth = effective_auth.auth_type != AuthType::None;
     let has_body = tab.request.body.body_type != BodyType::None;
 
@@ -341,7 +347,7 @@ pub fn Workbench() -> Element {
                 VariablePopover {
                     key: "{hover.name}-{hover.occurrence}",
                     hover,
-                    collection,
+                    at: at.clone(),
                     popover_hovered,
                     on_close: move |_| var_hover.set(None),
                 }
@@ -395,18 +401,16 @@ pub fn Workbench() -> Element {
                     "Params" => rsx! { QueryParams { params: tab.request.params.clone() } },
                     "Path" => rsx! { PathParams { path_params: tab.request.path_params.clone() } },
                     "Auth" => {
-                        let inherited = request_auth(&app_data.read(), collection, &AuthConfig::inherit());
-                        let collection_name = collection.and_then(|i| match app_data.read().collections.get(i) {
-                            Some(CollectionItem::Folder { name, .. }) => Some(name.clone()),
-                            _ => None,
-                        });
+                        let inherited = request_auth(&app_data.read(), at.as_deref(), &AuthConfig::inherit());
+                        let source = inherited_auth_source(&app_data.read(), at.as_deref());
+                        let collection = at.as_ref().and_then(|p| p.first().copied());
                         rsx! {
                             AuthEditor {
                                 auth: tab.request.auth.clone(),
                                 allow_inherit: true,
-                                collection,
+                                at: at.clone(),
                                 on_edit: move |f: AuthEdit| update_active(workspace, |t| f(&mut t.request.auth)),
-                                InheritedAuthNote { collection_index: collection, collection_name, inherited }
+                                InheritedAuthNote { saved: at.is_some(), source, collection, inherited }
                             }
                         }
                     },
@@ -416,7 +420,25 @@ pub fn Workbench() -> Element {
                             .filter(|(_, h)| h.enabled && effective_auth.overrides_header(&h.key))
                             .map(|(i, _)| i)
                             .collect();
-                        rsx! { HeadersEditor { headers: tab.request.headers.clone(), locked } }
+                        // Headers the request's folders add, unless it sets them itself.
+                        let from_folders: Vec<KeyValue> = inherited_headers(&app_data.read(), at.as_deref())
+                            .into_iter()
+                            .filter(|h| !tab.request.headers.iter().any(|o| o.enabled && o.key.trim().eq_ignore_ascii_case(h.key.trim())))
+                            .collect();
+                        rsx! {
+                            HeadersEditor { headers: tab.request.headers.clone(), locked }
+                            if !from_folders.is_empty() {
+                                div { class: "mt-4 rounded-lg border border-edge bg-panel px-4 py-3 text-xs text-slate-400",
+                                    div { class: "mb-2 flex items-center gap-2",
+                                        Info { size: 14, class: "shrink-0" }
+                                        "Also sent, from this request's folders (a header of the same name above replaces one):"
+                                    }
+                                    for h in from_folders {
+                                        div { class: "font-mono text-slate-300 truncate", "{h.key}: {h.value}" }
+                                    }
+                                }
+                            }
+                        }
                     },
                     "Capture" => rsx! {
                         CaptureEditor {
@@ -426,16 +448,27 @@ pub fn Workbench() -> Element {
                         }
                     },
                     "Scripts" => {
-                        let collection_scripts = collection.and_then(|i| match app_data.read().collections.get(i) {
-                            Some(CollectionItem::Folder { name, scripts, .. }) if !scripts.is_empty() => Some((i, name.clone())),
-                            _ => None,
+                        // The folders above whose scripts run first, outermost first.
+                        let with_scripts: Vec<(Vec<usize>, String)> = {
+                            let data = app_data.read();
+                            let path = at.clone().unwrap_or_default();
+                            (1..=path.len())
+                                .filter_map(|depth| match crate::engine::collections::item_at(&data.collections, &path[..depth]) {
+                                    Some(CollectionItem::Folder { name, scripts, .. }) if !scripts.is_empty() => Some((path[..depth].to_vec(), name.clone())),
+                                    _ => None,
+                                })
+                                .collect()
+                        };
+                        let collection_scripts = with_scripts.last().cloned().map(|(path, _)| {
+                            let names = with_scripts.iter().map(|(_, n)| n.as_str()).collect::<Vec<_>>().join(", ");
+                            (path, names)
                         });
                         rsx! {
                             ScriptEditor {
                                 id: "{tab_id}",
                                 scripts: tab.request.scripts.clone(),
                                 on_change: move |scripts: RequestScripts| update_active(workspace, |t| t.request.scripts = scripts),
-                                note: collection_scripts.map(|(index, name)| rsx! {
+                                note: collection_scripts.map(|(path, name)| rsx! {
                                     div { class: "flex items-center justify-between gap-3 rounded-lg border border-edge bg-panel px-4 py-2.5 text-xs text-slate-400",
                                         span {
                                             "The scripts of "
@@ -446,10 +479,10 @@ pub fn Workbench() -> Element {
                                             class: "text-accent-ink hover:underline font-medium",
                                             onclick: move |_| {
                                                 let mut ws = workspace.write();
-                                                ws.selected_collection_index = Some(index);
+                                                ws.selected_folder = Some(path.clone());
                                                 ws.active_view = AppView::CollectionScripts;
                                             },
-                                            "Open collection scripts"
+                                            "Open scripts"
                                         }
                                     }
                                 }),

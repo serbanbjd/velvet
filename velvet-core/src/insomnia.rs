@@ -1,7 +1,7 @@
 use crate::format::parse_json_or_yaml;
 use crate::models::{
-    BodyType, CollectionItem, Environment, HttpMethod, KeyValue, MultipartField, RequestBody,
-    RequestState,
+    ApiKeyLocation, AuthConfig, AuthType, BodyType, CollectionItem, EnvVariable, Environment,
+    HttpMethod, KeyValue, MultipartField, RequestBody, RequestState,
 };
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -23,7 +23,8 @@ pub fn parse_insomnia(content: &str) -> Result<(CollectionItem, Vec<Environment>
 
     if is_insomnia_v5(&v) {
         let environments = parse_environments_v5(&v);
-        let known = known_variable_names(&environments);
+        let mut known = known_variable_names(&environments);
+        folder_variable_names(&v, &mut known);
         let environments = rewrite_environment_templates(environments, &known);
         let collection = parse_insomnia_v5(&v, &known)?;
         return Ok((collection, environments));
@@ -68,7 +69,8 @@ pub fn parse_insomnia(content: &str) -> Result<(CollectionItem, Vec<Environment>
     }
 
     let environments = parse_environments_v4(resources);
-    let known = known_variable_names(&environments);
+    let mut known = known_variable_names(&environments);
+    folder_variable_names(&v, &mut known);
     let environments = rewrite_environment_templates(environments, &known);
     let items = build_items(root_id, &children, &known);
 
@@ -81,6 +83,7 @@ pub fn parse_insomnia(content: &str) -> Result<(CollectionItem, Vec<Environment>
             auth: Default::default(),
             path: None,
             scripts: Default::default(),
+            headers: Vec::new(),
         },
         environments,
     ))
@@ -185,6 +188,28 @@ fn parse_environments_v5(v: &Value) -> Vec<Environment> {
     }
 }
 
+/// Adds the names of the folders' own variables (a folder's `environment`)
+/// anywhere in the export to `known`.
+fn folder_variable_names(v: &Value, known: &mut HashSet<String>) {
+    match v {
+        Value::Object(obj) => {
+            let is_folder = obj.get("_type").and_then(Value::as_str) == Some("request_group")
+                || obj.get("children").is_some_and(Value::is_array);
+            if is_folder {
+                if let Some(env) = obj.get("environment").and_then(Value::as_object) {
+                    known.extend(env.keys().cloned());
+                }
+            }
+            obj.values()
+                .for_each(|child| folder_variable_names(child, known));
+        }
+        Value::Array(list) => list
+            .iter()
+            .for_each(|child| folder_variable_names(child, known)),
+        _ => {}
+    }
+}
+
 fn known_variable_names(environments: &[Environment]) -> HashSet<String> {
     environments
         .iter()
@@ -245,6 +270,7 @@ fn rewrite_request_templates(req: &mut RequestState, known: &HashSet<String>) {
     for row in req.body.url_encoded_fields.iter_mut() {
         row.value = rewrite_template_refs(&row.value, known);
     }
+    rewrite_auth_templates(&mut req.auth, known);
 }
 
 fn build_items(
@@ -259,15 +285,7 @@ fn build_items(
                 Some("request_group") => {
                     let name = item["name"].as_str().unwrap_or("Folder").to_string();
                     let id = item["_id"].as_str().unwrap_or("");
-                    result.push(CollectionItem::Folder {
-                        name,
-                        items: build_items(id, children, known),
-                        source_url: None,
-                        variables: vec![],
-                        auth: Default::default(),
-                        path: None,
-                        scripts: Default::default(),
-                    });
+                    result.push(folder(item, name, build_items(id, children, known), known));
                 }
                 Some("request") => {
                     let name = item["name"].as_str().unwrap_or("Request").to_string();
@@ -305,6 +323,7 @@ fn parse_insomnia_v5(v: &Value, known: &HashSet<String>) -> Result<CollectionIte
         auth: Default::default(),
         path: None,
         scripts: Default::default(),
+        headers: Vec::new(),
     })
 }
 
@@ -313,15 +332,7 @@ fn build_items_v5(list: &[Value], known: &HashSet<String>) -> Vec<CollectionItem
     for item in list {
         if let Some(children) = item["children"].as_array() {
             let name = item["name"].as_str().unwrap_or("Folder").to_string();
-            result.push(CollectionItem::Folder {
-                name,
-                items: build_items_v5(children, known),
-                source_url: None,
-                variables: vec![],
-                auth: Default::default(),
-                path: None,
-                scripts: Default::default(),
-            });
+            result.push(folder(item, name, build_items_v5(children, known), known));
         } else if item["method"].is_string() {
             // v5 HTTP requests use the same field names (method, url,
             // parameters, headers, body) as v4, so the same parser applies.
@@ -375,7 +386,93 @@ fn parse_request(request_val: &Value, name: &str) -> Option<RequestState> {
         }
     }
 
+    // No authentication: the request inherits its folder's.
+    if let Some(auth) = insomnia_auth(&request_val["authentication"]) {
+        req.auth = auth;
+    }
+
     Some(req)
+}
+
+/// A folder (`request_group`) with its own variables, auth and headers.
+fn folder(
+    item: &Value,
+    name: String,
+    items: Vec<CollectionItem>,
+    known: &HashSet<String>,
+) -> CollectionItem {
+    let mut variables: Vec<EnvVariable> = flatten_data_object(&item["environment"])
+        .into_iter()
+        .map(|(key, value)| EnvVariable::new(key, rewrite_template_refs(&value, known)))
+        .collect();
+    variables.sort_by(|a, b| a.key.cmp(&b.key));
+    let mut auth = insomnia_auth(&item["authentication"]).unwrap_or_default();
+    rewrite_auth_templates(&mut auth, known);
+    let headers = item["headers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(insomnia_row)
+        .map(|mut row| {
+            row.key = rewrite_template_refs(&row.key, known);
+            row.value = rewrite_template_refs(&row.value, known);
+            row
+        })
+        .collect();
+    CollectionItem::Folder {
+        name,
+        items,
+        source_url: None,
+        variables,
+        auth,
+        path: None,
+        scripts: Default::default(),
+        headers,
+    }
+}
+
+/// Insomnia's `authentication` object, for the kinds Velvet has. `None`
+/// when there is none, or it is turned off, so a request inherits.
+fn insomnia_auth(auth: &Value) -> Option<AuthConfig> {
+    if auth["disabled"].as_bool() == Some(true) {
+        return None;
+    }
+    let text = |key: &str| auth[key].as_str().unwrap_or("").to_string();
+    let mut out = AuthConfig::default();
+    match auth["type"].as_str()? {
+        "bearer" => {
+            out.auth_type = AuthType::Bearer;
+            out.bearer_token = text("token");
+        }
+        "basic" => {
+            out.auth_type = AuthType::Basic;
+            out.basic_username = text("username");
+            out.basic_password = text("password");
+        }
+        "apikey" => {
+            out.auth_type = AuthType::ApiKey;
+            out.api_key_name = text("key");
+            out.api_key_value = text("value");
+            if auth["addTo"].as_str() == Some("queryParams") {
+                out.api_key_in = ApiKeyLocation::Query;
+            }
+        }
+        "none" => {}
+        _ => return None,
+    }
+    Some(out)
+}
+
+fn rewrite_auth_templates(auth: &mut AuthConfig, known: &HashSet<String>) {
+    for field in [
+        &mut auth.bearer_token,
+        &mut auth.basic_username,
+        &mut auth.basic_password,
+        &mut auth.api_key_name,
+        &mut auth.api_key_value,
+    ] {
+        *field = rewrite_template_refs(field, known);
+    }
 }
 
 /// One Insomnia name/value row, turned-off rows included. Rows with no
@@ -893,5 +990,69 @@ environments:
         } else {
             panic!("expected root Folder");
         }
+    }
+
+    #[test]
+    fn folders_keep_their_auth_variables_and_headers() {
+        let content = r#"{
+          "_type": "export",
+          "__export_format": 4,
+          "resources": [
+            { "_id": "wrk_1", "_type": "workspace", "name": "T" },
+            {
+              "_id": "fld_1",
+              "_type": "request_group",
+              "parentId": "wrk_1",
+              "name": "Admin",
+              "environment": { "role": "admin" },
+              "authentication": { "type": "bearer", "token": "{{ _.role }}-token" },
+              "headers": [{ "name": "X-Team", "value": "{{ _.role }}" }]
+            },
+            {
+              "_id": "req_1",
+              "_type": "request",
+              "parentId": "fld_1",
+              "name": "List",
+              "method": "GET",
+              "url": "https://x.dev/users",
+              "authentication": {}
+            },
+            {
+              "_id": "req_2",
+              "_type": "request",
+              "parentId": "fld_1",
+              "name": "Own",
+              "method": "GET",
+              "url": "https://x.dev/me",
+              "authentication": { "type": "basic", "username": "u", "password": "p" }
+            }
+          ]
+        }"#;
+        let (result, _) = parse_insomnia(content).unwrap();
+        let CollectionItem::Folder { items, .. } = result else {
+            panic!()
+        };
+        let CollectionItem::Folder {
+            variables,
+            auth,
+            headers,
+            items,
+            ..
+        } = &items[0]
+        else {
+            panic!()
+        };
+        assert_eq!(variables[0].key, "role");
+        assert_eq!(auth.auth_type, AuthType::Bearer);
+        assert_eq!(auth.bearer_token, "{{role}}-token");
+        assert_eq!(headers, &vec![("X-Team", "{{role}}")]);
+        let CollectionItem::Request(_, list) = &items[0] else {
+            panic!()
+        };
+        assert_eq!(list.auth.auth_type, AuthType::Inherit);
+        let CollectionItem::Request(_, own) = &items[1] else {
+            panic!()
+        };
+        assert_eq!(own.auth.auth_type, AuthType::Basic);
     }
 }

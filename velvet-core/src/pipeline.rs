@@ -15,7 +15,9 @@ use crate::models::{
 use crate::network::Clients;
 use crate::networking::{send_request, SendError};
 use crate::scripting::{apply_changes, run_scripts_async, scripts_for, Phase, ScriptVars};
-use crate::variables::{collection_index_for, request_auth, request_scope};
+use crate::variables::{
+    folder_path_for, inherited_headers, request_auth, request_scope, with_inherited_headers,
+};
 
 /// Short, scoped access to the app's data while a request runs.
 pub trait DataAccess {
@@ -64,10 +66,16 @@ pub async fn run_request(
     saved_id: Option<&str>,
     record: bool,
 ) -> RunOutcome {
-    let collection = |data: &AppData| collection_index_for(data, saved_id);
+    let at = |data: &AppData| folder_path_for(data, saved_id);
     let mut req = request;
-    // History entries have no collection, so they keep the resolved auth.
-    req.auth = data.read(|d| request_auth(d, collection(d), &req.auth));
+    // History entries have no collection, so they keep the resolved auth
+    // and the headers their folders add.
+    data.read(|d| {
+        let at = at(d);
+        req.auth = request_auth(d, at.as_deref(), &req.auth);
+        let own = std::mem::take(&mut req.headers);
+        req.headers = with_inherited_headers(inherited_headers(d, at.as_deref()), own);
+    });
     let mut report = ScriptReport::default();
     // History keeps the request as written: its scripts run again when it
     // is sent from there.
@@ -77,13 +85,13 @@ pub async fn run_request(
     // copy of the request and variables, off the async thread; their
     // variable changes are applied before sending.
     let mut script_error = None;
-    let pre = data.read(|d| scripts_for(d, collection(d), &req, Phase::PreRequest));
+    let pre = data.read(|d| scripts_for(d, at(d).as_deref(), &req, Phase::PreRequest));
     if !pre.is_empty() {
-        let vars = data.read(|d| ScriptVars::from_app(d, collection(d)));
+        let vars = data.read(|d| ScriptVars::from_app(d, at(d).as_deref()));
         let run = run_scripts_async(Phase::PreRequest, pre, req.clone(), None, vars).await;
         data.write(|d| {
-            let c = collection(d);
-            apply_changes(d, c, &run.changes)
+            let c = at(d);
+            apply_changes(d, c.as_deref(), &run.changes)
         });
         if run.failed() {
             script_error = Some(run.report.errors.join("\n"));
@@ -93,7 +101,7 @@ pub async fn run_request(
         report.extend(run.report);
     }
 
-    let scope = data.read(|d| request_scope(d, collection(d)));
+    let scope = data.read(|d| request_scope(d, at(d).as_deref()));
     let sent = req.clone();
     let response = match script_error {
         Some(error) => SendError::Script(error).to_response(),
@@ -108,17 +116,17 @@ pub async fn run_request(
         Vec::new()
     } else {
         data.write(|d| {
-            let c = collection(d);
-            apply_captures(d, c, &sent.captures, &response)
+            let c = at(d);
+            apply_captures(d, c.as_deref(), &sent.captures, &response)
         })
     };
 
     // Post-response scripts, after captures so they can see and override
     // what the captures stored. Nothing to test when no response arrived.
     if response.status != 0 {
-        let post = data.read(|d| scripts_for(d, collection(d), &sent, Phase::PostResponse));
+        let post = data.read(|d| scripts_for(d, at(d).as_deref(), &sent, Phase::PostResponse));
         if !post.is_empty() {
-            let vars = data.read(|d| ScriptVars::from_app(d, collection(d)));
+            let vars = data.read(|d| ScriptVars::from_app(d, at(d).as_deref()));
             let run = run_scripts_async(
                 Phase::PostResponse,
                 post,
@@ -128,8 +136,8 @@ pub async fn run_request(
             )
             .await;
             data.write(|d| {
-                let c = collection(d);
-                apply_changes(d, c, &run.changes)
+                let c = at(d);
+                apply_changes(d, c.as_deref(), &run.changes)
             });
             report.extend(run.report);
         }
@@ -318,6 +326,7 @@ mod tests {
                 },
                 path: None,
                 scripts: Default::default(),
+                headers: Vec::new(),
             }],
             ..AppData::default()
         };

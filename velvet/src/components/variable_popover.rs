@@ -22,13 +22,13 @@ pub struct VarHover {
 pub fn go_to_variable(
     mut app_data: Signal<AppData>,
     mut workspace: Signal<Workspace>,
-    collection: Option<usize>,
+    at: Option<&[usize]>,
     name: &str,
 ) {
     if is_dynamic_variable(name) {
         return;
     }
-    let found = lookup(&app_data.read(), collection, name).map(|info| info.source);
+    let found = lookup(&app_data.read(), at, name).map(|info| info.source);
     let source = match found {
         Some(source) => Some(source),
         None => {
@@ -38,9 +38,12 @@ pub fn go_to_variable(
                 .iter()
                 .position(|e| e.is_active)
                 .map(VarSource::Environment)
-                .or_else(|| collection.map(VarSource::Collection));
+                .or_else(|| {
+                    at.and_then(|at| at.first())
+                        .map(|&i| VarSource::Collection(vec![i]))
+                });
             drop(data);
-            if let Some(target) = target {
+            if let Some(target) = &target {
                 if let Some(vars) = variables_of_mut(&mut app_data.write(), target) {
                     // A disabled entry with this name gets re-enabled rather than duplicated.
                     match vars.iter_mut().find(|v| v.key == name) {
@@ -58,8 +61,8 @@ pub fn go_to_variable(
             ws.selected_env_index = Some(i);
             ws.active_view = AppView::Environments;
         }
-        Some(VarSource::Collection(i)) => {
-            ws.selected_collection_index = Some(i);
+        Some(VarSource::Collection(path)) => {
+            ws.selected_folder = Some(path);
             ws.active_view = AppView::CollectionVariables;
         }
         None => {
@@ -75,7 +78,7 @@ pub fn go_to_variable(
 #[component]
 pub fn VariablePopover(
     hover: VarHover,
-    collection: Option<usize>,
+    at: Option<Vec<usize>>,
     popover_hovered: Signal<bool>,
     on_close: EventHandler<()>,
 ) -> Element {
@@ -83,9 +86,9 @@ pub fn VariablePopover(
     let workspace = use_context::<Signal<Workspace>>();
     let mut reveal = use_signal(|| false);
 
-    let info = lookup(&app_data.read(), collection, &hover.name);
+    let info = lookup(&app_data.read(), at.as_deref(), &hover.name);
     let has_environment = app_data.read().environments.iter().any(|e| e.is_active);
-    let in_collection = collection.is_some();
+    let in_collection = at.is_some();
     let name = hover.name.clone();
     let top = hover.top + 6.0;
     let left = hover.left.max(8.0);
@@ -124,7 +127,8 @@ pub fn VariablePopover(
                     span { class: "ml-auto shrink-0 px-1.5 py-0.5 rounded bg-canvas border border-edge text-[11px] text-slate-400 truncate max-w-[55%]",
                         match info.source {
                             VarSource::Environment(_) => "Environment · ",
-                            VarSource::Collection(_) => "Collection · ",
+                            VarSource::Collection(ref path) if path.len() == 1 => "Collection · ",
+                            VarSource::Collection(_) => "Folder · ",
                         }
                         "{info.source_name}"
                     }
@@ -170,7 +174,7 @@ pub fn VariablePopover(
                         onclick: move |_| {
                             popover_hovered.set(false);
                             on_close.call(());
-                            go_to_variable(app_data, workspace, collection, &hover.name);
+                            go_to_variable(app_data, workspace, at.as_deref(), &hover.name);
                         },
                         if info.is_some() { "Edit variable" } else { "Define it" }
                         ChevronRight { size: 13 }

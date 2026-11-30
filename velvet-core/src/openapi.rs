@@ -42,6 +42,7 @@ impl FolderBuilder {
             auth: Default::default(),
             path: None,
             scripts: Default::default(),
+            headers: Vec::new(),
         }
     }
 }

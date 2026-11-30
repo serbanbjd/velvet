@@ -13,7 +13,7 @@ const VALUE_INPUT: &str = "w-full bg-canvas border border-edge text-slate-200 pl
 /// Applies `f` to the variable at `var_index` of `source`.
 fn update_var(
     mut app_data: Signal<AppData>,
-    source: VarSource,
+    source: &VarSource,
     var_index: usize,
     f: impl FnOnce(&mut EnvVariable),
 ) {
@@ -38,13 +38,15 @@ fn row_id(key: &str) -> String {
 /// Give it a `key` per source so reveal state resets when switching.
 #[component]
 pub fn VariableTable(source: VarSource) -> Element {
+    // Callers give each source its own `key`, so this is fixed per table.
+    let source = use_hook(|| CopyValue::new(source));
     let app_data = use_context::<Signal<AppData>>();
     let mut workspace = use_context::<Signal<Workspace>>();
     let mut hide_values = use_signal(|| false);
     let mut revealed: Signal<HashSet<usize>> = use_signal(HashSet::new);
     let mut new_var_name = use_signal(String::new);
 
-    let variables = variables_of(&app_data.read(), source)
+    let variables = variables_of(&app_data.read(), &source.read())
         .cloned()
         .unwrap_or_default();
     let all_hidden = *hide_values.read();
@@ -130,7 +132,7 @@ pub fn VariableTable(source: VarSource) -> Element {
                                     class: "size-4 cursor-pointer",
                                     title: if var.enabled { "Disable variable" } else { "Enable variable" },
                                     checked: var.enabled,
-                                    onchange: move |evt| update_var(app_data, source, var_index, |v| v.enabled = evt.checked()),
+                                    onchange: move |evt| update_var(app_data, &source.read(), var_index, |v| v.enabled = evt.checked()),
                                 }
                             }
                             div { class: "px-1.5 py-1.5 {row_dim}",
@@ -141,7 +143,7 @@ pub fn VariableTable(source: VarSource) -> Element {
                                     class: "w-full bg-transparent px-1.5 py-1.5 rounded font-mono text-[13px] font-semibold outline-none focus:bg-canvas focus:ring-1 focus:ring-accent/40 {key_class}",
                                     value: "{var.key}",
                                     placeholder: "name",
-                                    oninput: move |evt| update_var(app_data, source, var_index, |v| v.key = evt.value().trim().to_string()),
+                                    oninput: move |evt| update_var(app_data, &source.read(), var_index, |v| v.key = evt.value().trim().to_string()),
                                 }
                             }
                             div { class: "relative px-1.5 py-1.5 {row_dim}",
@@ -153,7 +155,7 @@ pub fn VariableTable(source: VarSource) -> Element {
                                     class: VALUE_INPUT,
                                     value: "{var.initial_value}",
                                     placeholder: "Initial value",
-                                    oninput: move |evt| update_var(app_data, source, var_index, |v| v.initial_value = evt.value()),
+                                    oninput: move |evt| update_var(app_data, &source.read(), var_index, |v| v.initial_value = evt.value()),
                                 }
                                 if var.secret || all_hidden {
                                     RevealButton { revealed, var_index, is_revealed }
@@ -170,7 +172,7 @@ pub fn VariableTable(source: VarSource) -> Element {
                                     value: "{var.current_value}",
                                     placeholder: "{current_placeholder}",
                                     title: "Leave empty to use the initial value",
-                                    oninput: move |evt| update_var(app_data, source, var_index, |v| v.current_value = evt.value()),
+                                    oninput: move |evt| update_var(app_data, &source.read(), var_index, |v| v.current_value = evt.value()),
                                 }
                                 if var.secret || all_hidden {
                                     RevealButton { revealed, var_index, is_revealed }
@@ -181,14 +183,14 @@ pub fn VariableTable(source: VarSource) -> Element {
                                     class: "w-full bg-transparent px-1.5 py-1.5 rounded text-[13px] italic text-slate-400 placeholder:text-slate-600 outline-none focus:bg-canvas focus:not-italic focus:ring-1 focus:ring-accent/40",
                                     value: "{var.description}",
                                     placeholder: "Add description",
-                                    oninput: move |evt| update_var(app_data, source, var_index, |v| v.description = evt.value()),
+                                    oninput: move |evt| update_var(app_data, &source.read(), var_index, |v| v.description = evt.value()),
                                 }
                             }
                             div { class: "flex items-center justify-center gap-0.5",
                                 button {
                                     class: "p-1.5 rounded transition {secret_class}",
                                     title: if var.secret { "Secret: values are masked. Click to make it a plain variable" } else { "Mark as secret" },
-                                    onclick: move |_| update_var(app_data, source, var_index, |v| v.secret = !v.secret),
+                                    onclick: move |_| update_var(app_data, &source.read(), var_index, |v| v.secret = !v.secret),
                                     Lock { size: 15 }
                                 }
                                 button {
@@ -196,7 +198,7 @@ pub fn VariableTable(source: VarSource) -> Element {
                                     title: "Delete variable",
                                     onclick: move |_| {
                                         let mut data = app_data;
-                                        if let Some(vars) = variables_of_mut(&mut data.write(), source) {
+                                        if let Some(vars) = variables_of_mut(&mut data.write(), &source.read()) {
                                             if var_index < vars.len() {
                                                 vars.remove(var_index);
                                             }
@@ -229,7 +231,7 @@ pub fn VariableTable(source: VarSource) -> Element {
                             return;
                         }
                         let mut data = app_data;
-                        if let Some(vars) = variables_of_mut(&mut data.write(), source) {
+                        if let Some(vars) = variables_of_mut(&mut data.write(), &source.read()) {
                             if !vars.iter().any(|v| v.key == new_key) {
                                 vars.push(EnvVariable::new(new_key, ""));
                             }

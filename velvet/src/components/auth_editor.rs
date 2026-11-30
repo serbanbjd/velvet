@@ -14,7 +14,7 @@ pub type AuthEdit = Box<dyn FnOnce(&mut AuthConfig)>;
 pub fn auth_type_label(auth_type: &AuthType) -> &'static str {
     match auth_type {
         AuthType::None => "No Auth",
-        AuthType::Inherit => "Inherit from collection",
+        AuthType::Inherit => "Inherit",
         AuthType::Bearer => "Bearer Token",
         AuthType::Basic => "Basic Auth",
         AuthType::ApiKey => "API Key",
@@ -30,11 +30,11 @@ pub fn AuthEditor(
     auth: AuthConfig,
     allow_inherit: bool,
     on_edit: EventHandler<AuthEdit>,
-    /// Index of the collection the request is in (or that is being edited),
-    /// for resolving `{{variables}}`
+    /// Index path of the folder the request is in (or that is being
+    /// edited), for resolving `{{variables}}`
     /// when logging in with the Authorization Code grant.
     #[props(default)]
-    collection: Option<usize>,
+    at: Option<Vec<usize>>,
     children: Element,
 ) -> Element {
     let edit = move |f: fn(&mut AuthConfig, String), value: String| {
@@ -170,7 +170,7 @@ pub fn AuthEditor(
                     }
                 },
                 AuthType::AuthorizationCode => rsx! {
-                    AuthCodeFields { auth: auth.clone(), on_edit, collection }
+                    AuthCodeFields { auth: auth.clone(), on_edit, at: at.clone() }
                 },
                 AuthType::ClientCredentials => rsx! {
                     span { class: "text-slate-300 font-medium", "Token URL" }
@@ -297,7 +297,7 @@ static LOGINS: GlobalSignal<HashMap<String, Login>> = Signal::global(HashMap::ne
 fn AuthCodeFields(
     auth: AuthConfig,
     on_edit: EventHandler<AuthEdit>,
-    collection: Option<usize>,
+    at: Option<Vec<usize>>,
 ) -> Element {
     let app_data = use_context::<Signal<AppData>>();
     let clients = use_context::<Signal<crate::engine::network::Clients>>();
@@ -305,7 +305,7 @@ fn AuthCodeFields(
         on_edit.call(Box::new(move |a: &mut AuthConfig| f(a, value)))
     };
 
-    let scope = request_scope(&app_data.read(), collection);
+    let scope = request_scope(&app_data.read(), at.as_deref());
     let settings = AuthCodeSettings::resolve(&auth, scope.as_ref());
     let status = match &settings {
         Ok(settings) => match oauth::token_status(settings) {
