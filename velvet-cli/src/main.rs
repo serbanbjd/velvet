@@ -653,6 +653,7 @@ fn run(cli: Cli) -> Result<i32> {
                     &request,
                     &response,
                     send.save_response.then_some(path.as_str()),
+                    false,
                 )
             });
             return Ok(finish_send(
@@ -711,6 +712,7 @@ fn run(cli: Cli) -> Result<i32> {
                     &request,
                     &response,
                     response_target,
+                    save_as.is_some(),
                 )
             });
             if saved.is_ok() {
@@ -934,15 +936,19 @@ fn execute(
 
 /// Adds a successful send to the workspace history like the app does, and
 /// stores the response on the saved request at `save_response_to`.
+/// Adds a 2xx response to the history and, with `save_response_to`, stores
+/// it on that saved request, then saves the data file if anything changed.
+/// `changed` says the caller already changed the data (a request saved with
+/// `--save-as`), so it is written even when the response isn't recorded.
 fn record(
     store: &mut Store,
     ws_name: Option<&str>,
     request: &RequestState,
     response: &ResponseData,
     save_response_to: Option<&str>,
+    mut changed: bool,
 ) -> Result<()> {
     let ws = store.workspace(ws_name)?;
-    let mut changed = false;
     if (200..300).contains(&response.status) {
         let mut entry = request.clone();
         entry.response = Some(response.clone());
