@@ -56,7 +56,7 @@ pub fn parse_bruno_dir(dir: &Path) -> Result<(CollectionItem, Vec<Environment>),
 
     let export = json!({
         "name": name,
-        "items": read_items(dir, true),
+        "items": read_items(dir, dir, true),
         "environments": environments,
         "root": root,
     });
@@ -64,7 +64,9 @@ pub fn parse_bruno_dir(dir: &Path) -> Result<(CollectionItem, Vec<Environment>),
 }
 
 /// The folders and requests in `dir`, as Bruno export items.
-fn read_items(dir: &Path, top: bool) -> Vec<Value> {
+/// `root` is the collection folder, which Bruno's relative `@file(...)`
+/// paths are relative to.
+fn read_items(root: &Path, dir: &Path, top: bool) -> Vec<Value> {
     let mut items = Vec::new();
     for path in sorted_entries(dir) {
         let file_name = path
@@ -78,16 +80,16 @@ fn read_items(dir: &Path, top: bool) -> Vec<Value> {
             if top && file_name == "environments" {
                 continue;
             }
-            let root = std::fs::read_to_string(path.join("folder.bru"))
+            let folder_blocks = std::fs::read_to_string(path.join("folder.bru"))
                 .map(|text| parse_blocks(&text))
                 .unwrap_or_default();
-            let meta = dict(&root, "meta");
+            let meta = dict(&folder_blocks, "meta");
             let name = lookup(&meta, "name").unwrap_or(file_name);
             let mut folder = json!({
                 "type": "folder",
                 "name": name,
-                "items": read_items(&path, false),
-                "root": folder_root(&root),
+                "items": read_items(root, &path, false),
+                "root": folder_root(&folder_blocks),
             });
             if let Some(seq) = lookup(&meta, "seq") {
                 folder["seq"] = json!(seq);
@@ -98,7 +100,7 @@ fn read_items(dir: &Path, top: bool) -> Vec<Value> {
             && file_name != "collection.bru"
         {
             if let Ok(text) = std::fs::read_to_string(&path) {
-                items.push(request_item(&parse_blocks(&text), &file_stem(&path)));
+                items.push(request_item(&parse_blocks(&text), &file_stem(&path), root));
             }
         }
     }
@@ -377,7 +379,7 @@ const METHODS: [&str; 9] = [
 ];
 
 /// A request `.bru` file as a Bruno export item.
-fn request_item(blocks: &[(String, Block)], file_stem: &str) -> Value {
+fn request_item(blocks: &[(String, Block)], file_stem: &str, root: &Path) -> Value {
     let meta = dict(blocks, "meta");
     let name = lookup(&meta, "name").unwrap_or_else(|| file_stem.to_string());
     let kind = lookup(&meta, "type").unwrap_or_else(|| "http".to_string());
@@ -417,7 +419,7 @@ fn request_item(blocks: &[(String, Block)], file_stem: &str) -> Value {
     let auth_mode = lookup(&http, "auth").unwrap_or_else(|| "none".to_string());
     request.insert("auth".into(), auth(blocks, &auth_mode));
     let body_mode = lookup(&http, "body").unwrap_or_else(|| "none".to_string());
-    request.insert("body".into(), body(blocks, &body_mode));
+    request.insert("body".into(), body(blocks, &body_mode, root));
     request.insert(
         "vars".into(),
         json!({
@@ -493,7 +495,7 @@ fn auth(blocks: &[(String, Block)], mode: &str) -> Value {
     auth
 }
 
-fn body(blocks: &[(String, Block)], mode: &str) -> Value {
+fn body(blocks: &[(String, Block)], mode: &str, root: &Path) -> Value {
     let mut body = json!({ "mode": mode });
     for (block, key) in [
         ("body:json", "json"),
@@ -522,7 +524,11 @@ fn body(blocks: &[(String, Block)], mode: &str) -> Value {
                 match file_ref(value) {
                     Some(paths) => json!({
                         "name": p.key, "type": "file", "enabled": p.enabled,
-                        "value": paths.split('|').filter(|s| !s.is_empty()).collect::<Vec<_>>(),
+                        "value": paths
+                            .split('|')
+                            .filter(|s| !s.is_empty())
+                            .map(|s| resolve(root, s))
+                            .collect::<Vec<_>>(),
                     }),
                     None => json!({
                         "name": p.key, "type": "text", "enabled": p.enabled, "value": value,
@@ -536,11 +542,23 @@ fn body(blocks: &[(String, Block)], mode: &str) -> Value {
             .iter()
             .filter_map(|p| {
                 let path = file_ref(strip_content_type(&p.value))?;
-                Some(json!({ "filePath": path, "selected": p.enabled }))
+                Some(json!({ "filePath": resolve(root, path), "selected": p.enabled }))
             })
             .collect(),
     );
     body
+}
+
+/// A file path from a `.bru` file. Bruno writes files inside the collection
+/// relative to its folder; Velvet would read those from its own working
+/// directory, so they are made absolute. Absolute paths are kept.
+fn resolve(root: &Path, path: &str) -> String {
+    let p = Path::new(path);
+    if p.is_absolute() {
+        path.to_string()
+    } else {
+        root.join(p).to_string_lossy().into_owned()
+    }
 }
 
 /// A value without a trailing `@contentType(...)`.
@@ -865,20 +883,27 @@ post {
 
 body:multipart-form {
   note: hello
-  doc: @file(/tmp/a.pdf|/tmp/b.pdf) @contentType(application/pdf)
+  doc: @file(/tmp/a.pdf|files/b.pdf) @contentType(application/pdf)
 }
 "#,
         );
-        let item = request_item(&blocks, "upload");
+        let item = request_item(&blocks, "upload", Path::new("/c"));
         let form = &item["request"]["body"]["multipartForm"];
         assert_eq!(form[0]["type"], "text");
         assert_eq!(form[1]["type"], "file");
         assert_eq!(form[1]["value"][0], "/tmp/a.pdf");
+        assert_eq!(
+            form[1]["value"][1],
+            Path::new("/c")
+                .join("files/b.pdf")
+                .to_string_lossy()
+                .as_ref()
+        );
 
         let gql = parse_blocks(
             "meta {\n  name: Me\n  type: graphql\n}\n\npost {\n  url: http://x/graphql\n  body: graphql\n}\n\nbody:graphql {\n  { me { id } }\n}\n\nbody:graphql:vars {\n  {\"a\": 1}\n}\n",
         );
-        let item = request_item(&gql, "me");
+        let item = request_item(&gql, "me", Path::new("/c"));
         assert_eq!(item["type"], "graphql-request");
         assert_eq!(item["request"]["body"]["graphql"]["query"], "{ me { id } }");
         assert_eq!(
