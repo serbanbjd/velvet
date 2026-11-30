@@ -3,6 +3,7 @@
 //! app. It has no UI code, so the desktop app (`velvet`) and `velvet-cli`
 //! both build on it, and its tests run without the desktop libraries.
 
+pub mod bruno;
 pub mod capture;
 pub mod collection_files;
 pub mod collections;
