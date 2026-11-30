@@ -7,6 +7,16 @@ use crate::theme;
 use dioxus::document::eval;
 use dioxus::prelude::*;
 
+/// Puts `url` in the URL input itself. Needed after a curl paste whose URL
+/// is the one the request already had: the `value` binding doesn't change,
+/// so the input would keep the pasted command.
+fn set_url_input(tab_id: usize, url: &str) {
+    let url = serde_json::to_string(url).unwrap_or_default();
+    let _ = eval(&format!(
+        "const i = document.getElementById('url-input-{tab_id}'); if (i) i.value = {url};"
+    ));
+}
+
 /// Keeps the highlighted overlay behind the URL input scrolled with it.
 fn sync_url_overlay(tab_id: usize) {
     let _ = eval(&format!(
@@ -14,10 +24,6 @@ fn sync_url_overlay(tab_id: usize) {
     ));
 }
 
-/// The request bar: method, URL (with `{{variables}}` highlighted by
-/// `url_html`, drawn behind a transparent input), Send (Cancel while the
-/// request runs), "Copy as code" and Save. Pasting a curl command into the
-/// URL fills in the whole request.
 /// How many characters an edit from `before` to `after` put in: one for a
 /// typed key, more for a paste, whatever the paste replaced.
 fn inserted_chars(before: &str, after: &str) -> usize {
@@ -37,6 +43,10 @@ fn inserted_chars(before: &str, after: &str) -> usize {
     after_rest.len() - suffix
 }
 
+/// The request bar: method, URL (with `{{variables}}` highlighted by
+/// `url_html`, drawn behind a transparent input), Send (Cancel while the
+/// request runs), "Copy as code" and Save. Pasting a curl command into the
+/// URL fills in the whole request.
 #[component]
 pub fn UrlBar(
     tab_id: usize,
@@ -125,6 +135,7 @@ pub fn UrlBar(
                                             req.body = parsed.body.clone();
                                             req.auth = parsed.auth.clone();
                                         });
+                                        set_url_input(tab_id, &parsed.url);
                                         sync_url_overlay(tab_id);
                                         return;
                                     }
