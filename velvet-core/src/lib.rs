@@ -15,6 +15,7 @@ pub mod curl;
 pub mod dotenv;
 pub mod environment_io;
 pub mod format;
+pub mod graphql;
 pub mod insomnia;
 pub mod models;
 pub mod network;

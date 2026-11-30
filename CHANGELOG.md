@@ -78,6 +78,12 @@ What changed in each Velvet release. Downloads for every version are on the
   Bruno; Velvet adds it to the folder's `.gitignore` so it stays on your
   computer.
 
+- **GraphQL bodies.** Pick GraphQL on the Body tab to write a query and its
+  variables side by side; Velvet sends them as JSON. Load schema asks the
+  server for its queries and mutations, and clicking one types it into the
+  query. Postman, Insomnia and Bruno GraphQL requests import as GraphQL, and
+  Export to Postman keeps them.
+
 ### Improved
 
 - **HTTP/2 and compression.** Velvet now offers HTTP/2 to HTTPS servers

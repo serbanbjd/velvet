@@ -222,6 +222,22 @@ fn prepare(request: &RequestState, auth: &AuthConfig, scope: Option<&Environment
                 .collect(),
         ),
         BodyType::Binary => Body::File(fill(&request.body.binary_file_path, scope)),
+        BodyType::GraphQL => {
+            let query = fill(&request.body.graphql_query, scope);
+            let variables = fill(&request.body.graphql_variables, scope);
+            // Variables that aren't valid JSON are left out of the snippet;
+            // sending the request shows that error.
+            let json = crate::models::graphql_json(&query, &variables)
+                .or_else(|_| crate::models::graphql_json(&query, ""))
+                .unwrap_or_default();
+            if !headers
+                .iter()
+                .any(|(k, _)| k.eq_ignore_ascii_case("content-type"))
+            {
+                headers.push(("Content-Type".to_string(), "application/json".to_string()));
+            }
+            Body::Raw(json)
+        }
     };
 
     Prepared {
@@ -572,6 +588,29 @@ mod tests {
         assert_eq!(back.url, "https://x.dev/users?page=2");
         assert_eq!(back.auth.bearer_token, "t0k");
         assert_eq!(back.body.raw_content, r#"{"name":"it's Ana"}"#);
+    }
+
+    #[test]
+    fn graphql_is_sent_as_json() {
+        let mut req = RequestState::new(HttpMethod::POST);
+        req.url = "https://x.dev/graphql".into();
+        req.body.body_type = BodyType::GraphQL;
+        req.body.graphql_query = "query($id: ID!) { user(id: $id) { name } }".into();
+        req.body.graphql_variables = "{\"id\": \"{{id}}\"}".into();
+        let text = snippet(
+            &req,
+            &req.auth,
+            Some(&env(&[("id", "7")])),
+            SnippetLanguage::Curl,
+        );
+        assert!(
+            text.contains("-H 'Content-Type: application/json'"),
+            "{text}"
+        );
+        let back = parse_curl(&text).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&back.body.raw_content).unwrap();
+        assert_eq!(v["variables"]["id"], "7");
+        assert!(v["query"].as_str().unwrap().starts_with("query($id"));
     }
 
     #[test]

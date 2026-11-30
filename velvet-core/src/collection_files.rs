@@ -1094,6 +1094,10 @@ struct BodyFile {
     form: Vec<Pair>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     file: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    query: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    variables: String,
 }
 
 impl BodyFile {
@@ -1103,6 +1107,8 @@ impl BodyFile {
             && self.multipart.is_empty()
             && self.form.is_empty()
             && self.file.is_empty()
+            && self.query.is_empty()
+            && self.variables.is_empty()
     }
 
     fn from_body(body: &RequestBody) -> Self {
@@ -1112,6 +1118,8 @@ impl BodyFile {
             multipart: body.multipart_fields.clone(),
             form: row_pairs(&body.url_encoded_fields),
             file: body.binary_file_path.clone(),
+            query: body.graphql_query.clone(),
+            variables: body.graphql_variables.clone(),
         }
     }
 
@@ -1122,6 +1130,8 @@ impl BodyFile {
             multipart_fields: self.multipart,
             url_encoded_fields: pair_rows(self.form),
             binary_file_path: self.file,
+            graphql_query: self.query,
+            graphql_variables: self.variables,
         }
     }
 }

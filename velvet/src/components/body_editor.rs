@@ -48,6 +48,7 @@ pub fn BodyEditor(
                         for (bt, label) in [
                             (BodyType::None, "None"),
                             (BodyType::Raw, "Raw"),
+                            (BodyType::GraphQL, "GraphQL"),
                             (BodyType::Multipart, "Form Data"),
                             (BodyType::UrlEncoded, "URL Encoded"),
                             (BodyType::Binary, "Binary"),
@@ -60,7 +61,15 @@ pub fn BodyEditor(
                                         class: theme::segment(is_active),
                                         onclick: move |_| {
                                             let bt = bt.clone();
-                                            update_active(workspace, |t| t.request.body.body_type = bt);
+                                            update_active(workspace, |t| {
+                                                // GraphQL servers take queries as POST.
+                                                if bt == BodyType::GraphQL
+                                                    && t.request.method == crate::engine::models::HttpMethod::GET
+                                                {
+                                                    t.request.method = crate::engine::models::HttpMethod::POST;
+                                                }
+                                                t.request.body.body_type = bt;
+                                            });
                                         },
                                         "{label}"
                                     }
@@ -74,7 +83,7 @@ pub fn BodyEditor(
                             EmptyState {
                                 icon: rsx! { Inbox { size: 20 } },
                                 title: "This request has no body",
-                                hint: "Pick Raw, Form Data, URL Encoded or Binary above to add one.",
+                                hint: "Pick Raw, GraphQL, Form Data, URL Encoded or Binary above to add one.",
                             }
                         },
                         BodyType::Raw => {
@@ -360,6 +369,14 @@ pub fn BodyEditor(
                                     on_remove: move |i: usize| update_active(workspace, |t| { t.request.body.url_encoded_fields.remove(i); }),
                                     on_add: move |_| update_active(workspace, |t| t.request.body.url_encoded_fields.push(KeyValue::default())),
                                 }
+                            }
+                        },
+                        BodyType::GraphQL => rsx! {
+                            crate::components::graphql_editor::GraphqlEditor {
+                                key: "{tab_id}",
+                                tab_id,
+                                query: body.graphql_query.clone(),
+                                variables: body.graphql_variables.clone(),
                             }
                         },
                         BodyType::Binary => rsx! {

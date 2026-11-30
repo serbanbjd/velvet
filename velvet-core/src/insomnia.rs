@@ -508,6 +508,25 @@ fn insomnia_row(row: &Value) -> Option<KeyValue> {
 fn parse_body(body_val: &Value) -> RequestBody {
     let mut body = RequestBody::default();
     match body_val["mimeType"].as_str().unwrap_or("") {
+        // Insomnia keeps a GraphQL body as `{"query": ..., "variables": {...}}`.
+        "application/graphql" => {
+            let text = body_val["text"].as_str().unwrap_or("");
+            match serde_json::from_str::<Value>(text) {
+                Ok(json) => {
+                    body.body_type = BodyType::GraphQL;
+                    body.graphql_query = json["query"].as_str().unwrap_or("").to_string();
+                    body.graphql_variables = match &json["variables"] {
+                        Value::Null => String::new(),
+                        Value::Object(o) if o.is_empty() => String::new(),
+                        other => serde_json::to_string_pretty(other).unwrap_or_default(),
+                    };
+                }
+                Err(_) => {
+                    body.body_type = BodyType::Raw;
+                    body.raw_content = text.to_string();
+                }
+            }
+        }
         "application/x-www-form-urlencoded" => {
             body.body_type = BodyType::UrlEncoded;
             if let Some(fields) = body_val["params"].as_array() {

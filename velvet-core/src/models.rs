@@ -549,6 +549,9 @@ pub enum BodyType {
     UrlEncoded,
     Raw,
     Binary,
+    /// A GraphQL query and its variables, sent as JSON
+    /// (`{"query": ..., "variables": ...}`).
+    GraphQL,
 }
 
 /// One row of a params, headers or form table. Turning a row off keeps it
@@ -725,6 +728,29 @@ pub struct RequestBody {
     pub multipart_fields: Vec<MultipartField>,
     pub url_encoded_fields: Vec<KeyValue>,
     pub binary_file_path: String,
+    /// The query of a [`BodyType::GraphQL`] body.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub graphql_query: String,
+    /// Its variables, as JSON text (may hold `{{variables}}`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub graphql_variables: String,
+}
+
+/// The JSON a GraphQL body sends: `{"query": ..., "variables": ...}`,
+/// `variables` left out when empty. The error says why the variables
+/// aren't a JSON object.
+pub fn graphql_json(query: &str, variables: &str) -> Result<String, String> {
+    let mut body = serde_json::Map::new();
+    body.insert("query".into(), serde_json::Value::String(query.to_string()));
+    if !variables.trim().is_empty() {
+        let vars: serde_json::Value = serde_json::from_str(variables)
+            .map_err(|e| format!("the GraphQL variables aren't valid JSON: {e}"))?;
+        if !vars.is_object() {
+            return Err("the GraphQL variables must be a JSON object".into());
+        }
+        body.insert("variables".into(), vars);
+    }
+    Ok(serde_json::Value::Object(body).to_string())
 }
 
 impl Default for RequestBody {
@@ -735,6 +761,8 @@ impl Default for RequestBody {
             multipart_fields: Vec::new(),
             url_encoded_fields: Vec::new(),
             binary_file_path: String::new(),
+            graphql_query: String::new(),
+            graphql_variables: String::new(),
         }
     }
 }
@@ -1435,6 +1463,19 @@ pub fn build_url_with_params(base: &str, params: &[(String, String)]) -> String 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn graphql_json_wraps_query_and_variables() {
+        let body = super::graphql_json("{ me { id } }", "{\"a\": 1}").unwrap();
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["query"], "{ me { id } }");
+        assert_eq!(v["variables"]["a"], 1);
+        let bare: serde_json::Value =
+            serde_json::from_str(&super::graphql_json("{ a }", "  ").unwrap()).unwrap();
+        assert!(bare.get("variables").is_none());
+        assert!(super::graphql_json("{ a }", "[1]").is_err());
+        assert!(super::graphql_json("{ a }", "{nope").is_err());
+    }
+
     #[test]
     fn rows_save_as_pairs_unless_off_or_described() {
         let plain = KeyValue::new("a", "1");

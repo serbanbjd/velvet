@@ -381,29 +381,11 @@ fn body(b: &Value, graphql: bool) -> (RequestBody, Option<&'static str>) {
             Some("application/sparql-query")
         }
         "graphql" => {
-            let query = text(&b["graphql"]["query"]);
-            let vars_text = text(&b["graphql"]["variables"]);
-            let variables = if vars_text.trim().is_empty() {
-                Value::Object(Default::default())
-            } else {
-                // Variables may hold `{{placeholders}}` that aren't valid
-                // JSON yet; keep them as written in that case.
-                serde_json::from_str(&vars_text).unwrap_or(Value::Null)
-            };
-            body.body_type = BodyType::Raw;
-            body.raw_content = if variables.is_null() {
-                format!(
-                    "{{\n  \"query\": {},\n  \"variables\": {}\n}}",
-                    Value::String(query),
-                    vars_text.trim()
-                )
-            } else {
-                serde_json::to_string_pretty(
-                    &serde_json::json!({ "query": query, "variables": variables }),
-                )
-                .unwrap_or_default()
-            };
-            Some("application/json")
+            body.body_type = BodyType::GraphQL;
+            body.graphql_query = text(&b["graphql"]["query"]);
+            body.graphql_variables = text(&b["graphql"]["variables"]).trim().to_string();
+            // Velvet sends a GraphQL body as JSON with its own Content-Type.
+            None
         }
         "formUrlEncoded" => {
             body.body_type = BodyType::UrlEncoded;
@@ -790,7 +772,7 @@ mod tests {
     }
 
     #[test]
-    fn graphql_becomes_a_json_post() {
+    fn graphql_becomes_a_graphql_body() {
         let v = serde_json::json!({
             "name": "g",
             "items": [{ "type": "graphql-request", "name": "q", "request": {
@@ -801,13 +783,9 @@ mod tests {
         let (collection, _) = convert(&v);
         let r = request_of(&folder(&collection).1[0]);
         assert_eq!(r.method, HttpMethod::POST);
-        let body: Value = serde_json::from_str(&r.body.raw_content).unwrap();
-        assert_eq!(body["query"], "{ me { id } }");
-        assert_eq!(body["variables"]["a"], 1);
-        assert!(r
-            .headers
-            .iter()
-            .any(|r| *r == ("Content-Type", "application/json")));
+        assert_eq!(r.body.body_type, BodyType::GraphQL);
+        assert_eq!(r.body.graphql_query, "{ me { id } }");
+        assert_eq!(r.body.graphql_variables, "{\"a\": 1}");
     }
 
     #[test]

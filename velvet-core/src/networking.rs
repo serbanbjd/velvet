@@ -1,7 +1,6 @@
 use crate::models::{
     is_text_body, media_type, percent_decode, split_url, ApiKeyLocation, AuthConfig, AuthType,
-    BodyType, ClientAuthMethod, Environment, HttpMethod, KeyValue, RequestBody, RequestState,
-    ResponseData,
+    BodyType, ClientAuthMethod, Environment, HttpMethod, KeyValue, RequestState, ResponseData,
 };
 use crate::network::Clients;
 use crate::resolver::{resolve_path_params, resolve_variables};
@@ -34,6 +33,9 @@ pub enum SendError {
     /// A pre-request script failed, so the request was not sent. Holds the
     /// script's error (see [`crate::scripting`]).
     Script(String),
+    /// The body could not be built (for example GraphQL variables that
+    /// aren't a JSON object).
+    Body(String),
     /// The user stopped the request before a response arrived.
     Cancelled,
     /// The request was sent but failed (DNS, connection, TLS, timeout...).
@@ -68,6 +70,7 @@ impl std::fmt::Display for SendError {
             }
             SendError::MissingSecret => write!(f, "{}", crate::secrets::MISSING_SECRET_MESSAGE),
             SendError::Cancelled => write!(f, "cancelled before a response arrived"),
+            SendError::Body(message) => write!(f, "{}", message),
             SendError::Script(message) => {
                 write!(f, "not sent, because a script failed.\n\n{}", message)
             }
@@ -464,7 +467,7 @@ async fn build_request(
         builder = builder.header(key, value);
     }
     builder = apply_auth(builder, clients, &req.auth, active_env).await?;
-    apply_body(builder, &req.body, active_env).await
+    apply_body(builder, req, active_env).await
 }
 
 /// The URL to send to without its query, and the query pairs (not yet
@@ -652,9 +655,10 @@ async fn read_body_file(path: &str) -> Result<Vec<u8>, SendError> {
 
 async fn apply_body(
     builder: reqwest::RequestBuilder,
-    body: &RequestBody,
+    req: &RequestState,
     active_env: Option<&Environment>,
 ) -> Result<reqwest::RequestBuilder, SendError> {
+    let body = &req.body;
     Ok(match body.body_type {
         BodyType::Multipart => {
             let mut form = reqwest::multipart::Form::new();
@@ -695,6 +699,21 @@ async fn apply_body(
             }
         }
         BodyType::Raw => builder.body(resolve_or_error(&body.raw_content, active_env)?),
+        BodyType::GraphQL => {
+            let query = resolve_or_error(&body.graphql_query, active_env)?;
+            let variables = resolve_or_error(&body.graphql_variables, active_env)?;
+            let json = crate::models::graphql_json(&query, &variables).map_err(SendError::Body)?;
+            let has_content_type = req
+                .headers
+                .iter()
+                .any(|h| h.enabled && h.key.eq_ignore_ascii_case("content-type"));
+            let builder = if has_content_type {
+                builder
+            } else {
+                builder.header(reqwest::header::CONTENT_TYPE, "application/json")
+            };
+            builder.body(json)
+        }
         BodyType::None => builder,
     })
 }
