@@ -339,7 +339,9 @@ fn parse_header(text: &str) -> Option<(String, String)> {
 }
 
 fn strip_prefix_ci<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
-    (text.len() >= prefix.len() && text[..prefix.len()].eq_ignore_ascii_case(prefix))
+    // `get` instead of slicing: the header may start with non-ASCII text.
+    let head = text.get(..prefix.len())?;
+    head.eq_ignore_ascii_case(prefix)
         .then(|| &text[prefix.len()..])
 }
 
@@ -620,6 +622,13 @@ mod tests {
         let req = parse_curl("curl \\  'https://x.dev/a' \\  -H 'x-a: 1'").unwrap();
         assert_eq!(req.url, "https://x.dev/a");
         assert_eq!(req.headers, vec![("x-a".to_string(), "1".to_string())]);
+    }
+
+    #[test]
+    fn a_non_ascii_authorization_header_is_kept_as_a_header() {
+        let req = parse_curl("curl https://x.dev -H 'Authorization: Токен abc'").unwrap();
+        assert_eq!(req.auth.auth_type, AuthType::None);
+        assert_eq!(req.headers[0].1, "Токен abc");
     }
 
     #[test]
