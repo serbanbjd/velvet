@@ -126,14 +126,17 @@ fn prepare(request: &RequestState, auth: &AuthConfig, scope: Option<&Environment
             let plain = percent_decode(key);
             url_params
                 .iter()
-                .find(|(k, _)| *k == plain)
+                .find(|(k, _)| k == key || *k == plain)
                 .map(|(_, v)| fill(v, scope))
                 .unwrap_or_default()
         } else {
             fill(value, scope)
         };
         let key = fill(key, scope);
+        // A table key may be stored decoded or in URL form (see
+        // `networking::query_params`); either matches the URL's key.
         seen.push(percent_decode(&key));
+        seen.push(key.clone());
         query.push((form_encode(&key), form_encode(&value)));
     }
     for (key, value) in url_params {
@@ -538,6 +541,13 @@ mod tests {
             ..AuthConfig::default()
         };
         req
+    }
+
+    #[test]
+    fn a_curl_imported_plus_key_is_written_once() {
+        let req = parse_curl("curl 'https://x.dev/s?a%2Bb=1'").unwrap();
+        let text = snippet(&req, &req.auth, None, SnippetLanguage::Curl);
+        assert!(text.starts_with("curl 'https://x.dev/s?a%2Bb=1'"), "{text}");
     }
 
     #[test]
