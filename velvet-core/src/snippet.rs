@@ -150,9 +150,11 @@ fn prepare(request: &RequestState, auth: &AuthConfig, scope: Option<&Environment
         query.push((form_encode(&key), form_encode(&value)));
     }
     for (key, value) in url_params {
-        let key = fill(&key, scope);
-        if !key.is_empty() && !seen.contains(&key) {
-            query.push((form_encode(&key), form_encode(&fill(&value, scope))));
+        let pairs = crate::networking::query_text_pairs((fill(&key, scope), fill(&value, scope)));
+        for (key, value) in pairs {
+            if !key.is_empty() && !seen.contains(&key) {
+                query.push((form_encode(&key), form_encode(&value)));
+            }
         }
     }
 
