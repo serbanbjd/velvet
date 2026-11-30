@@ -66,7 +66,7 @@ response, `req` can still be read but not changed.
 |---------------------------|-----------------------------------------------------------------|
 | `env.get(name)`           | A variable of the active environment, or `()`.                  |
 | `env.set(name, value)`    | Sets its current value (adds the variable if it is new).        |
-| `env.unset(name)`         | Clears its current value, so the initial value is used again.   |
+| `env.unset(name)`         | Clears its current value, so the initial value is used again. The variable itself is kept.   |
 | `env.has(name)`           | Whether it is defined.                                          |
 | `collection.…`            | The same for the variables of the request's collection.         |
 | `vars.get(name)`          | The value `{{name}}` would use: environment first, then collection. |

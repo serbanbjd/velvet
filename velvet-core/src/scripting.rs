@@ -148,8 +148,9 @@ pub struct VarChange {
 }
 
 /// Sets the current value of the variable `name` in `vars`, adding it when
-/// there is none; `None` clears the current value, and removes a variable
-/// that then has no value at all (one a script added).
+/// there is none; `None` clears the current value so the initial value is
+/// used again. A variable is never removed, so its secret flag and
+/// description survive an unset.
 fn set_in(vars: &mut Vec<EnvVariable>, name: &str, value: Option<&str>) {
     let existing = vars.iter().rposition(|v| v.enabled && v.key == name);
     match (existing, value) {
@@ -158,12 +159,7 @@ fn set_in(vars: &mut Vec<EnvVariable>, name: &str, value: Option<&str>) {
             current_value: value.to_string(),
             ..EnvVariable::new(name, "")
         }),
-        (Some(i), None) => {
-            vars[i].current_value.clear();
-            if vars[i].initial_value.is_empty() {
-                vars.remove(i);
-            }
-        }
+        (Some(i), None) => vars[i].current_value.clear(),
         (None, None) => {}
     }
 }
@@ -1187,6 +1183,7 @@ mod tests {
         env.variables.push(EnvVariable::new("token", "initial"));
         env.variables.push(EnvVariable {
             current_value: "old".into(),
+            secret: true,
             ..EnvVariable::new("added", "")
         });
         let mut app = AppData {
@@ -1216,8 +1213,10 @@ mod tests {
             .iter()
             .map(|v| (v.key.as_str(), v.effective_value()))
             .collect();
-        assert_eq!(keys, vec![("token", "t2"), ("new", "n")]);
+        assert_eq!(keys, vec![("token", "t2"), ("added", ""), ("new", "n")]);
         assert_eq!(vars[0].initial_value, "initial");
+        // Unsetting keeps the row, so a secret stays a secret.
+        assert!(vars[1].secret);
 
         apply_changes(&mut app, None, &[change("token", None)]);
         assert_eq!(
