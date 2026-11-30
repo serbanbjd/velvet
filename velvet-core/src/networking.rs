@@ -533,7 +533,7 @@ fn query_params(
         for pair in query_text_pairs(resolve_pair(k, v, active_env)?) {
             // `pair.0` is decoded already; decoding again would turn a
             // `%2B` that became `+` into a space.
-            if seen_keys.iter().any(|sk| *sk == pair.0) {
+            if seen_keys.contains(&pair.0) {
                 continue;
             }
             query.push(pair);
