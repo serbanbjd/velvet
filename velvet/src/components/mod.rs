@@ -18,6 +18,7 @@ pub mod environment_manager;
 pub mod environment_modal;
 pub mod environment_selector;
 pub mod folder_picker;
+pub mod globals;
 pub mod headers_editor;
 pub mod history_list;
 pub mod import_modal;

@@ -12,6 +12,7 @@ pub mod control;
 pub mod cookies;
 pub mod crypto;
 pub mod curl;
+pub mod dotenv;
 pub mod environment_io;
 pub mod format;
 pub mod insomnia;

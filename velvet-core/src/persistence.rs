@@ -22,10 +22,11 @@ pub const WORKSPACES_DIR_NAME: &str = "workspaces";
 const SPLIT_FORMAT: u64 = 2;
 /// The fields of [`AppData`] that belong to the open workspace, with the
 /// names they have in a workspace file.
-const ACTIVE_WORKSPACE_FIELDS: [(&str, &str); 7] = [
+const ACTIVE_WORKSPACE_FIELDS: [(&str, &str); 8] = [
     ("active_workspace_name", "name"),
     ("collections", "collections"),
     ("environments", "environments"),
+    ("globals", "globals"),
     ("history", "history"),
     ("tabs", "tabs"),
     ("active_tab_id", "active_tab_id"),
@@ -664,6 +665,7 @@ mod tests {
                 active_tab_id: 0,
                 next_tab_id: 1,
                 selected_env_index: None,
+                globals: Vec::new(),
             }],
             ..AppData::default()
         };
@@ -706,6 +708,7 @@ mod tests {
                 active_tab_id: 0,
                 next_tab_id: 1,
                 selected_env_index: Some(0),
+                globals: Vec::new(),
             }],
             ..AppData::default()
         }

@@ -136,9 +136,13 @@ pub fn effective_auth(
 
 /// Variables of the collection and folders the request at `path` lives
 /// in, outermost first; empty when there is no such collection.
-pub fn collection_variables_for(items: &[CollectionItem], path: &str) -> Vec<EnvVariable> {
+pub fn collection_variables_for(
+    items: &[CollectionItem],
+    globals: &[EnvVariable],
+    path: &str,
+) -> Vec<EnvVariable> {
     let at = folder_of(items, path);
-    crate::engine::variables::folder_variables_in(items, at.as_deref())
+    crate::engine::variables::base_variables(items, globals, at.as_deref())
 }
 
 /// The headers the folders above a request at `path` add to it.

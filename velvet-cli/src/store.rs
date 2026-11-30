@@ -8,7 +8,7 @@
 //! overwrite them.
 
 use crate::engine::control::{self, ControlRequest, Library};
-use crate::engine::models::{AppData, CollectionItem, Environment, RequestState};
+use crate::engine::models::{AppData, CollectionItem, EnvVariable, Environment, RequestState};
 use crate::engine::persistence;
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::Value;
@@ -45,6 +45,7 @@ impl std::error::Error for Conflict {}
 pub struct WorkspaceData<'a> {
     pub collections: &'a mut Vec<CollectionItem>,
     pub environments: &'a mut Vec<Environment>,
+    pub globals: &'a mut Vec<EnvVariable>,
     pub history: &'a mut Vec<RequestState>,
 }
 
@@ -159,6 +160,7 @@ impl Store {
                     Some(w) => Ok(WorkspaceData {
                         collections: &mut w.collections,
                         environments: &mut w.environments,
+                        globals: &mut w.globals,
                         history: &mut w.history,
                     }),
                     None => bail!(
@@ -247,6 +249,7 @@ fn active(data: &mut AppData) -> WorkspaceData<'_> {
     WorkspaceData {
         collections: &mut data.collections,
         environments: &mut data.environments,
+        globals: &mut data.globals,
         history: &mut data.history,
     }
 }

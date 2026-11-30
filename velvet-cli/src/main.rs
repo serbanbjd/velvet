@@ -124,6 +124,9 @@ enum Command {
     /// Manage environments and their variables
     #[command(subcommand)]
     Env(EnvCommand),
+    /// The workspace's global variables, which every request can use
+    #[command(subcommand)]
+    Globals(GlobalsCommand),
     /// Import an OpenAPI, Postman, Insomnia or Bruno file, folder or URL as a
     /// collection, or with --curl a curl command as one request
     Import {
@@ -322,6 +325,27 @@ impl SendOptions {
         }
         settings
     }
+}
+
+#[derive(Subcommand)]
+enum GlobalsCommand {
+    /// Print the global variables (secrets masked unless --reveal)
+    Show {
+        #[arg(long)]
+        reveal: bool,
+    },
+    /// Set a global variable's value, creating it if needed
+    Set {
+        key: String,
+        value: String,
+        #[arg(long)]
+        secret: bool,
+        #[arg(long)]
+        description: Option<String>,
+    },
+    Unset {
+        key: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -717,7 +741,7 @@ fn run(cli: Cli) -> Result<i32> {
                     None => request.params.push(KeyValue::new(k, v)),
                 }
             }
-            let collection_vars = tree::collection_variables_for(ws.collections, &path);
+            let collection_vars = tree::collection_variables_for(ws.collections, ws.globals, &path);
             let env = pick_environment(ws.environments, &collection_vars, &send)?;
             let mut outgoing = request.clone();
             outgoing.auth = tree::effective_auth(ws.collections, Some(&path), &request.auth);
@@ -765,10 +789,10 @@ fn run(cli: Cli) -> Result<i32> {
             }
             // A request being saved resolves like it will in the app, with
             // its collection's variables; a draft sees only the environment.
-            let collection_vars = save_as
-                .as_deref()
-                .map(|p| tree::collection_variables_for(ws.collections, p))
-                .unwrap_or_default();
+            let collection_vars = match save_as.as_deref() {
+                Some(p) => tree::collection_variables_for(ws.collections, ws.globals, p),
+                None => ws.globals.clone(),
+            };
             let env = pick_environment(ws.environments, &collection_vars, &send)?;
             let mut outgoing = request.clone();
             outgoing.auth = tree::effective_auth(ws.collections, save_as.as_deref(), &request.auth);
@@ -930,6 +954,7 @@ fn run(cli: Cli) -> Result<i32> {
             return Ok(if failed > 0 { 2 } else { 0 });
         }
         Command::Env(cmd) => env_command(&mut store, ws_name.as_deref(), cmd, out)?,
+        Command::Globals(cmd) => globals_command(&mut store, ws_name.as_deref(), cmd, out)?,
         Command::Import {
             source,
             name,
@@ -1001,7 +1026,7 @@ fn run(cli: Cli) -> Result<i32> {
                 tree::inherited_headers_for(ws.collections, &path),
                 request.headers,
             );
-            let collection_vars = tree::collection_variables_for(ws.collections, &path);
+            let collection_vars = tree::collection_variables_for(ws.collections, ws.globals, &path);
             let options = SendOptions {
                 env,
                 vars,
@@ -1273,6 +1298,7 @@ fn prepare_run(
     let mut copy = engine::models::AppData {
         collections: ws.collections.clone(),
         environments: ws.environments.clone(),
+        globals: ws.globals.clone(),
         ..Default::default()
     };
     adjust(&mut copy)?;
@@ -1505,6 +1531,48 @@ fn print_response(
     } else {
         0
     }
+}
+
+fn globals_command(
+    store: &mut Store,
+    ws_name: Option<&str>,
+    cmd: GlobalsCommand,
+    out: bool,
+) -> Result<()> {
+    let ws = store.workspace(ws_name)?;
+    let globals = ws.globals;
+    let (value, text) = match cmd {
+        GlobalsCommand::Show { reveal } => {
+            print_variables(out, json!({ "name": "Globals" }), globals, reveal);
+            return Ok(());
+        }
+        GlobalsCommand::Set {
+            key,
+            value,
+            secret,
+            description,
+        } => {
+            set_variable(globals, &key, value, secret, description);
+            (
+                json!({ "globals": true, "set": key }),
+                format!("Set global {key}"),
+            )
+        }
+        GlobalsCommand::Unset { key } => {
+            let before = globals.len();
+            globals.retain(|v| v.key != key);
+            if globals.len() == before {
+                bail!("there's no global variable '{}'", key);
+            }
+            (
+                json!({ "globals": true, "unset": key }),
+                format!("Removed global {key}"),
+            )
+        }
+    };
+    store.save()?;
+    emit(out, value, || say!("{}", text));
+    Ok(())
 }
 
 fn env_command(store: &mut Store, ws_name: Option<&str>, cmd: EnvCommand, out: bool) -> Result<()> {

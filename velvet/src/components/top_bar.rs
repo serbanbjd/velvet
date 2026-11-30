@@ -33,6 +33,10 @@ pub fn TopBar() -> Element {
     // Breadcrumb segments before the final (current) item.
     let (trail, current): (Vec<String>, Option<String>) = match active_view {
         AppView::Environments => (vec!["Environments".to_string()], selected_env_name),
+        AppView::Globals => (
+            vec!["Environments".to_string()],
+            Some("Globals".to_string()),
+        ),
         AppView::CollectionVariables => {
             let mut trail = vec!["Collections".to_string()];
             trail.extend(selected_folder_trail.clone());

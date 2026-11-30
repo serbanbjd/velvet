@@ -70,6 +70,13 @@ What changed in each Velvet release. Downloads for every version are on the
   and, when there's a newer one, says so at the top of the gear menu (with
   a dot on the gear). Turn it off with "Check for updates when Velvet
   starts" at the bottom of that menu.
+- **Global variables and `.env` files.** Environments → Globals holds
+  variables every request in the workspace can use (a collection's,
+  folder's or environment's variable of the same name wins); velvet-cli
+  has `globals show / set / unset`. A collection kept as a folder of files
+  can have a `.env` file beside it, used as `{{process.env.NAME}}` like in
+  Bruno; Velvet adds it to the folder's `.gitignore` so it stays on your
+  computer.
 
 ### Improved
 

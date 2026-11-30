@@ -420,6 +420,10 @@ pub struct WindowState {
 pub struct AppData {
     pub collections: Vec<CollectionItem>,
     pub environments: Vec<Environment>,
+    /// Variables every request in the workspace can use, whatever its
+    /// collection or environment. Anything else of the same name wins.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub globals: Vec<EnvVariable>,
     pub history: Vec<RequestState>,
     pub window_state: Option<WindowState>,
     #[serde(default = "default_workspace_name")]
@@ -532,6 +536,7 @@ impl Default for AppData {
             color_scheme: ColorScheme::default(),
             network: crate::network::NetworkSettings::default(),
             check_for_updates: true,
+            globals: Vec::new(),
         }
     }
 }
@@ -1020,6 +1025,8 @@ pub struct WorkspaceEntry {
     pub name: String,
     pub collections: Vec<CollectionItem>,
     pub environments: Vec<Environment>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub globals: Vec<EnvVariable>,
     pub history: Vec<RequestState>,
     pub tabs: Vec<Tab>,
     pub active_tab_id: usize,
@@ -1080,6 +1087,8 @@ pub enum AppView {
     CollectionScripts,
     /// Docs of the collection or folder at `Workspace::selected_folder`.
     CollectionDocs,
+    /// The workspace's global variables.
+    Globals,
     /// The collection runner, for the folder at this index path (a
     /// collection is one index long).
     Runner(Vec<usize>),
@@ -1238,6 +1247,7 @@ pub fn switch_workspace(app_data: &mut AppData, workspace: &mut Workspace, targe
         name: app_data.active_workspace_name.clone(),
         collections: app_data.collections.clone(),
         environments: app_data.environments.clone(),
+        globals: app_data.globals.clone(),
         history: app_data.history.clone(),
         tabs: strip_responses(&workspace.tabs),
         active_tab_id: workspace.active_tab_id,
@@ -1263,6 +1273,7 @@ pub fn switch_workspace(app_data: &mut AppData, workspace: &mut Workspace, targe
         app_data.active_workspace_name = target.name;
         app_data.collections = target.collections;
         app_data.environments = target.environments;
+        app_data.globals = target.globals;
         app_data.history = target.history;
         workspace.tabs = if target.tabs.is_empty() {
             vec![Tab::blank(1)]
@@ -1282,6 +1293,7 @@ pub fn create_workspace(app_data: &mut AppData, workspace: &mut Workspace, name:
         name: app_data.active_workspace_name.clone(),
         collections: app_data.collections.clone(),
         environments: app_data.environments.clone(),
+        globals: app_data.globals.clone(),
         history: app_data.history.clone(),
         tabs: strip_responses(&workspace.tabs),
         active_tab_id: workspace.active_tab_id,
@@ -1301,6 +1313,7 @@ pub fn create_workspace(app_data: &mut AppData, workspace: &mut Workspace, name:
     app_data.active_workspace_name = name;
     app_data.collections = vec![];
     app_data.environments = vec![];
+    app_data.globals = vec![];
     app_data.history = vec![];
     workspace.tabs = vec![Tab::blank(1)];
     workspace.active_tab_id = 1;
