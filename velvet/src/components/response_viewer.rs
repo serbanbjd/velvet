@@ -521,6 +521,13 @@ pub fn copy_to_clipboard(text: &str) {
 /// Asks where to save the response body and writes it there: the raw
 /// bytes of a binary response, the text of any other.
 fn save_body(res: ResponseData, mut status: Signal<Option<(bool, String)>>) {
+    if res.bytes_missing() {
+        status.set(Some((
+            false,
+            "This binary response is from an earlier session and its bytes weren't kept. Send the request again to save it.".into(),
+        )));
+        return;
+    }
     spawn(async move {
         let file_name = format!("response.{}", file_extension(&res.content_type));
         let Some(handle) = rfd::AsyncFileDialog::new()
