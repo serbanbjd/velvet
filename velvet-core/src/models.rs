@@ -69,6 +69,10 @@ pub struct ResponseData {
     /// memory only: saved tabs and history keep just the description.
     #[serde(skip)]
     pub binary: Option<std::sync::Arc<Vec<u8>>>,
+    /// Tells this response apart from others in memory, so views can cache
+    /// work per response. Set when it arrives; 0 for restored ones.
+    #[serde(skip)]
+    pub serial: u64,
     /// Milliseconds until the status line and headers arrived (time to
     /// first byte); the rest of `time_ms` is the body download. 0 when not
     /// measured.
@@ -141,6 +145,12 @@ impl ResponseData {
             && (!is_text_body(&self.content_type, self.body.as_bytes())
                 // With no Content-Type, only the description tells.
                 || (self.content_type.is_empty() && self.body.starts_with(BINARY_DESCRIPTION)))
+    }
+
+    /// A serial number for a response that just arrived.
+    pub fn next_serial() -> u64 {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     }
 
     pub fn is_image(&self) -> bool {
