@@ -3,6 +3,64 @@
 What changed in each Velvet release. Downloads for every version are on the
 [releases page](https://github.com/serbanbjd/velvet/releases).
 
+## 0.10.0
+
+### New
+
+- **Request scripts in [Rhai](https://rhai.rs).** Each request has a
+  Scripts tab with a "Before sending" and an "After the response" script,
+  and each collection has a Scripts page (collection menu → Scripts) whose
+  scripts run before the request's own. Scripts can change the request,
+  read the response, set environment, collection and request variables,
+  and sign requests with `sha256`, `hmac_sha256`, base64 and `uuid`.
+  `test()` and `assert` results, script errors and `print` output show in
+  a new **Tests** view in the response pane. Scripts run sandboxed, with
+  limits on time and work. See `docs/scripting.md` for the API and how it
+  maps to Postman's `pm.*` and Bruno's `bru.*`. velvet-cli doesn't run
+  scripts yet.
+- **Bruno import.** Import a Bruno JSON export, or pick a Bruno collection
+  folder (the one with `bruno.json`) to read its `.bru` files, folders and
+  environments. Works from the import dialog and from
+  `velvet-cli import <folder-or-file>`. Secret Bruno variables come in
+  empty, since Bruno keeps their values on the machine where they were
+  set. Bruno scripts and tests are not translated yet.
+- **Cancel a running request.** While a request runs, Send turns into
+  Cancel.
+- **Request timeout** in network settings, 30 seconds by default (0 waits
+  forever). It applies to connecting and to each wait for more data, so a
+  silent server fails but a slow download that keeps arriving finishes.
+  velvet-cli has `--timeout SECONDS`.
+
+### Improved
+
+- **A quieter, more polished look.** The accent color is kept for the main
+  actions, active states use tints, method colors follow the usual scheme
+  (GET green, POST amber, PUT blue, PATCH purple, DELETE red), and buttons
+  and links show a keyboard focus ring. Response bodies have line numbers,
+  the response header says "Not sent yet" or "Waiting for the server…",
+  and empty panes and variable tables explain what to do next.
+- **History keeps every request**, including errors and 4xx/5xx responses,
+  shows each entry's status and when it was sent, keeps 100 entries (was
+  50), and has a Clear history button.
+- **Response search** ignores case, works in Raw as well as Pretty, shows
+  "2 of 7", and Enter / Shift+Enter move between matches. JSON coloring
+  handles escaped quotes, negative and exponent numbers, and array values.
+- Requests send a `Velvet/<version>` User-Agent unless they set their own.
+- The response time now includes reading the body.
+- Collection tree menus close when you click outside them.
+
+### Fixed
+
+- Opening Environments or a collection's settings while a request was
+  running dropped the request and left the tab loading forever. Requests
+  now keep running across views.
+- Searching the response for words like `span` or `class` matched the
+  highlighting markup and broke the view.
+- A response whose body was cut off showed the status with an empty body;
+  it now reports that the body could not be read.
+- `velvet-cli send --save-as` said "Saved" but dropped the request when the
+  response wasn't 2xx.
+
 ## 0.9.0
 
 ### Before you update
