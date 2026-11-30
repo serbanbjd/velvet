@@ -510,9 +510,10 @@ pub fn query_text_pairs((key, value): (String, String)) -> Vec<(String, String)>
 /// The query string to send. For backward compatibility the params table is
 /// merged with the URL's own query: a non-empty table value wins, an empty
 /// one falls back to the URL's value, and URL-only params are appended so
-/// old saved requests keep working. `url_params` are decoded; table keys
-/// are matched against them decoded too, so `filter%5Bs%5D` in the table
-/// and `filter[s]` in the URL are one param.
+/// old saved requests keep working. `url_params` are decoded. A table key
+/// may be stored decoded (curl import) or as typed in URL form, so it
+/// matches a URL key either as it is or decoded: `a+b` and `a%2Bb` in the
+/// table are both the URL's `a%2Bb`, and `filter%5Bs%5D` is `filter[s]`.
 fn query_params(
     params: &[KeyValue],
     url_params: &[(String, String)],
@@ -523,7 +524,7 @@ fn query_params(
     let mut seen_keys: Vec<String> = params
         .iter()
         .filter(|p| !p.enabled)
-        .map(|p| percent_decode(&p.key))
+        .flat_map(|p| [percent_decode(&p.key), p.key.clone()])
         .collect();
 
     for (k, v) in params
@@ -535,10 +536,10 @@ fn query_params(
             continue;
         }
         let effective_v = if v.is_empty() {
-            let k = percent_decode(k);
+            let decoded = percent_decode(k);
             url_params
                 .iter()
-                .find(|(uk, _)| *uk == k)
+                .find(|(uk, _)| uk == k || *uk == decoded)
                 .map(|(_, uv)| uv.as_str())
                 .unwrap_or("")
         } else {
@@ -546,6 +547,7 @@ fn query_params(
         };
         let pair = resolve_pair(k, effective_v, active_env)?;
         seen_keys.push(percent_decode(&pair.0));
+        seen_keys.push(pair.0.clone());
         query.push(pair);
     }
 
@@ -907,6 +909,19 @@ mod tests {
         req.headers = kv(&[("X-Off", "1"), ("X-On", "2")]);
         req.headers[0].enabled = false;
         assert_eq!(header_pairs(&req, None).unwrap(), pairs(&[("X-On", "2")]));
+    }
+
+    #[test]
+    fn a_curl_imported_plus_key_is_sent_once() {
+        let req = crate::curl::parse_curl("curl 'https://x.dev/s?a%2Bb=1&c%2Bd='").unwrap();
+        let (_, query) = url_and_query(&req, None).unwrap();
+        assert_eq!(
+            query,
+            vec![
+                ("a+b".to_string(), "1".to_string()),
+                ("c+d".to_string(), String::new())
+            ]
+        );
     }
 
     #[test]
