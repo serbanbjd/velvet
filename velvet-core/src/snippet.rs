@@ -122,7 +122,9 @@ fn prepare(request: &RequestState, auth: &AuthConfig, scope: Option<&Environment
         } else {
             fill(value, scope)
         };
-        query.push((fill(key, scope), value));
+        // Encoded like sending does (reqwest's `query`); pairs taken from
+        // the URL itself are already in URL form.
+        query.push((form_encode(&fill(key, scope)), form_encode(&value)));
     }
     for (key, value) in url_params {
         if !key.is_empty() && !query.iter().any(|(k, _)| *k == key) {
@@ -151,7 +153,7 @@ fn prepare(request: &RequestState, auth: &AuthConfig, scope: Option<&Environment
             let value = fill(&auth.api_key_value, scope);
             match auth.api_key_in {
                 ApiKeyLocation::Header => headers.push((name, value)),
-                ApiKeyLocation::Query => query.push((name, value)),
+                ApiKeyLocation::Query => query.push((form_encode(&name), form_encode(&value))),
             }
         }
         _ => {}
@@ -202,6 +204,23 @@ fn prepare(request: &RequestState, auth: &AuthConfig, scope: Option<&Environment
         basic,
         body,
     }
+}
+
+/// `text` as a query string component, the way `application/x-www-form-urlencoded`
+/// (and so reqwest's `query`) writes it: space as `+`, other reserved bytes
+/// as `%XX`.
+fn form_encode(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for byte in text.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'*' | b'-' | b'.' | b'_' => {
+                out.push(byte as char)
+            }
+            b' ' => out.push('+'),
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
 }
 
 /// `text` in single quotes for a POSIX shell.
@@ -601,6 +620,18 @@ mod tests {
             SnippetLanguage::PythonRequests,
         );
         assert!(py.contains("requests.request(\n    \"POST\",\n    \"https://x.dev/users?page=2\""));
+    }
+
+    #[test]
+    fn table_params_are_encoded_like_a_send() {
+        let req = parse_curl("curl -G https://x.dev/s --data-urlencode 'n=a b&c'").unwrap();
+        let text = snippet(&req, &req.auth, None, SnippetLanguage::Curl);
+        assert!(
+            text.starts_with("curl 'https://x.dev/s?n=a+b%26c'"),
+            "{text}"
+        );
+        let back = parse_curl(&text).unwrap();
+        assert_eq!(back.params, req.params);
     }
 
     #[test]
