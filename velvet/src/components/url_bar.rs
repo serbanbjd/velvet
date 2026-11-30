@@ -18,6 +18,25 @@ fn sync_url_overlay(tab_id: usize) {
 /// `url_html`, drawn behind a transparent input), Send (Cancel while the
 /// request runs), "Copy as code" and Save. Pasting a curl command into the
 /// URL fills in the whole request.
+/// How many characters an edit from `before` to `after` put in: one for a
+/// typed key, more for a paste, whatever the paste replaced.
+fn inserted_chars(before: &str, after: &str) -> usize {
+    let prefix = before
+        .chars()
+        .zip(after.chars())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let before_rest: Vec<char> = before.chars().skip(prefix).collect();
+    let after_rest: Vec<char> = after.chars().skip(prefix).collect();
+    let suffix = before_rest
+        .iter()
+        .rev()
+        .zip(after_rest.iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    after_rest.len() - suffix
+}
+
 #[component]
 pub fn UrlBar(
     tab_id: usize,
@@ -39,7 +58,7 @@ pub fn UrlBar(
     let mut curl_error = use_signal(|| None::<String>);
     // The URL before this edit: a curl command is converted only when it
     // arrives in one go (a paste), not while it's being typed.
-    let previous_len = url.len();
+    let previous = url.clone();
     let method_value = theme::method_label(&method);
     let method_text = theme::method_text_class(&method);
     let method_bg = theme::method_bg_class(&method);
@@ -87,7 +106,7 @@ pub fn UrlBar(
                         value: "{url}",
                         oninput: move |evt| {
                             let new_url = evt.value();
-                            let pasted = new_url.len() > previous_len + 1;
+                            let pasted = inserted_chars(&previous, &new_url) > 1;
                             if pasted && looks_like_curl(&new_url) {
                                 match parse_curl(&new_url) {
                                     Ok(parsed) => {
@@ -203,5 +222,27 @@ pub fn UrlBar(
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::inserted_chars;
+
+    #[test]
+    fn counts_what_an_edit_put_in() {
+        assert_eq!(inserted_chars("curl h", "curl ht"), 1);
+        assert_eq!(inserted_chars("curl ht", "curl h"), 0);
+        assert_eq!(inserted_chars("", "curl https://x.dev"), 18);
+        // A paste over a longer selected URL.
+        assert_eq!(
+            inserted_chars(
+                "https://api.example.com/v2/organisations/42/members?page=1",
+                "curl https://x.dev"
+            ),
+            18
+        );
+        // A typed key over a selection.
+        assert_eq!(inserted_chars("https://a.dev/abc", "https://a.dev/x"), 1);
     }
 }
