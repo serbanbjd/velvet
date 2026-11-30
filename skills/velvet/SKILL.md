@@ -98,6 +98,7 @@ Add `--json` to any command for machine-readable output. Errors go to stderr
 | `request add <path> --url ... [--force]` | Save without sending |
 | `send --url ... [--save-as <path>] [--force]` | Send now, optionally save |
 | `run <path> [-q k=v] [--path-param k=v]` | Send a saved request |
+| `run-collection <Collection[/Folder]> [--iterations N] [--delay MS] [--bail] [--junit FILE]` | Send every request in order (captures feed later requests); exits 2 if any fails |
 | `remove <path> [--recursive]` | Delete a request or folder |
 | `env list / show / create / set / unset / use` | Environments and variables |
 | `import <file-or-url> [--name]` | Import a spec as a new collection |

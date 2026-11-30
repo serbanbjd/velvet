@@ -88,6 +88,26 @@ enum Command {
         #[arg(short = 'q', long = "query")]
         query: Vec<String>,
     },
+    /// Run every request of a collection or folder in order, like the
+    /// app's runner; exits 2 if any request fails
+    RunCollection {
+        /// <Collection>[/Folder/...]
+        path: String,
+        #[command(flatten)]
+        send: SendOptions,
+        /// How many times to run the whole list
+        #[arg(long, default_value_t = 1)]
+        iterations: u32,
+        /// Pause between requests, in milliseconds
+        #[arg(long, default_value_t = 0, value_name = "MS")]
+        delay: u64,
+        /// Stop at the first failed request
+        #[arg(long)]
+        bail: bool,
+        /// Also write the results as JUnit XML to this file
+        #[arg(long, value_name = "FILE")]
+        junit: Option<PathBuf>,
+    },
     /// Send a request without saving it first; --save-as records it
     Send {
         #[command(flatten)]
@@ -388,7 +408,10 @@ fn main() {
     let mut attempt = 0;
     let result = loop {
         let cli = Cli::parse();
-        let sends_request = matches!(cli.command, Command::Run { .. } | Command::Send { .. });
+        let sends_request = matches!(
+            cli.command,
+            Command::Run { .. } | Command::Send { .. } | Command::RunCollection { .. }
+        );
         match run(cli) {
             Err(err)
                 if err.is::<store::Conflict>() && !sends_request && attempt < CONFLICT_RETRIES =>
@@ -778,6 +801,119 @@ fn run(cli: Cli) -> Result<i32> {
                 saved,
             ));
         }
+        Command::RunCollection {
+            path,
+            send,
+            iterations,
+            delay,
+            bail,
+            junit,
+        } => {
+            let ws = store.workspace(ws_name.as_deref())?;
+            let folder = collections::find_folder_by_name_path(ws.collections, &path)
+                .ok_or_else(|| anyhow!("no collection or folder at '{}'", path))?;
+            let items = engine::runner::requests_at(ws.collections, &folder);
+            if items.is_empty() {
+                bail!("'{}' has no requests", path);
+            }
+            let (data, before, clients) =
+                prepare_run(&mut store, ws_name.as_deref(), &send, |_| Ok(()))?;
+            let options = engine::runner::RunnerOptions {
+                iterations,
+                delay_ms: delay,
+                stop_on_failure: bail,
+            };
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?;
+            let many = iterations > 1;
+            let steps = runtime.block_on(engine::runner::run_collection(
+                &data,
+                &clients,
+                &items,
+                &options,
+                |step| {
+                    if out {
+                        return;
+                    }
+                    let res = &step.outcome.response;
+                    let mark = if step.passed() { "✓" } else { "✗" };
+                    let status = if res.status == 0 {
+                        "error".to_string()
+                    } else {
+                        res.status.to_string()
+                    };
+                    let round = if many {
+                        format!("[{}] ", step.iteration)
+                    } else {
+                        String::new()
+                    };
+                    let tests = &step.outcome.report.tests;
+                    let tests = if tests.is_empty() {
+                        String::new()
+                    } else {
+                        let ok = tests.iter().filter(|t| t.error.is_none()).count();
+                        format!("  tests {ok}/{}", tests.len())
+                    };
+                    say!(
+                        "{mark} {round}{:<6} {}  {status}  {} ms{tests}",
+                        step.method.as_str(),
+                        step.path,
+                        res.time_ms
+                    );
+                    if !step.passed() {
+                        say!("    {}", step.failure());
+                    }
+                },
+            ));
+            let edits = engine::pipeline::variable_edits(&before, &data.borrow());
+            let saved = save_after_send(&mut store, |store| {
+                apply_edits(store, ws_name.as_deref(), &edits)?;
+                if edits.is_empty() {
+                    Ok(())
+                } else {
+                    store.save()
+                }
+            });
+            if let Some(file) = &junit {
+                std::fs::write(file, engine::runner::junit_xml(&path, &steps))
+                    .with_context(|| format!("could not write {}", file.display()))?;
+            }
+            let failed = steps.iter().filter(|s| !s.passed()).count();
+            let total_ms: u64 = steps.iter().map(|s| s.outcome.response.time_ms).sum();
+            emit(
+                out,
+                json!({
+                    "path": path,
+                    "passed": steps.len() - failed,
+                    "failed": failed,
+                    "time_ms": total_ms,
+                    "steps": steps.iter().map(|s| json!({
+                        "iteration": s.iteration,
+                        "path": s.path,
+                        "method": s.method.as_str(),
+                        "status": s.outcome.response.status,
+                        "time_ms": s.outcome.response.time_ms,
+                        "passed": s.passed(),
+                        "failure": (!s.passed()).then(|| s.failure()),
+                        "tests": s.outcome.report.tests.iter().map(|t| json!({ "name": t.name, "passed": t.error.is_none(), "error": t.error })).collect::<Vec<_>>(),
+                    })).collect::<Vec<_>>(),
+                }),
+                || {
+                    say!(
+                        "\n{} passed, {} failed, {} ms",
+                        steps.len() - failed,
+                        failed,
+                        total_ms
+                    )
+                },
+            );
+            if let Err(err) = saved {
+                eprintln!("warning: the run finished, but saving variables failed: {err:#}");
+                return Ok(1);
+            }
+            return Ok(if failed > 0 { 2 } else { 0 });
+        }
         Command::Env(cmd) => env_command(&mut store, ws_name.as_deref(), cmd, out)?,
         Command::Import {
             source,
@@ -1049,6 +1185,46 @@ fn execute(
     save_as: Option<&str>,
     send: &SendOptions,
 ) -> Result<(RunOutcome, Vec<engine::pipeline::VarEdit>)> {
+    let mut request = request.clone();
+    if request.id.is_empty() && save_as.is_some() {
+        request.id = collections::new_id();
+    }
+    let (data, before, clients) = prepare_run(store, ws_name, send, |copy| {
+        if let Some(path) = save_as {
+            save_request(&mut copy.collections, path, request.clone(), true)?;
+        }
+        Ok(())
+    })?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let saved_id = (!request.id.is_empty()).then(|| request.id.clone());
+    let outcome = runtime.block_on(engine::pipeline::run_request(
+        &data,
+        &clients,
+        request,
+        saved_id.as_deref(),
+        false,
+    ));
+    // Only what the run changed: a --var value is never saved unless a
+    // capture or script set it.
+    let edits = engine::pipeline::variable_edits(&before, &data.borrow());
+    Ok((outcome, edits))
+}
+
+/// A copy of the workspace to run requests on, set up for `send`'s `--env`
+/// and `--var`, a snapshot of it for `variable_edits`, and the clients.
+/// `adjust` can change the copy first (e.g. place an unsaved request).
+fn prepare_run(
+    store: &mut Store,
+    ws_name: Option<&str>,
+    send: &SendOptions,
+    adjust: impl FnOnce(&mut engine::models::AppData) -> Result<()>,
+) -> Result<(
+    std::cell::RefCell<engine::models::AppData>,
+    engine::models::AppData,
+    engine::network::Clients,
+)> {
     let network = send.network(&store.data.network);
     let ws = store.workspace(ws_name)?;
     let mut copy = engine::models::AppData {
@@ -1056,13 +1232,7 @@ fn execute(
         environments: ws.environments.clone(),
         ..Default::default()
     };
-    let mut request = request.clone();
-    if let Some(path) = save_as {
-        if request.id.is_empty() {
-            request.id = collections::new_id();
-        }
-        save_request(&mut copy.collections, path, request.clone(), true)?;
-    }
+    adjust(&mut copy)?;
     if let Some(name) = &send.env {
         if !copy.environments.iter().any(|e| e.name == *name) {
             bail!("no environment named '{}'", name);
@@ -1089,26 +1259,11 @@ fn execute(
             active.variables.push(EnvVariable::new(k.trim(), v));
         }
     }
-    let before = copy.clone();
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?;
     // Same proxy and certificates as the app. The CLI keeps no cookies.
     let clients = engine::network::Clients::build(&network, None)
         .map_err(|e| anyhow!("network settings: {e}"))?;
-    let saved_id = (!request.id.is_empty()).then(|| request.id.clone());
-    let data = std::cell::RefCell::new(copy);
-    let outcome = runtime.block_on(engine::pipeline::run_request(
-        &data,
-        &clients,
-        request,
-        saved_id.as_deref(),
-        false,
-    ));
-    // Only what the run changed: a --var value is never saved unless a
-    // capture or script set it.
-    let edits = engine::pipeline::variable_edits(&before, &data.borrow());
-    Ok((outcome, edits))
+    let before = copy.clone();
+    Ok((std::cell::RefCell::new(copy), before, clients))
 }
 
 /// Saves what captures and scripts changed (see [`execute`]) into the

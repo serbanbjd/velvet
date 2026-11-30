@@ -24,6 +24,7 @@ pub mod persistence;
 pub mod pipeline;
 pub mod postman;
 pub mod resolver;
+pub mod runner;
 pub mod scripting;
 pub mod secrets;
 pub mod snippet;
