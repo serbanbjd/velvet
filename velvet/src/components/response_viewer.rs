@@ -1,4 +1,5 @@
 use crate::components::empty_state::EmptyState;
+use crate::components::test_results::TestResults;
 use crate::engine::models::{media_type, Workspace};
 use crate::icons::*;
 use crate::theme;
@@ -96,6 +97,23 @@ pub fn ResponseViewer(on_resize: EventHandler<MouseEvent>) -> Element {
             }
         }
     });
+    let script_report = selected_tab
+        .as_ref()
+        .map(|t| t.request.script_report.clone())
+        .unwrap_or_default();
+    // The Tests view is offered once the scripts reported something.
+    let has_tests = !script_report.is_empty();
+    let tests_label = match script_report.tests.len() {
+        0 => "Tests".to_string(),
+        total => {
+            let passed = script_report
+                .tests
+                .iter()
+                .filter(|t| t.error.is_none())
+                .count();
+            format!("Tests {passed}/{total}")
+        }
+    };
     let is_loading = selected_tab
         .as_ref()
         .map(|t| t.request.is_loading)
@@ -143,15 +161,16 @@ pub fn ResponseViewer(on_resize: EventHandler<MouseEvent>) -> Element {
                             }
                         }
                         div { class: theme::SEGMENTED,
-                            for mode in ["Pretty", "Raw", "Preview"] {
+                            for mode in ["Pretty", "Raw", "Preview", "Tests"].into_iter().filter(|m| *m != "Tests" || has_tests) {
                                 {
                                     let is_active = *active_mode.read() == mode;
+                                    let label = if mode == "Tests" { tests_label.clone() } else { mode.to_string() };
                                     rsx! {
                                         button {
                                             key: "{mode}",
                                             class: theme::segment(is_active),
                                             onclick: move |_| active_mode.set(mode),
-                                            "{mode}"
+                                            "{label}"
                                         }
                                     }
                                 }
@@ -219,6 +238,8 @@ pub fn ResponseViewer(on_resize: EventHandler<MouseEvent>) -> Element {
                         span { class: "size-5 rounded-full border-2 border-accent/30 border-t-accent animate-spin" }
                         "Sending request…"
                     }
+                } else if *active_mode.read() == "Tests" {
+                    TestResults { report: script_report.clone() }
                 } else if let (Some(src), false) = (&image_src, *active_mode.read() == "Raw") {
                     div { class: "h-full flex items-center justify-center p-4 bg-canvas",
                         img { class: "max-w-full max-h-full object-contain", src: "{src}", alt: "Response image" }

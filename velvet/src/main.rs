@@ -14,6 +14,7 @@ mod live_control;
 mod theme;
 
 use crate::components::collection_auth::CollectionAuth;
+use crate::components::collection_scripts::CollectionScripts;
 use crate::components::collection_variables::CollectionVariables;
 use crate::components::environment_manager::EnvironmentManager;
 use crate::components::response_viewer::ResponseViewer;
@@ -426,6 +427,8 @@ fn App() -> Element {
                     CollectionVariables {}
                 } else if active_view == AppView::CollectionAuth {
                     CollectionAuth {}
+                } else if active_view == AppView::CollectionScripts {
+                    CollectionScripts {}
                 }
             }
         }

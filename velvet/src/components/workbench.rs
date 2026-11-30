@@ -7,15 +7,18 @@ use crate::components::inherited_auth_note::InheritedAuthNote;
 use crate::components::path_params::PathParams;
 use crate::components::query_params::QueryParams;
 use crate::components::save_request_modal::SaveRequestModal;
+use crate::components::script_editor::ScriptEditor;
 use crate::components::url_bar::UrlBar;
 use crate::components::variable_popover::{go_to_variable, VarHover, VariablePopover};
 use crate::engine::capture::apply_captures;
 use crate::engine::collections::{find_request, replace_request};
 use crate::engine::models::{
-    AppData, AuthConfig, AuthType, BodyType, CollectionItem, ResponseCapture, Tab, Workspace,
+    AppData, AppView, AuthConfig, AuthType, BodyType, CollectionItem, RequestScripts,
+    ResponseCapture, ScriptReport, Tab, Workspace,
 };
-use crate::engine::networking::send_request;
+use crate::engine::networking::{send_request, SendError};
 use crate::engine::resolver::is_dynamic_variable;
+use crate::engine::scripting::{apply_changes, run_scripts_async, scripts_for, Phase, ScriptVars};
 use crate::engine::variables::{collection_index_for, lookup, request_auth, request_scope};
 use crate::icons::SendIcon;
 use crate::theme;
@@ -76,7 +79,9 @@ document.addEventListener('mousemove', move);
 document.addEventListener('mousedown', down, true);
 "#;
 
-const SUB_TABS: [&str; 6] = ["Params", "Path", "Auth", "Headers", "Body", "Capture"];
+const SUB_TABS: [&str; 7] = [
+    "Params", "Path", "Auth", "Headers", "Body", "Capture", "Scripts",
+];
 
 #[component]
 pub fn Workbench() -> Element {
@@ -111,15 +116,39 @@ pub fn Workbench() -> Element {
             let tab_id = workspace.read().active_tab_id;
             spawn(async move {
                 let collection = collection_index_for(&app_data.read(), saved_id.as_deref());
-                let active_env = request_scope(&app_data.read(), collection);
                 let mut req = req;
                 // History entries have no collection, so they keep the resolved auth.
                 req.auth = request_auth(&app_data.read(), collection, &req.auth);
+                let mut report = ScriptReport::default();
+
+                // Pre-request scripts (the collection's, then the request's)
+                // run on a copy of the request and variables, off the UI
+                // thread; their variable changes are applied before sending.
+                let mut script_error = None;
+                let pre = scripts_for(&app_data.read(), collection, &req, Phase::PreRequest);
+                if !pre.is_empty() {
+                    let vars = ScriptVars::from_app(&app_data.read(), collection);
+                    let run =
+                        run_scripts_async(Phase::PreRequest, pre, req.clone(), None, vars).await;
+                    let collection = collection_index_for(&app_data.read(), saved_id.as_deref());
+                    apply_changes(&mut app_data.write(), collection, &run.changes);
+                    if run.failed() {
+                        script_error = Some(run.report.errors.join("\n"));
+                    } else {
+                        req = run.request;
+                    }
+                    report.extend(run.report);
+                }
+
+                let active_env = request_scope(&app_data.read(), collection);
                 let req_clone = req.clone();
-                let response = match send_request(&clients(), req, active_env).await {
-                    Ok(response) => response,
-                    // Shown in the response pane as an "Error" response.
-                    Err(err) => err.to_response(),
+                let response = match script_error {
+                    Some(error) => SendError::Script(error).to_response(),
+                    None => match send_request(&clients(), req, active_env).await {
+                        Ok(response) => response,
+                        // Shown in the response pane as an "Error" response.
+                        Err(err) => err.to_response(),
+                    },
                 };
 
                 let capture_results = if req_clone.captures.is_empty() {
@@ -135,6 +164,34 @@ pub fn Workbench() -> Element {
                     )
                 };
 
+                // Post-response scripts, after captures so they can see and
+                // override what the captures stored. Nothing to test when no
+                // response arrived.
+                if response.status != 0 {
+                    let collection = collection_index_for(&app_data.read(), saved_id.as_deref());
+                    let post = scripts_for(
+                        &app_data.read(),
+                        collection,
+                        &req_clone,
+                        Phase::PostResponse,
+                    );
+                    if !post.is_empty() {
+                        let vars = ScriptVars::from_app(&app_data.read(), collection);
+                        let run = run_scripts_async(
+                            Phase::PostResponse,
+                            post,
+                            req_clone.clone(),
+                            Some(response.clone()),
+                            vars,
+                        )
+                        .await;
+                        let collection =
+                            collection_index_for(&app_data.read(), saved_id.as_deref());
+                        apply_changes(&mut app_data.write(), collection, &run.changes);
+                        report.extend(run.report);
+                    }
+                }
+
                 if (200..300).contains(&response.status) {
                     let mut history_req = req_clone.clone();
                     history_req.response = Some(response.clone());
@@ -149,6 +206,7 @@ pub fn Workbench() -> Element {
                 if let Some(t) = ws.tabs.iter_mut().find(|t| t.id == tab_id) {
                     t.request.response = Some(response);
                     t.request.capture_results = capture_results;
+                    t.request.script_report = report;
                     t.request.is_loading = false;
                 }
             });
@@ -274,6 +332,7 @@ pub fn Workbench() -> Element {
     let path_count = tab.request.path_params.len();
     let header_count = tab.request.headers.len();
     let capture_count = tab.request.captures.len();
+    let has_scripts = !tab.request.scripts.is_empty();
     let effective_auth = request_auth(&app_data.read(), collection, &tab.request.auth);
     let has_auth = effective_auth.auth_type != AuthType::None;
     let has_body = tab.request.body.body_type != BodyType::None;
@@ -329,6 +388,7 @@ pub fn Workbench() -> Element {
                         let dot = match sub {
                             "Auth" => has_auth,
                             "Body" => has_body,
+                            "Scripts" => has_scripts,
                             _ => false,
                         };
                         rsx! {
@@ -384,6 +444,37 @@ pub fn Workbench() -> Element {
                             captures: tab.request.captures.clone(),
                             results: tab.request.capture_results.clone(),
                             on_change: move |captures: Vec<ResponseCapture>| update_active(workspace, |t| t.request.captures = captures),
+                        }
+                    },
+                    "Scripts" => {
+                        let collection_scripts = collection.and_then(|i| match app_data.read().collections.get(i) {
+                            Some(CollectionItem::Folder { name, scripts, .. }) if !scripts.is_empty() => Some((i, name.clone())),
+                            _ => None,
+                        });
+                        rsx! {
+                            ScriptEditor {
+                                id: "{tab_id}",
+                                scripts: tab.request.scripts.clone(),
+                                on_change: move |scripts: RequestScripts| update_active(workspace, |t| t.request.scripts = scripts),
+                                note: collection_scripts.map(|(index, name)| rsx! {
+                                    div { class: "flex items-center justify-between gap-3 rounded-lg border border-edge bg-panel px-4 py-2.5 text-xs text-slate-400",
+                                        span {
+                                            "The scripts of "
+                                            span { class: "font-semibold text-slate-200", "{name}" }
+                                            " run first, before these."
+                                        }
+                                        button {
+                                            class: "text-accent-ink hover:underline font-medium",
+                                            onclick: move |_| {
+                                                let mut ws = workspace.write();
+                                                ws.selected_collection_index = Some(index);
+                                                ws.active_view = AppView::CollectionScripts;
+                                            },
+                                            "Open collection scripts"
+                                        }
+                                    }
+                                }),
+                            }
                         }
                     },
                     "Body" => rsx! {

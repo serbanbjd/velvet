@@ -689,6 +689,8 @@ pub enum AppView {
     CollectionVariables,
     /// Default authorization of the collection at `Workspace::selected_collection_index`.
     CollectionAuth,
+    /// Scripts of the collection at `Workspace::selected_collection_index`.
+    CollectionScripts,
 }
 
 #[derive(Debug, Clone, PartialEq)]

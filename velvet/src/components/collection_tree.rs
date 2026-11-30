@@ -297,6 +297,18 @@ pub fn CollectionEntry(
                                             Lock { size: 14 }
                                             "Authorization"
                                         }
+                                        button {
+                                            class: theme::MENU_ITEM,
+                                            onclick: move |e| {
+                                                e.stop_propagation();
+                                                let mut ws = workspace.write();
+                                                ws.selected_collection_index = Some(idx);
+                                                ws.active_view = AppView::CollectionScripts;
+                                                menu_open_collection.set(None);
+                                            },
+                                            CodeIcon { size: 14 }
+                                            "Scripts"
+                                        }
                                     }
                                     button {
                                         class: theme::MENU_ITEM,
