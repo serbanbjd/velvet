@@ -162,6 +162,9 @@ enum Command {
         /// Extra variable, as key=value; wins over the environment
         #[arg(long = "var")]
         vars: Vec<String>,
+        /// Fill in secret variables too (otherwise they show as ***)
+        #[arg(long)]
+        reveal: bool,
     },
 }
 
@@ -987,6 +990,7 @@ fn run(cli: Cli) -> Result<i32> {
             language,
             env,
             vars,
+            reveal,
         } => {
             let lang = engine::snippet::SnippetLanguage::from_id(&language).ok_or_else(|| {
                 anyhow!("--as must be one of: curl, fetch, python, rust (got '{language}')")
@@ -1006,6 +1010,12 @@ fn run(cli: Cli) -> Result<i32> {
                 timeout: None,
             };
             let scope = pick_environment(ws.environments, &collection_vars, &options)?;
+            // Like every other output, secrets are masked unless asked for.
+            let scope = if reveal {
+                scope
+            } else {
+                scope.as_ref().map(mask_secrets)
+            };
             let auth = tree::effective_auth(ws.collections, Some(&path), &request.auth);
             let code = engine::snippet::snippet(&request, &auth, scope.as_ref(), lang);
             emit(out, json!({ "language": lang.id(), "code": code }), || {
