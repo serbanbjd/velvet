@@ -30,6 +30,8 @@ struct ResponseKey {
     body_len: usize,
     /// A few bytes from each end, to tell apart two same-sized answers.
     edges: (u64, u64),
+    /// Which response this is: two answers can match in all of the above.
+    serial: u64,
 }
 
 impl ResponseKey {
@@ -50,6 +52,7 @@ impl ResponseKey {
             size_bytes: res.size_bytes,
             body_len: bytes.len(),
             edges: (hash(head), hash(tail)),
+            serial: res.serial,
         }
     }
 }
