@@ -28,8 +28,46 @@ pub fn looks_like_curl(text: &str) -> bool {
     }
 }
 
+/// Short options that take a value (the rest take none).
+const SHORT_WITH_VALUE: &str = "XHduAebFomxwEcTryYKDUPQtzC";
+
 /// Options that take a value and only affect curl itself.
 const IGNORED_WITH_VALUE: &[&str] = &[
+    "-U",
+    "--proxy-user",
+    "--retry-delay",
+    "--retry-max-time",
+    "--expect100-timeout",
+    "--keepalive-time",
+    "--local-port",
+    "--noproxy",
+    "--preproxy",
+    "--proxy-header",
+    "--socks5",
+    "--socks5-hostname",
+    "--tls-max",
+    "--ciphers",
+    "--cert-type",
+    "--key-type",
+    "--pass",
+    "--crlfile",
+    "--pinnedpubkey",
+    "--dns-servers",
+    "--netrc-file",
+    "--connect-to",
+    "--variable",
+    "--aws-sigv4",
+    "--request-target",
+    "-P",
+    "--ftp-port",
+    "-Q",
+    "--quote",
+    "-t",
+    "--telnet-option",
+    "-z",
+    "--time-cond",
+    "-C",
+    "--continue-at",
     "-o",
     "--output",
     "-m",
@@ -75,11 +113,11 @@ const IGNORED_WITH_VALUE: &[&str] = &[
 /// says what could not be understood.
 pub fn parse_curl(command: &str) -> Result<RequestState, String> {
     let words = split_words(command)?;
-    let mut words = words.into_iter().peekable();
-    match words.next() {
+    let mut words: std::collections::VecDeque<String> = words.into();
+    match words.pop_front() {
         Some(first) if first == "curl" || first == "curl.exe" => {}
         Some(first) if first == "$" => {
-            if words.next().as_deref() != Some("curl") {
+            if words.pop_front().as_deref() != Some("curl") {
                 return Err("this is not a curl command".to_string());
             }
         }
@@ -97,7 +135,19 @@ pub fn parse_curl(command: &str) -> Result<RequestState, String> {
     let mut get = false;
     let mut head = false;
 
-    while let Some(word) = words.next() {
+    while let Some(word) = words.pop_front() {
+        // Short flags can be grouped: `-sSX POST` is `-s -S -X POST`. Peel
+        // off the first one and look at the rest again, unless it takes a
+        // value, which is then the rest of the group (`-XPOST`) or the next
+        // word.
+        if word.len() > 2 && word.starts_with('-') && !word.starts_with("--") {
+            let first = word[1..].chars().next().unwrap_or('-');
+            if first.is_ascii_alphabetic() && !SHORT_WITH_VALUE.contains(first) {
+                words.push_front(format!("-{}", &word[1 + first.len_utf8()..]));
+                words.push_front(format!("-{first}"));
+                continue;
+            }
+        }
         // `--name=value` is the same as `--name value`.
         let (flag, inline) = match word.split_once('=') {
             Some((flag, value)) if word.starts_with("--") => (flag.to_string(), Some(value)),
@@ -106,7 +156,9 @@ pub fn parse_curl(command: &str) -> Result<RequestState, String> {
         let mut value = |name: &str| -> Result<String, String> {
             match inline {
                 Some(v) => Ok(v.to_string()),
-                None => words.next().ok_or_else(|| format!("{name} needs a value")),
+                None => words
+                    .pop_front()
+                    .ok_or_else(|| format!("{name} needs a value")),
             }
         };
         // Short options can carry their value attached: `-XPOST`, `-HAccept: x`.
@@ -170,6 +222,9 @@ pub fn parse_curl(command: &str) -> Result<RequestState, String> {
                 if v.contains('=') {
                     headers.push(("Cookie".into(), v));
                 }
+            }
+            "--oauth2-bearer" => {
+                headers.push(("Authorization".into(), format!("Bearer {}", value(&flag)?)))
             }
             "--url" => url = Some(value(&flag)?),
             "-G" | "--get" => get = true,
@@ -535,6 +590,27 @@ mod tests {
         assert!(looks_like_curl("curl\\\n  'https://x.dev'"));
         assert!(!looks_like_curl("https://curl.se"));
         assert!(!looks_like_curl("curly"));
+    }
+
+    #[test]
+    fn reads_grouped_short_flags() {
+        let req = parse_curl("curl -sX POST https://api.x.dev/users -d '{}'").unwrap();
+        assert_eq!(req.method, HttpMethod::POST);
+        assert_eq!(req.url, "https://api.x.dev/users");
+
+        let req = parse_curl("curl -sSLXPUT -kH 'X-A: 1' https://api.x.dev/u").unwrap();
+        assert_eq!(req.method, HttpMethod::PUT);
+        assert_eq!(req.url, "https://api.x.dev/u");
+        assert_eq!(req.headers, vec![("X-A".to_string(), "1".to_string())]);
+
+        let req =
+            parse_curl("curl --proxy-user u:p --retry-delay 2 -so out.json https://api.x.dev/v")
+                .unwrap();
+        assert_eq!(req.url, "https://api.x.dev/v");
+
+        let req = parse_curl("curl --oauth2-bearer t0k https://api.x.dev").unwrap();
+        assert_eq!(req.auth.auth_type, AuthType::Bearer);
+        assert_eq!(req.auth.bearer_token, "t0k");
     }
 
     #[test]
