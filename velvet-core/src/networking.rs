@@ -391,7 +391,10 @@ fn response_from_bytes(
     ResponseData {
         status,
         status_text,
-        body: format!("Binary response ({kind}, {size_bytes} bytes), not shown as text."),
+        body: format!(
+            "{}{kind}, {size_bytes} bytes), not shown as text.",
+            crate::models::BINARY_DESCRIPTION
+        ),
         time_ms,
         size_bytes,
         content_type,
