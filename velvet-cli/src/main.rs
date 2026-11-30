@@ -141,6 +141,14 @@ enum Command {
         #[arg(long, requires = "curl")]
         force: bool,
     },
+    /// Export a collection or folder as a Postman Collection v2.1 file
+    Export {
+        /// <Collection>[/Folder/...]
+        path: String,
+        /// Write to this file instead of printing it
+        #[arg(short, long, value_name = "FILE")]
+        output: Option<PathBuf>,
+    },
     /// Print a saved request as code to run elsewhere
     Code {
         /// <Collection>/[Folder/...]/<Request>
@@ -956,6 +964,23 @@ fn run(cli: Cli) -> Result<i32> {
                     )
                 },
             );
+        }
+        Command::Export { path, output } => {
+            let ws = store.workspace(ws_name.as_deref())?;
+            let folder = collections::find_folder_by_name_path(ws.collections, &path)
+                .ok_or_else(|| anyhow!("no collection or folder at '{}'", path))?;
+            let json = engine::postman_export::export_postman(ws.collections, &folder)
+                .ok_or_else(|| anyhow!("no collection or folder at '{}'", path))?;
+            match output {
+                Some(file) => {
+                    std::fs::write(&file, &json)
+                        .with_context(|| format!("writing {}", file.display()))?;
+                    emit(out, json!({ "path": file.display().to_string() }), || {
+                        say!("Exported '{}' to {}", path, file.display())
+                    });
+                }
+                None => println!("{json}"),
+            }
         }
         Command::Code {
             path,

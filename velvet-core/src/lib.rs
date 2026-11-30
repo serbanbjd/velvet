@@ -23,6 +23,7 @@ pub mod openapi;
 pub mod persistence;
 pub mod pipeline;
 pub mod postman;
+pub mod postman_export;
 pub mod resolver;
 pub mod runner;
 pub mod scripting;

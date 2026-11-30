@@ -26,26 +26,7 @@ pub fn parse_postman(content: &str) -> Result<CollectionItem, String> {
 
     let items = parse_items(items_val);
 
-    // Collection-level `variable` array: [{key, value, disabled?, type?}].
-    let variables = v["variable"]
-        .as_array()
-        .map(|vars| {
-            vars.iter()
-                .filter_map(|var| {
-                    let key = var["key"].as_str()?;
-                    let value = match &var["value"] {
-                        Value::String(s) => s.clone(),
-                        Value::Null => String::new(),
-                        other => other.to_string(),
-                    };
-                    let mut variable = EnvVariable::new(key, value);
-                    variable.enabled = !var["disabled"].as_bool().unwrap_or(false);
-                    variable.secret = var["type"].as_str() == Some("secret");
-                    Some(variable)
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    let variables = parse_variables(&v["variable"]);
 
     Ok(CollectionItem::Folder {
         name: title,
@@ -58,6 +39,30 @@ pub fn parse_postman(content: &str) -> Result<CollectionItem, String> {
         headers: Vec::new(),
         description: description_text(&v["info"]["description"]),
     })
+}
+
+/// A collection's or folder's `variable` array: `[{key, value, disabled?,
+/// type?}]`.
+fn parse_variables(list: &Value) -> Vec<EnvVariable> {
+    list.as_array()
+        .map(|vars| {
+            vars.iter()
+                .filter_map(|var| {
+                    let key = var["key"].as_str()?;
+                    let value = match &var["value"] {
+                        Value::String(s) => s.clone(),
+                        Value::Null => String::new(),
+                        other => other.to_string(),
+                    };
+                    let mut variable = EnvVariable::new(key, value);
+                    variable.enabled = !var["disabled"].as_bool().unwrap_or(false);
+                    variable.secret = var["type"].as_str() == Some("secret");
+                    variable.description = description_text(&var["description"]);
+                    Some(variable)
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// Postman `auth` object: `{type, <type>: [{key, value}]}`. `None` when
@@ -133,7 +138,7 @@ fn parse_items(items: &[Value]) -> Vec<CollectionItem> {
                 name: folder_name,
                 items: parse_items(sub_items),
                 source_url: None,
-                variables: vec![],
+                variables: parse_variables(&item["variable"]),
                 // A folder's own auth, which its requests that inherit use.
                 auth: parse_auth(&item["auth"]).unwrap_or_default(),
                 path: None,
@@ -174,6 +179,22 @@ fn parse_request(request_val: &Value, name: &str) -> Option<RequestState> {
     } else {
         String::new()
     };
+
+    // Postman's `:id` path variables are Velvet's `{id}`.
+    req.url = crate::bruno::path_params_to_braces(&req.url);
+    let path_values: Vec<(String, String)> = url_val["variable"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|v| {
+            let key = v["key"].as_str()?;
+            Some((
+                key.to_string(),
+                v["value"].as_str().unwrap_or("").to_string(),
+            ))
+        })
+        .collect();
+    req.path_params = crate::models::sync_path_params(&req.url, &path_values);
 
     if let Some(query) = url_val["query"].as_array() {
         for q in query {

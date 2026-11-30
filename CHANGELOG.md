@@ -48,6 +48,13 @@ What changed in each Velvet release. Downloads for every version are on the
   tables, code blocks and links. Descriptions from Postman, Insomnia,
   OpenAPI and Bruno imports come in as docs, and collection files keep
   them.
+- **Export to Postman.** Export a collection or folder as a Postman
+  Collection v2.1 file (folder menu → Export to Postman…, or
+  `velvet-cli export`), to share with people on Postman, Insomnia, Bruno
+  or Hoppscotch. Requests, folders, docs, auth, variables and turned-off
+  rows go along; folder headers are copied onto the requests, and secret
+  variables are left empty. Postman imports now also read `:id` path
+  variables and folder variables.
 
 ### Improved
 
