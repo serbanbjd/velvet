@@ -249,6 +249,9 @@ fn App() -> Element {
         }
     });
     use_context_provider(|| workspace);
+    // Sends in flight. Kept here, not in the workbench, so a send survives
+    // switching to another view.
+    use_context_provider(|| components::workbench::RunningSends(Signal::new(Default::default())));
     collection_sync::use_collection_sync(app_data, workspace);
 
     dioxus::desktop::use_muda_event_handler(move |event| {

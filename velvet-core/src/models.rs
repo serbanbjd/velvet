@@ -487,6 +487,49 @@ pub struct RequestState {
     pub script_report: ScriptReport,
     #[serde(skip)]
     pub is_loading: bool,
+    /// When a history entry was sent, in seconds since 1970. `None` for
+    /// everything that isn't a history entry, and for older entries.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sent_at: Option<u64>,
+}
+
+/// How many requests the history of a workspace keeps.
+pub const HISTORY_LIMIT: usize = 100;
+
+/// Adds `request` with its `response` to the top of `history`, stamped
+/// with the current time, dropping the oldest entries past
+/// [`HISTORY_LIMIT`]. Every response counts, errors included: the failed
+/// requests are often the ones worth sending again.
+pub fn record_history(
+    history: &mut Vec<RequestState>,
+    mut request: RequestState,
+    response: ResponseData,
+) {
+    request.response = Some(response);
+    request.sent_at = Some(now_secs());
+    request.is_loading = false;
+    history.insert(0, request);
+    history.truncate(HISTORY_LIMIT);
+}
+
+/// Seconds since 1970, for [`RequestState::sent_at`].
+pub fn now_secs() -> u64 {
+    web_time::SystemTime::now()
+        .duration_since(web_time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or_default()
+}
+
+/// How long ago `then` was, as of `now` (both from [`now_secs`]), for the
+/// history list: "just now", "5 min ago", "3 h ago", "2 d ago".
+pub fn time_ago(then: u64, now: u64) -> String {
+    let secs = now.saturating_sub(then);
+    match secs {
+        0..=59 => "just now".to_string(),
+        60..=3599 => format!("{} min ago", secs / 60),
+        3600..=86_399 => format!("{} h ago", secs / 3600),
+        _ => format!("{} d ago", secs / 86_400),
+    }
 }
 
 /// Where a [`ResponseCapture`] reads its value from.
@@ -601,6 +644,7 @@ impl RequestState {
             capture_results: Vec::new(),
             script_report: ScriptReport::default(),
             is_loading: false,
+            sent_at: None,
         }
     }
 }
@@ -991,6 +1035,37 @@ pub fn build_url_with_params(base: &str, params: &[(String, String)]) -> String 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn history_keeps_errors_stamps_the_time_and_stays_capped() {
+        let mut history = Vec::new();
+        let error = ResponseData {
+            status: 0,
+            status_text: "Error".into(),
+            ..ResponseData::default()
+        };
+        for i in 0..HISTORY_LIMIT + 5 {
+            let mut request = RequestState::new(HttpMethod::GET);
+            request.url = format!("https://x/{i}");
+            request.is_loading = true;
+            record_history(&mut history, request, error.clone());
+        }
+        assert_eq!(history.len(), HISTORY_LIMIT);
+        assert_eq!(history[0].url, format!("https://x/{}", HISTORY_LIMIT + 4));
+        assert_eq!(history[0].response.as_ref().unwrap().status, 0);
+        assert!(history[0].sent_at.is_some());
+        assert!(!history[0].is_loading);
+    }
+
+    #[test]
+    fn time_ago_reads_naturally() {
+        assert_eq!(time_ago(1000, 1030), "just now");
+        assert_eq!(time_ago(1000, 1000 + 5 * 60), "5 min ago");
+        assert_eq!(time_ago(1000, 1000 + 3 * 3600 + 10), "3 h ago");
+        assert_eq!(time_ago(1000, 1000 + 2 * 86_400), "2 d ago");
+        // A clock that went backwards doesn't underflow.
+        assert_eq!(time_ago(2000, 1000), "just now");
+    }
 
     #[test]
     fn legacy_tabs_are_linked_to_their_request_by_id() {

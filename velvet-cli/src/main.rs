@@ -31,9 +31,6 @@ use serde_json::{json, Value};
 use std::path::PathBuf;
 use store::Store;
 
-/// History is capped at the same length the app keeps.
-const HISTORY_LIMIT: usize = 50;
-
 #[derive(Parser)]
 #[command(
     name = "velvet-cli",
@@ -671,7 +668,6 @@ fn run(cli: Cli) -> Result<i32> {
                     &request,
                     &response,
                     send.save_response.then_some(path.as_str()),
-                    false,
                 )
             });
             return Ok(finish_send(
@@ -730,7 +726,6 @@ fn run(cli: Cli) -> Result<i32> {
                     &request,
                     &response,
                     response_target,
-                    save_as.is_some(),
                 )
             });
             if saved.is_ok() {
@@ -957,36 +952,22 @@ fn execute(
         .unwrap_or_else(|err| err.to_response()))
 }
 
-/// Adds a successful send to the workspace history like the app does, and
-/// stores the response on the saved request at `save_response_to`.
-/// Adds a 2xx response to the history and, with `save_response_to`, stores
-/// it on that saved request, then saves the data file if anything changed.
-/// `changed` says the caller already changed the data (a request saved with
-/// `--save-as`), so it is written even when the response isn't recorded.
+/// Adds the send to the workspace history like the app does (errors
+/// included) and, with `save_response_to`, stores the response on that
+/// saved request, then saves the data file.
 fn record(
     store: &mut Store,
     ws_name: Option<&str>,
     request: &RequestState,
     response: &ResponseData,
     save_response_to: Option<&str>,
-    mut changed: bool,
 ) -> Result<()> {
     let ws = store.workspace(ws_name)?;
-    if (200..300).contains(&response.status) {
-        let mut entry = request.clone();
-        entry.response = Some(response.clone());
-        ws.history.insert(0, entry);
-        ws.history.truncate(HISTORY_LIMIT);
-        changed = true;
-    }
+    engine::models::record_history(ws.history, request.clone(), response.clone());
     if let Some(path) = save_response_to {
         tree::get_request_mut(ws.collections, path)?.response = Some(response.clone());
-        changed = true;
     }
-    if changed {
-        store.save()?;
-    }
-    Ok(())
+    store.save()
 }
 
 /// How an auth config reads in output; secrets are masked unless `reveal`.

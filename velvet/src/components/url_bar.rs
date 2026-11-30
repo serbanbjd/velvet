@@ -13,7 +13,8 @@ fn sync_url_overlay(tab_id: usize) {
 }
 
 /// The request bar: method, URL (with `{{variables}}` highlighted by
-/// `url_html`, drawn behind a transparent input), Send and Save.
+/// `url_html`, drawn behind a transparent input), Send (Cancel while the
+/// request runs) and Save.
 #[component]
 pub fn UrlBar(
     tab_id: usize,
@@ -24,6 +25,7 @@ pub fn UrlBar(
     is_saved: bool,
     just_saved: bool,
     on_send: Callback<()>,
+    on_cancel: Callback<()>,
     on_save: Callback<()>,
 ) -> Element {
     let workspace = use_context::<Signal<Workspace>>();
@@ -93,11 +95,11 @@ pub fn UrlBar(
 
             button {
                 class: "{theme::BUTTON_PRIMARY} h-10 px-5 min-w-[104px]",
-                disabled: is_loading,
-                onclick: move |_| on_send.call(()),
+                title: if is_loading { "Stop waiting for this request" } else { "Send (Enter)" },
+                onclick: move |_| if is_loading { on_cancel.call(()) } else { on_send.call(()) },
                 if is_loading {
                     span { class: "size-4 rounded-full border-2 border-white/30 border-t-white animate-spin" }
-                    "Sending"
+                    "Cancel"
                 } else {
                     "Send"
                     SendIcon { size: 16 }
