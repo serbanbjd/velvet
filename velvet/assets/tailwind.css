@@ -354,6 +354,9 @@
   .mt-px {
     margin-top: 1px;
   }
+  .-mb-2 {
+    margin-bottom: calc(var(--spacing) * -2);
+  }
   .-mb-px {
     margin-bottom: -1px;
   }
@@ -525,6 +528,9 @@
   }
   .w-52 {
     width: calc(var(--spacing) * 52);
+  }
+  .w-56 {
+    width: calc(var(--spacing) * 56);
   }
   .w-64 {
     width: calc(var(--spacing) * 64);
@@ -1056,6 +1062,9 @@
   }
   .p-6 {
     padding: calc(var(--spacing) * 6);
+  }
+  .\!px-3 {
+    padding-inline: calc(var(--spacing) * 3) !important;
   }
   .px-1 {
     padding-inline: calc(var(--spacing) * 1);
