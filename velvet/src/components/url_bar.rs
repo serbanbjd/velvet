@@ -37,6 +37,9 @@ pub fn UrlBar(
     let mut copied = use_signal(|| false);
     // Why the last pasted curl command could not be read.
     let mut curl_error = use_signal(|| None::<String>);
+    // The URL before this edit: a curl command is converted only when it
+    // arrives in one go (a paste), not while it's being typed.
+    let previous_len = url.len();
     let method_value = theme::method_label(&method);
     let method_text = theme::method_text_class(&method);
     let method_bg = theme::method_bg_class(&method);
@@ -84,7 +87,8 @@ pub fn UrlBar(
                         value: "{url}",
                         oninput: move |evt| {
                             let new_url = evt.value();
-                            if looks_like_curl(&new_url) {
+                            let pasted = new_url.len() > previous_len + 1;
+                            if pasted && looks_like_curl(&new_url) {
                                 match parse_curl(&new_url) {
                                     Ok(parsed) => {
                                         curl_error.set(None);
