@@ -658,11 +658,11 @@ mod tests {
         assert!(req
             .headers
             .iter()
-            .any(|h| h.0 == "User-Agent" && h.1 == "my-agent"));
+            .any(|h| h.key == "User-Agent" && h.value == "my-agent"));
         assert!(req
             .headers
             .iter()
-            .any(|h| h.0 == "Cookie" && h.1 == "sid=1"));
+            .any(|h| h.key == "Cookie" && h.value == "sid=1"));
     }
 
     #[test]
