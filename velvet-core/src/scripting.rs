@@ -559,6 +559,40 @@ fn set_params(request: &mut RequestState, params: Vec<KeyValue>) {
     request.params = params;
 }
 
+/// The body as scripts see it: a GraphQL body is the JSON it is sent as,
+/// `{"query": ..., "variables": ...}` (without the variables while they
+/// aren't valid JSON yet, as with `{{placeholders}}`).
+fn body_text(q: &RequestState) -> String {
+    if q.body.body_type != BodyType::GraphQL {
+        return q.body.raw_content.clone();
+    }
+    crate::models::graphql_json(&q.body.graphql_query, &q.body.graphql_variables)
+        .or_else(|_| crate::models::graphql_json(&q.body.graphql_query, ""))
+        .unwrap_or_default()
+}
+
+/// Sets the body from a script. A GraphQL body takes `#{ query, variables }`
+/// (or that as JSON text) and stays GraphQL.
+fn set_body_text(q: &mut RequestState, text: String) -> Fallible<()> {
+    if q.body.body_type != BodyType::GraphQL {
+        q.body.raw_content = text;
+        if q.body.body_type == BodyType::None {
+            q.body.body_type = BodyType::Raw;
+        }
+        return Ok(());
+    }
+    let parsed: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+    let Some(query) = parsed["query"].as_str() else {
+        return fail("A GraphQL body takes #{ query: \"...\", variables: #{...} }");
+    };
+    q.body.graphql_query = query.to_string();
+    q.body.graphql_variables = match &parsed["variables"] {
+        serde_json::Value::Null => String::new(),
+        vars => serde_json::to_string_pretty(vars).unwrap_or_default(),
+    };
+    Ok(())
+}
+
 fn register_request(engine: &mut Engine) {
     engine
         .register_type_with_name::<RequestApi>("Request")
@@ -579,25 +613,17 @@ fn register_request(engine: &mut Engine) {
                 Ok(())
             })
         })
-        .register_get("body", |r: &mut RequestApi| {
-            r.read(|q| q.body.raw_content.clone())
-        })
+        .register_get("body", |r: &mut RequestApi| r.read(body_text))
         .register_set("body", |r: &mut RequestApi, body: Dynamic| {
             let text = if body.is_string() {
                 body.to_string()
             } else {
                 to_text(&body)?
             };
-            r.write(|q| {
-                q.body.raw_content = text;
-                if q.body.body_type == BodyType::None {
-                    q.body.body_type = BodyType::Raw;
-                }
-                Ok(())
-            })
+            r.write(|q| set_body_text(q, text))
         })
         .register_fn("json", |r: &mut RequestApi| {
-            let body = r.read(|q| q.body.raw_content.clone());
+            let body = r.read(body_text);
             json_to_dynamic(&body, "The request body")
         })
         .register_get("headers", |r: &mut RequestApi| {
@@ -982,6 +1008,36 @@ mod tests {
             None,
             vars(),
         )
+    }
+
+    #[test]
+    fn a_graphql_body_reads_and_sets_as_query_and_variables() {
+        let mut req = request();
+        req.body.body_type = BodyType::GraphQL;
+        req.body.graphql_query = "query { me { id } }".into();
+        req.body.graphql_variables = r#"{"id": 1}"#.into();
+        let run = run_scripts(
+            Phase::PreRequest,
+            &[(
+                "Pre-request script".into(),
+                r#"
+                    let b = req.json();
+                    assert_eq(b.query, "query { me { id } }");
+                    assert_eq(b.variables.id, 1);
+                    req.body = #{ query: "query { you }", variables: #{ id: 2 } };
+                "#
+                .into(),
+            )],
+            req,
+            None,
+            vars(),
+        );
+        assert!(!run.failed(), "{:?}", run.report.errors);
+        assert_eq!(run.request.body.body_type, BodyType::GraphQL);
+        assert_eq!(run.request.body.graphql_query, "query { you }");
+        let vars: serde_json::Value =
+            serde_json::from_str(&run.request.body.graphql_variables).unwrap();
+        assert_eq!(vars, serde_json::json!({"id": 2}));
     }
 
     fn post(source: &str, res: &ResponseData) -> ScriptRun {
