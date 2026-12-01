@@ -1298,18 +1298,6 @@ impl RunBase {
         without
             .environments
             .retain(|e| !(e.is_active && e.name == CLI_ENV));
-        let names = |path: &[usize]| -> Option<Vec<String>> {
-            (1..=path.len())
-                .map(
-                    |depth| match collections::item_at(&after.collections, &path[..depth]) {
-                        Some(engine::models::CollectionItem::Folder { name, .. }) => {
-                            Some(name.clone())
-                        }
-                        _ => None,
-                    },
-                )
-                .collect()
-        };
         let made_up = VarOwner::Environment(CLI_ENV.to_string());
         edits.retain_mut(|edit| {
             if edit.owner != made_up {
@@ -1325,9 +1313,13 @@ impl RunBase {
                     folder_defining(&after.collections, at, &edit.key)
                 })
                 .or_else(|| at.and_then(|at| at.first()).map(|&i| vec![i]));
-            match folder.as_deref().and_then(names) {
-                Some(path) => {
-                    edit.owner = VarOwner::Collection(path);
+            match folder
+                .as_deref()
+                .and_then(|at| engine::pipeline::folder_owner(&after.collections, at))
+            {
+                Some((owner, nth)) => {
+                    edit.owner = owner;
+                    edit.owner_nth = nth;
                     true
                 }
                 None => false,
