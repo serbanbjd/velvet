@@ -264,6 +264,8 @@ fn rewrite_request_templates(req: &mut RequestState, known: &HashSet<String>) {
         row.value = rewrite_template_refs(&row.value, known);
     }
     req.body.raw_content = rewrite_template_refs(&req.body.raw_content, known);
+    req.body.graphql_query = rewrite_template_refs(&req.body.graphql_query, known);
+    req.body.graphql_variables = rewrite_template_refs(&req.body.graphql_variables, known);
     req.body.binary_file_path = rewrite_template_refs(&req.body.binary_file_path, known);
     for field in req.body.multipart_fields.iter_mut() {
         field.value = rewrite_template_refs(&field.value, known);
@@ -584,6 +586,18 @@ fn parse_body(body_val: &Value) -> RequestBody {
 mod tests {
     use super::*;
     use crate::models::{BodyType, CollectionItem};
+
+    #[test]
+    fn graphql_bodies_get_their_templates_rewritten() {
+        let mut req = RequestState::new(crate::models::HttpMethod::POST);
+        req.body = parse_body(&serde_json::json!({
+            "mimeType": "application/graphql",
+            "text": r#"{"query":"query { me }","variables":{"id":"{{ _.userId }}"}}"#,
+        }));
+        let known: HashSet<String> = ["userId".to_string()].into_iter().collect();
+        rewrite_request_templates(&mut req, &known);
+        assert!(req.body.graphql_variables.contains("{{userId}}"));
+    }
 
     #[test]
     fn a_graphql_body_with_an_operation_name_stays_raw() {
