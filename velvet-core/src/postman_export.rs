@@ -21,7 +21,7 @@ use crate::models::{
     ApiKeyLocation, AuthConfig, AuthType, BodyType, ClientAuthMethod, CollectionItem, EnvVariable,
     KeyValue, RequestState,
 };
-use crate::resolver::{extract_path_param_names, resolve_path_params};
+use crate::resolver::scan_path_param_tokens;
 use serde_json::{json, Map, Value};
 
 const SCHEMA: &str = "https://schema.getpostman.com/json/collection/v2.1.0/collection.json";
@@ -126,11 +126,51 @@ fn export_request(req: &RequestState, inherited: &[KeyValue]) -> Value {
 
 /// The URL with Velvet's `{id}` path parameters as Postman's `:id`, its
 /// query rows, and the path parameters' values.
+///
+/// Postman only reads a whole path segment as a parameter, so a `{name}`
+/// anywhere else (in the host, inside a segment, in the query) is written
+/// as its value instead, or left as is when it has none.
 fn export_url(req: &RequestState) -> Value {
-    let names = extract_path_param_names(&req.url);
-    let as_colons: Vec<(String, String)> =
-        names.iter().map(|n| (n.clone(), format!(":{n}"))).collect();
-    let raw = resolve_path_params(&req.url, &as_colons).unwrap_or_else(|_| req.url.clone());
+    let url = req.url.as_str();
+    let value_of = |name: &str| {
+        req.path_params
+            .iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.as_str())
+            .unwrap_or("")
+    };
+    let query_at = url.find(['?', '#']).unwrap_or(url.len());
+    let mut names: Vec<String> = Vec::new();
+    let mut raw = String::with_capacity(url.len());
+    let mut last = 0;
+    for (start, end, name) in scan_path_param_tokens(url) {
+        raw.push_str(&url[last..start]);
+        last = end;
+        let before = &url[..start];
+        let whole_segment = start < query_at
+            && before.ends_with('/')
+            && !before.ends_with("//")
+            && url[end..]
+                .chars()
+                .next()
+                .is_none_or(|c| matches!(c, '/' | '?' | '#'))
+            && name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+        if whole_segment {
+            raw.push(':');
+            raw.push_str(&name);
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        } else {
+            match value_of(&name) {
+                "" => raw.push_str(&url[start..end]),
+                value => raw.push_str(value),
+            }
+        }
+    }
+    raw.push_str(&url[last..]);
     let mut url = json!({ "raw": raw });
     if !req.params.is_empty() {
         url["query"] = Value::Array(req.params.iter().map(row).collect());
@@ -139,15 +179,7 @@ fn export_url(req: &RequestState) -> Value {
         url["variable"] = Value::Array(
             names
                 .iter()
-                .map(|name| {
-                    let value = req
-                        .path_params
-                        .iter()
-                        .find(|(k, _)| k == name)
-                        .map(|(_, v)| v.as_str())
-                        .unwrap_or("");
-                    json!({ "key": name, "value": value })
-                })
+                .map(|name| json!({ "key": name, "value": value_of(name) }))
                 .collect(),
         );
     }
@@ -565,5 +597,23 @@ mod tests {
         assert_eq!(v["variable"][1]["value"], "", "secret values stay here");
         assert_eq!(v["variable"][1]["type"], "secret");
         assert!(export_postman(&sample(), &[0, 1]).is_none(), "a request");
+    }
+
+    #[test]
+    fn only_whole_segments_become_postman_path_variables() {
+        let mut req = RequestState::new(HttpMethod::GET);
+        req.url =
+            "https://{tenant}.example.com/{{base}}/users/{id}/reports/{date}.csv?from={day}".into();
+        req.path_params = vec![
+            ("tenant".into(), "acme".into()),
+            ("id".into(), "7".into()),
+            ("date".into(), "2026-12-01".into()),
+        ];
+        let url = export_url(&req);
+        assert_eq!(
+            url["raw"],
+            "https://acme.example.com/{{base}}/users/:id/reports/2026-12-01.csv?from={day}"
+        );
+        assert_eq!(url["variable"], json!([{ "key": "id", "value": "7" }]));
     }
 }
