@@ -288,6 +288,7 @@ fn App() -> Element {
     // Sends in flight. Kept here, not in the workbench, so a send survives
     // switching to another view.
     use_context_provider(|| components::workbench::RunningSends(Signal::new(Default::default())));
+    use_context_provider(|| components::workbench::HandledSends(Signal::new(0)));
     // The collection runner's progress, so a run survives switching views.
     use_context_provider(components::collection_runner::RunnerState::new);
     collection_sync::use_collection_sync(app_data, workspace);
