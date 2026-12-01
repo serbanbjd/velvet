@@ -586,10 +586,21 @@ fn set_body_text(q: &mut RequestState, text: String) -> Fallible<()> {
         return fail("A GraphQL body takes #{ query: \"...\", variables: #{...} }");
     };
     q.body.graphql_query = query.to_string();
-    q.body.graphql_variables = match &parsed["variables"] {
-        serde_json::Value::Null => String::new(),
-        vars => serde_json::to_string_pretty(vars).unwrap_or_default(),
-    };
+    match parsed.get("variables") {
+        Some(serde_json::Value::Null) => q.body.graphql_variables = String::new(),
+        Some(vars) => {
+            q.body.graphql_variables = serde_json::to_string_pretty(vars).unwrap_or_default()
+        }
+        // Scripts don't see variables that aren't JSON yet (`{{id}}` not in
+        // quotes), so a body written back without them keeps them.
+        None => {
+            let readable = q.body.graphql_variables.trim().is_empty()
+                || serde_json::from_str::<serde_json::Value>(&q.body.graphql_variables).is_ok();
+            if readable {
+                q.body.graphql_variables = String::new();
+            }
+        }
+    }
     Ok(())
 }
 
@@ -1038,6 +1049,26 @@ mod tests {
         let vars: serde_json::Value =
             serde_json::from_str(&run.request.body.graphql_variables).unwrap();
         assert_eq!(vars, serde_json::json!({"id": 2}));
+    }
+
+    #[test]
+    fn graphql_variables_scripts_cannot_read_are_kept() {
+        let mut req = request();
+        req.body.body_type = BodyType::GraphQL;
+        req.body.graphql_query = "query($id: ID!) { user(id: $id) { name } }".into();
+        req.body.graphql_variables = r#"{"id": {{userId}}}"#.into();
+        let run = run_scripts(
+            Phase::PreRequest,
+            &[(
+                "Pre-request script".into(),
+                "let b = req.json(); b.query += \" \"; req.body = b;".into(),
+            )],
+            req,
+            None,
+            vars(),
+        );
+        assert!(!run.failed(), "{:?}", run.report.errors);
+        assert_eq!(run.request.body.graphql_variables, r#"{"id": {{userId}}}"#);
     }
 
     fn post(source: &str, res: &ResponseData) -> ScriptRun {
