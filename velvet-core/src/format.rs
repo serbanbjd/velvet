@@ -10,9 +10,8 @@ use serde_json::Value;
 pub fn parse_json_or_yaml(content: &str) -> Result<Value, String> {
     match serde_json::from_str(content) {
         Ok(value) => Ok(value),
-        Err(json_err) => {
-            serde_norway::from_str(content).map_err(|_| format!("Failed to parse JSON: {}", json_err))
-        }
+        Err(json_err) => serde_norway::from_str(content)
+            .map_err(|_| format!("Failed to parse JSON: {}", json_err)),
     }
 }
 
