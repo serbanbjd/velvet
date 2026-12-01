@@ -86,16 +86,22 @@ fn drop_mark(drag: &TreeDrag, row: &[usize]) -> &'static str {
 
 /// Invisible strips over a row while something is dragged: hovering one
 /// picks where the item would go. A folder has a middle strip for
-/// dropping into it.
+/// dropping into it. An expanded folder has no "after" strip: its children
+/// show below it, so the line would not be where the item lands.
 #[component]
-fn DropZones(index_path: Vec<usize>, folder_key: Option<String>) -> Element {
+fn DropZones(index_path: Vec<usize>, folder_key: Option<String>, expanded: bool) -> Element {
     let is_folder = folder_key.is_some();
     let app_data = use_context::<Signal<AppData>>();
     let TreeState { mut drag, .. } = use_context::<TreeState>();
     if !drag.read().active {
         return rsx! {};
     }
-    let zones: &[(DropPlace, &str)] = if is_folder {
+    let zones: &[(DropPlace, &str)] = if is_folder && expanded {
+        &[
+            (DropPlace::Before, "top-0 h-1/4"),
+            (DropPlace::Into, "top-1/4 h-3/4"),
+        ]
+    } else if is_folder {
         &[
             (DropPlace::Before, "top-0 h-1/4"),
             (DropPlace::Into, "top-1/4 h-1/2"),
@@ -339,7 +345,7 @@ pub fn CollectionEntry(
                         }
                         {name_element}
                         {link_badge}
-                        DropZones { index_path: index_path_for_zones, folder_key: Some(state_key.clone()) }
+                        DropZones { index_path: index_path_for_zones, folder_key: Some(state_key.clone()), expanded: is_exp }
 
                         div { class: "relative",
                             if is_updating {
@@ -750,7 +756,7 @@ pub fn CollectionEntry(
                             ws.active_view = AppView::Collections;
                         }
                     },
-                    DropZones { index_path: path_for_zones, folder_key: None }
+                    DropZones { index_path: path_for_zones, folder_key: None, expanded: false }
                     span { class: "w-10 shrink-0 text-[10px] font-bold tracking-wide {method_class}", "{method_str}" }
                     if is_renaming_this {
                         input {

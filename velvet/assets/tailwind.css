@@ -497,6 +497,9 @@
   .h-2\.5 {
     height: calc(var(--spacing) * 2.5);
   }
+  .h-3\/4 {
+    height: calc(3/4 * 100%);
+  }
   .h-6 {
     height: calc(var(--spacing) * 6);
   }
