@@ -19,6 +19,9 @@ pub struct RunnerState {
     pub total: Signal<usize>,
     /// What was run, e.g. `Shop/Users`.
     pub label: Signal<String>,
+    /// Index path of the folder that was run, so a folder with the same
+    /// name doesn't show its results.
+    pub folder: Signal<Vec<usize>>,
     pub task: Signal<Option<Task>>,
 }
 
@@ -28,6 +31,7 @@ impl RunnerState {
             steps: Signal::new(Vec::new()),
             total: Signal::new(0),
             label: Signal::new(String::new()),
+            folder: Signal::new(Vec::new()),
             task: Signal::new(None),
         }
     }
@@ -39,6 +43,22 @@ impl RunnerState {
         if let Some(handle) = running {
             handle.cancel();
         }
+    }
+
+    /// Stops the run and forgets its results, when other data is loaded.
+    pub fn reset(&self) {
+        self.stop();
+        let Self {
+            mut steps,
+            mut total,
+            mut label,
+            mut folder,
+            ..
+        } = *self;
+        steps.set(Vec::new());
+        total.set(0);
+        label.set(String::new());
+        folder.set(Vec::new());
     }
 }
 
@@ -55,6 +75,7 @@ pub fn CollectionRunner() -> Element {
         mut steps,
         mut total,
         mut label,
+        folder: mut run_folder,
         mut task,
     } = state;
 
@@ -75,7 +96,7 @@ pub fn CollectionRunner() -> Element {
     drop(data);
     let count = items.len();
     let running = task.read().is_some();
-    let shows_this = *label.read() == name;
+    let shows_this = *label.read() == name && *run_folder.read() == folder;
     let done = steps.read().len();
     let passed = steps.read().iter().filter(|s| s.passed()).count();
     let failed = done - passed;
@@ -101,6 +122,7 @@ pub fn CollectionRunner() -> Element {
             steps.set(Vec::new());
             total.set(items.len() * options.iterations as usize);
             label.set(name.clone());
+            run_folder.set(folder.clone());
             // Not tied to this page: the run goes on in other views.
             let handle = spawn_forever(async move {
                 run_collection(
