@@ -223,7 +223,7 @@ pub fn base_variables(
 
 /// The `.env` values of the collection a request at `at` is in, when it's
 /// kept as a folder of files.
-fn dotenv_of(collections: &[CollectionItem], at: Option<&[usize]>) -> Vec<EnvVariable> {
+pub(crate) fn dotenv_of(collections: &[CollectionItem], at: Option<&[usize]>) -> Vec<EnvVariable> {
     match at
         .and_then(|at| at.first())
         .and_then(|i| collections.get(*i))

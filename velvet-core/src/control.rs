@@ -20,7 +20,9 @@
 //! A Unix socket is only reachable by the user who owns it, so no token is
 //! needed. Windows uses loopback TCP with a token instead (see `tcp`).
 
-use crate::models::{AppData, CollectionItem, Environment, RequestState, WorkspaceEntry};
+use crate::models::{
+    AppData, CollectionItem, EnvVariable, Environment, RequestState, WorkspaceEntry,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::PathBuf;
@@ -63,6 +65,10 @@ pub struct Library {
     pub environments: Vec<Environment>,
     pub history: Vec<RequestState>,
     pub other_workspaces: Vec<WorkspaceLibrary>,
+    /// The workspace's global variables. `None` from a velvet-cli that
+    /// predates globals, which leaves them as they are.
+    #[serde(default)]
+    pub globals: Option<Vec<EnvVariable>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -71,6 +77,8 @@ pub struct WorkspaceLibrary {
     pub collections: Vec<CollectionItem>,
     pub environments: Vec<Environment>,
     pub history: Vec<RequestState>,
+    #[serde(default)]
+    pub globals: Option<Vec<EnvVariable>>,
 }
 
 impl Library {
@@ -85,6 +93,7 @@ impl Library {
                 .iter()
                 .map(WorkspaceLibrary::of)
                 .collect(),
+            globals: Some(data.globals.clone()),
         }
     }
 
@@ -94,6 +103,9 @@ impl Library {
         data.collections = self.collections;
         data.environments = self.environments;
         data.history = self.history;
+        if let Some(globals) = self.globals {
+            data.globals = globals;
+        }
         for incoming in self.other_workspaces {
             if let Some(entry) = data
                 .other_workspaces
@@ -103,6 +115,9 @@ impl Library {
                 entry.collections = incoming.collections;
                 entry.environments = incoming.environments;
                 entry.history = incoming.history;
+                if let Some(globals) = incoming.globals {
+                    entry.globals = globals;
+                }
             }
         }
         // Requests the CLI added have no id yet.
@@ -117,12 +132,13 @@ impl WorkspaceLibrary {
             collections: entry.collections.clone(),
             environments: entry.environments.clone(),
             history: entry.history.clone(),
+            globals: Some(entry.globals.clone()),
         }
     }
 }
 
 /// A fingerprint of `data`'s library. It changes whenever a collection,
-/// environment, history entry or the active workspace changes, which is how
+/// environment, global, history entry or the active workspace changes, which is how
 /// a put notices that the app was edited since the client's get.
 pub fn revision(data: &AppData) -> String {
     use std::hash::{Hash, Hasher};
@@ -802,6 +818,22 @@ mod tests {
         library.collections.clear();
         library.apply_to(&mut data);
         assert_eq!(data.active_tab_id, 7);
+    }
+
+    #[test]
+    fn library_carries_globals_and_an_older_cli_keeps_them() {
+        let mut data = AppData::default();
+        let mut library = Library::of(&data);
+        library.globals = Some(vec![EnvVariable::new("token", "abc")]);
+        library.apply_to(&mut data);
+        assert_eq!(data.globals.len(), 1);
+
+        // A put from a velvet-cli without globals has none in it.
+        let mut old = serde_json::to_value(Library::of(&AppData::default())).unwrap();
+        old.as_object_mut().unwrap().remove("globals");
+        let old: Library = serde_json::from_value(old).unwrap();
+        old.apply_to(&mut data);
+        assert_eq!(data.globals.len(), 1);
     }
 
     #[test]
