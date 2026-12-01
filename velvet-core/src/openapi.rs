@@ -440,7 +440,8 @@ fn parse_openapi_document(content: &str) -> Result<Value, String> {
             if let Ok(v) = serde_json::from_str(&repaired) {
                 return Ok(v);
             }
-            serde_yaml::from_str(content).map_err(|_| format!("Failed to parse JSON: {}", json_err))
+            serde_norway::from_str(content)
+                .map_err(|_| format!("Failed to parse JSON: {}", json_err))
         }
     }
 }

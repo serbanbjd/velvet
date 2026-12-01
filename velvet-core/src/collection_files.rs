@@ -255,7 +255,7 @@ fn parse(files: &Files, dir: &Path) -> anyhow::Result<CollectionItem> {
 }
 
 fn from_yaml<'a, T: Deserialize<'a>>(bytes: &'a [u8], rel: impl AsRef<Path>) -> anyhow::Result<T> {
-    serde_yaml::from_slice(bytes)
+    serde_norway::from_slice(bytes)
         .map_err(|e| anyhow::anyhow!("{} is not valid: {e}", rel.as_ref().display()))
 }
 
@@ -545,7 +545,7 @@ fn render_items(items: &[CollectionItem], rel: &Path, files: &mut Files) -> Vec<
 }
 
 fn to_yaml<T: Serialize>(value: &T) -> Vec<u8> {
-    serde_yaml::to_string(value)
+    serde_norway::to_string(value)
         .unwrap_or_default()
         .into_bytes()
 }
@@ -1175,10 +1175,10 @@ mod auth_yaml {
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
     pub fn serialize<S: Serializer>(auth: &AuthConfig, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut value = serde_yaml::to_value(auth).map_err(serde::ser::Error::custom)?;
+        let mut value = serde_norway::to_value(auth).map_err(serde::ser::Error::custom)?;
         let default =
-            serde_yaml::to_value(AuthConfig::default()).map_err(serde::ser::Error::custom)?;
-        if let serde_yaml::Value::Mapping(fields) = &mut value {
+            serde_norway::to_value(AuthConfig::default()).map_err(serde::ser::Error::custom)?;
+        if let serde_norway::Value::Mapping(fields) = &mut value {
             fields.retain(|k, v| default.get(k) != Some(v));
         }
         value.serialize(serializer)
