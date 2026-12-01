@@ -139,6 +139,7 @@ pub fn CollectionEntry(
             let index_path_for_blur = index_path.clone();
             let index_path_for_duplicate = index_path.clone();
             let index_path_for_move = index_path.clone();
+            let index_path_for_run = index_path.clone();
 
             let folder_name_display = folder_name.clone();
             let index_path_for_toggle_guard = index_path.clone();
@@ -309,6 +310,17 @@ pub fn CollectionEntry(
                                             CodeIcon { size: 14 }
                                             "Scripts"
                                         }
+                                    }
+                                    button {
+                                        class: theme::MENU_ITEM,
+                                        title: "Send every request in this folder in order",
+                                        onclick: move |e| {
+                                            e.stop_propagation();
+                                            workspace.write().active_view = AppView::Runner(index_path_for_run.clone());
+                                            menu_open_collection.set(None);
+                                        },
+                                        SendIcon { size: 14 }
+                                        "Run…"
                                     }
                                     button {
                                         class: theme::MENU_ITEM,

@@ -844,6 +844,9 @@ pub enum AppView {
     CollectionAuth,
     /// Scripts of the collection at `Workspace::selected_collection_index`.
     CollectionScripts,
+    /// The collection runner, for the folder at this index path (a
+    /// collection is one index long).
+    Runner(Vec<usize>),
 }
 
 #[derive(Debug, Clone, PartialEq)]
