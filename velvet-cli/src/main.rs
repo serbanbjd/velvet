@@ -290,10 +290,12 @@ struct SendOptions {
     /// Extra variable for this send only, as key=value; wins over the environment
     #[arg(long = "var")]
     vars: Vec<String>,
-    /// Store the response with the saved request as an example
+    /// Store the response with the saved request as an example (run and
+    /// send only)
     #[arg(long)]
     save_response: bool,
     /// Exit with code 2 when the response status is 400 or above
+    /// (run-collection always does)
     #[arg(long)]
     fail: bool,
     /// Seconds to wait for a connection or for more data before giving up;
@@ -811,6 +813,9 @@ fn run(cli: Cli) -> Result<i32> {
             bail,
             junit,
         } => {
+            if send.save_response {
+                bail!("--save-response works with run and send, not run-collection");
+            }
             let ws = store.workspace(ws_name.as_deref())?;
             let folder = collections::find_folder_by_name_path(ws.collections, &path)
                 .ok_or_else(|| anyhow!("no collection or folder at '{}'", path))?;
