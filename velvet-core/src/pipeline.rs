@@ -10,7 +10,8 @@
 
 use crate::capture::apply_captures;
 use crate::models::{
-    record_history, AppData, CaptureResult, EnvVariable, RequestState, ResponseData, ScriptReport,
+    record_history, AppData, CaptureResult, EnvVariable, Environment, RequestState, ResponseData,
+    ScriptReport,
 };
 use crate::network::Clients;
 use crate::networking::{send_request, SendError};
@@ -41,6 +42,11 @@ pub struct RunOutcome {
     pub capture_results: Vec<CaptureResult>,
     /// Test results, logs and errors of the scripts.
     pub report: ScriptReport,
+    /// The request as it went out: auth resolved and pre-request scripts
+    /// applied (the request as written when a script failed).
+    pub sent: RequestState,
+    /// The variables it was sent with, after the pre-request scripts.
+    pub scope: Option<Environment>,
 }
 
 impl RunOutcome {
@@ -97,7 +103,7 @@ pub async fn run_request(
     let sent = req.clone();
     let response = match script_error {
         Some(error) => SendError::Script(error).to_response(),
-        None => match send_request(clients, req, scope).await {
+        None => match send_request(clients, req, scope.clone()).await {
             Ok(response) => response,
             Err(err) => err.to_response(),
         },
@@ -142,6 +148,8 @@ pub async fn run_request(
         response,
         capture_results,
         report,
+        sent,
+        scope,
     }
 }
 

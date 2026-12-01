@@ -682,12 +682,9 @@ fn run(cli: Cli) -> Result<i32> {
                     None => request.params.push((k.to_string(), v.to_string())),
                 }
             }
-            let collection_vars = tree::collection_variables_for(ws.collections, &path);
-            let env = pick_environment(ws.environments, collection_vars, &send)?;
-            let mut outgoing = request.clone();
-            outgoing.auth = tree::effective_auth(ws.collections, Some(&path), &request.auth);
-            let url = final_url(&outgoing, env.as_ref());
             let (outcome, edits) = execute(&mut store, ws_name.as_deref(), &request, None, &send)?;
+            // What went out, after the pre-request scripts.
+            let url = final_url(&outcome.sent, outcome.scope.as_ref());
             let response = outcome.response.clone();
             let saved = save_after_send(&mut store, |store| {
                 apply_edits(store, ws_name.as_deref(), &edits)?;
@@ -728,16 +725,6 @@ fn run(cli: Cli) -> Result<i32> {
                     );
                 }
             }
-            // A request being saved resolves like it will in the app, with
-            // its collection's variables; a draft sees only the environment.
-            let collection_vars = save_as
-                .as_deref()
-                .map(|p| tree::collection_variables_for(ws.collections, p))
-                .unwrap_or(&[]);
-            let env = pick_environment(ws.environments, collection_vars, &send)?;
-            let mut outgoing = request.clone();
-            outgoing.auth = tree::effective_auth(ws.collections, save_as.as_deref(), &request.auth);
-            let url = final_url(&outgoing, env.as_ref());
             let (outcome, edits) = execute(
                 &mut store,
                 ws_name.as_deref(),
@@ -745,6 +732,7 @@ fn run(cli: Cli) -> Result<i32> {
                 save_as.as_deref(),
                 &send,
             )?;
+            let url = final_url(&outcome.sent, outcome.scope.as_ref());
             let response = outcome.response.clone();
             let response_target = if send.save_response {
                 save_as.as_deref()
@@ -1052,6 +1040,9 @@ fn print_variables(out: bool, mut header: Value, vars: &[EnvVariable], reveal: b
 /// on a copy of the workspace; returns what the captures and scripts
 /// changed, for [`apply_edits`] once the data is saved. `save_as` places a
 /// request that isn't saved yet, so it sees that collection's variables.
+/// The name of the environment `execute` makes up to hold --var values.
+const CLI_ENV: &str = "velvet-cli";
+
 fn execute(
     store: &mut Store,
     ws_name: Option<&str>,
@@ -1081,11 +1072,16 @@ fn execute(
             env.is_active = env.name == *name;
         }
     }
+    // --var values go into the active environment, or into one made up for
+    // this run. That one is never saved: what captures and scripts store in
+    // it goes where they would have stored it without --var (see below).
+    let mut made_up_env = false;
     if !send.vars.is_empty() {
         if !copy.environments.iter().any(|e| e.is_active) {
-            let mut env = Environment::new("velvet-cli");
+            let mut env = Environment::new(CLI_ENV);
             env.is_active = true;
             copy.environments.push(env);
+            made_up_env = true;
         }
         let active = copy
             .environments
@@ -1117,7 +1113,30 @@ fn execute(
     ));
     // Only what the run changed: a --var value is never saved unless a
     // capture or script set it.
-    let edits = engine::pipeline::variable_edits(&before, &data.borrow());
+    let after = data.into_inner();
+    let mut edits = engine::pipeline::variable_edits(&before, &after);
+    if made_up_env {
+        // Without an active environment, captures and scripts store into the
+        // request's collection, so that is where these edits belong.
+        let collection = engine::variables::collection_index_for(&after, saved_id.as_deref())
+            .and_then(|i| match after.collections.get(i) {
+                Some(engine::models::CollectionItem::Folder { name, .. }) => Some(name.clone()),
+                _ => None,
+            });
+        let made_up = engine::pipeline::VarOwner::Environment(CLI_ENV.to_string());
+        edits.retain_mut(|edit| {
+            if edit.owner != made_up {
+                return true;
+            }
+            match &collection {
+                Some(name) => {
+                    edit.owner = engine::pipeline::VarOwner::Collection(name.clone());
+                    true
+                }
+                None => false,
+            }
+        });
+    }
     Ok((outcome, edits))
 }
 
