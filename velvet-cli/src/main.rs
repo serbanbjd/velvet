@@ -1109,7 +1109,12 @@ fn execute(
                 .rev()
                 .find(|var| var.enabled && var.key == key)
             {
-                Some(existing) => existing.current_value = v.to_string(),
+                // Both values, so an empty --var isn't read as "use the
+                // initial value". Only current values are ever saved.
+                Some(existing) => {
+                    existing.initial_value = v.to_string();
+                    existing.current_value = v.to_string();
+                }
                 None => active.variables.push(EnvVariable::new(key, v)),
             }
         }
