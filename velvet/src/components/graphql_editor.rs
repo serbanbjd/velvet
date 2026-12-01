@@ -19,6 +19,23 @@ fn set_textarea(id: &str, text: &str) {
     ));
 }
 
+/// `text` with every `{{name}}` replaced by `0`, a valid JSON value inside
+/// or outside a string.
+fn placeholders_as_values(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find("{{") {
+        let Some(len) = rest[start..].find("}}") else {
+            break;
+        };
+        out.push_str(&rest[..start]);
+        out.push('0');
+        rest = &rest[start + len + 2..];
+    }
+    out.push_str(rest);
+    out
+}
+
 /// The GraphQL body: the query, its variables (a JSON object) and, once
 /// loaded, the server's root fields. Clicking a field types its name into
 /// the query at the caret.
@@ -32,10 +49,12 @@ pub fn GraphqlEditor(tab_id: usize, query: String, variables: String) -> Element
 
     let query_id = format!("graphql-query-{tab_id}");
     let vars_id = format!("graphql-vars-{tab_id}");
+    // `{{variables}}` are filled in before sending, so each one counts as a
+    // value here: `{"id": {{userId}}}` is fine.
     let vars_error = if variables.trim().is_empty() {
         None
     } else {
-        crate::engine::models::graphql_json("", &variables).err()
+        crate::engine::models::graphql_json("", &placeholders_as_values(&variables)).err()
     };
 
     let load_schema = move |_| {
@@ -180,5 +199,19 @@ fn SchemaGroup(title: &'static str, fields: Vec<SchemaField>, target: String) ->
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::placeholders_as_values;
+
+    #[test]
+    fn placeholders_count_as_values() {
+        assert_eq!(
+            placeholders_as_values(r#"{"id": {{userId}}, "s": "{{name}}"}"#),
+            r#"{"id": 0, "s": "0"}"#
+        );
+        assert_eq!(placeholders_as_values("{{open"), "{{open");
     }
 }

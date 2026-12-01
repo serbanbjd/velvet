@@ -732,8 +732,14 @@ fn run(cli: Cli) -> Result<i32> {
                 let (k, v) = q
                     .split_once('=')
                     .ok_or_else(|| anyhow!("--query '{}' must look like key=value", q))?;
-                // Giving a param on the command line also turns it on.
-                match request.params.iter_mut().find(|row| row.key == k) {
+                // Giving a param on the command line also turns it on. An
+                // enabled row with the key is the one to change.
+                let row = request
+                    .params
+                    .iter()
+                    .position(|row| row.enabled && row.key == k)
+                    .or_else(|| request.params.iter().position(|row| row.key == k));
+                match row.map(|i| &mut request.params[i]) {
                     Some(row) => {
                         row.value = v.to_string();
                         row.enabled = true;
@@ -893,7 +899,7 @@ fn run(cli: Cli) -> Result<i32> {
                     }
                 },
             ));
-            let edits = before.edits(&data.borrow(), folder.first().copied());
+            let edits = before.edits(&data.borrow(), Some(&folder));
             let saved = save_after_send(&mut store, |store| {
                 apply_edits(store, ws_name.as_deref(), &edits)?;
                 if edits.is_empty() {
@@ -1266,8 +1272,8 @@ fn execute(
         false,
     ));
     let after = data.into_inner();
-    let collection = engine::variables::collection_index_for(&after, saved_id.as_deref());
-    let edits = before.edits(&after, collection);
+    let at = engine::variables::folder_path_for(&after, saved_id.as_deref());
+    let edits = before.edits(&after, at.as_deref());
     Ok((outcome, edits))
 }
 
@@ -1282,29 +1288,48 @@ impl RunBase {
     /// What captures and scripts changed, for [`apply_edits`]. A --var value
     /// is never saved unless a capture or script set it. The environment
     /// made up for --var is never saved either: what was stored in it goes
-    /// where it would have gone without --var, `collection` (the request's
-    /// collection, by index).
+    /// where it would have gone without --var, for a request in the folder
+    /// at `at` (an index path): the nearest folder defining the variable,
+    /// else the collection.
     fn edits(
         &self,
         after: &engine::models::AppData,
-        collection: Option<usize>,
+        at: Option<&[usize]>,
     ) -> Vec<engine::pipeline::VarEdit> {
+        use engine::pipeline::VarOwner;
         let mut edits = engine::pipeline::variable_edits(&self.data, after);
         if !self.made_up_env {
             return edits;
         }
-        let collection = collection.and_then(|i| match after.collections.get(i) {
-            Some(engine::models::CollectionItem::Folder { name, .. }) => Some(name.clone()),
-            _ => None,
-        });
-        let made_up = engine::pipeline::VarOwner::Environment(CLI_ENV.to_string());
+        let mut without = after.clone();
+        without
+            .environments
+            .retain(|e| !(e.is_active && e.name == CLI_ENV));
+        let names = |path: &[usize]| -> Option<Vec<String>> {
+            (1..=path.len())
+                .map(
+                    |depth| match collections::item_at(&after.collections, &path[..depth]) {
+                        Some(engine::models::CollectionItem::Folder { name, .. }) => {
+                            Some(name.clone())
+                        }
+                        _ => None,
+                    },
+                )
+                .collect()
+        };
+        let made_up = VarOwner::Environment(CLI_ENV.to_string());
         edits.retain_mut(|edit| {
             if edit.owner != made_up {
                 return true;
             }
-            match &collection {
-                Some(name) => {
-                    edit.owner = engine::pipeline::VarOwner::Collection(vec![name.clone()]);
+            let folder = match engine::variables::lookup(&without, at, &edit.key).map(|v| v.source)
+            {
+                Some(engine::variables::VarSource::Collection(path)) => Some(path),
+                _ => at.and_then(|at| at.first()).map(|&i| vec![i]),
+            };
+            match folder.as_deref().and_then(names) {
+                Some(path) => {
+                    edit.owner = VarOwner::Collection(path);
                     true
                 }
                 None => false,
@@ -1520,9 +1545,11 @@ fn print_response(
             value["captures"] = json!(outcome
                 .capture_results
                 .iter()
+                // Captured values are left out: they may be secrets or come
+                // from headers the output doesn't show.
                 .map(|c| match &c.value {
-                    Ok(v) => json!({ "variable": c.variable, "value": v }),
-                    Err(e) => json!({ "variable": c.variable, "error": e }),
+                    Ok(_) => json!({ "variable": c.variable, "ok": true }),
+                    Err(e) => json!({ "variable": c.variable, "ok": false, "error": e }),
                 })
                 .collect::<Vec<_>>());
         }
