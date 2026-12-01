@@ -364,6 +364,16 @@ pub fn parse_curl(command: &str) -> Result<RequestState, String> {
                 ..RequestBody::default()
             }
         } else {
+            // curl labels any `-d` data as a form. JSON-looking data is left
+            // without a Content-Type, since commands often omit it by
+            // mistake and the server then rejects the form label.
+            let trimmed = joined.trim_start();
+            if content_type.is_none() && !(trimmed.starts_with('{') || trimmed.starts_with('[')) {
+                headers.push((
+                    "Content-Type".into(),
+                    "application/x-www-form-urlencoded".into(),
+                ));
+            }
             RequestBody {
                 body_type: BodyType::Raw,
                 raw_content: joined,
@@ -494,6 +504,33 @@ fn percent_encode(text: &str) -> String {
 /// double quotes allow `\` escapes, `$'...'` understands `\n` and friends,
 /// and a backslash or caret before a line break joins the lines.
 fn split_words(command: &str) -> Result<Vec<String>, String> {
+    // Windows cmd escapes with `^`: Chrome's "Copy as cURL (cmd)" writes
+    // every quote as `^"`. In such a command `^x` is `x`, and `^` before a
+    // line break continues the line.
+    let unescaped;
+    let command = if command.contains("^\"") || command.contains("^\n") || command.contains("^\r") {
+        let mut out = String::with_capacity(command.len());
+        let mut chars = command.chars().peekable();
+        while let Some(c) = chars.next() {
+            match (c, chars.peek()) {
+                ('^', Some('\r' | '\n')) => {
+                    if chars.peek() == Some(&'\r') {
+                        chars.next();
+                    }
+                    if chars.peek() == Some(&'\n') {
+                        chars.next();
+                    }
+                    out.push(' ');
+                }
+                ('^', Some(_)) => out.push(chars.next().unwrap_or('^')),
+                (c, _) => out.push(c),
+            }
+        }
+        unescaped = out;
+        unescaped.as_str()
+    } else {
+        command
+    };
     let mut words = Vec::new();
     let mut current = String::new();
     let mut in_word = false;
@@ -592,6 +629,31 @@ mod tests {
         assert!(looks_like_curl("curl\\\n  'https://x.dev'"));
         assert!(!looks_like_curl("https://curl.se"));
         assert!(!looks_like_curl("curly"));
+    }
+
+    #[test]
+    fn reads_chromes_cmd_copy() {
+        let req = parse_curl(
+            "curl ^\"https://x.dev/api?a=1^&b=2^\" ^\r\n  -H ^\"accept: application/json^\" ^\r\n  --data-raw ^\"^{^\\^\"n^\\^\":1^}^\"",
+        )
+        .unwrap();
+        assert_eq!(req.url, "https://x.dev/api?a=1&b=2");
+        assert_eq!(
+            req.headers[0],
+            ("accept".to_string(), "application/json".to_string())
+        );
+        assert_eq!(req.body.raw_content, r#"{"n":1}"#);
+    }
+
+    #[test]
+    fn form_like_data_with_spaces_is_labelled_a_form() {
+        let req = parse_curl("curl https://x.dev -d 'name=John Doe&msg=hi'").unwrap();
+        assert!(req
+            .headers
+            .iter()
+            .any(|(k, v)| k == "Content-Type" && v == "application/x-www-form-urlencoded"));
+        let json = parse_curl(r#"curl https://x.dev -d '{"a":1}'"#).unwrap();
+        assert!(json.headers.is_empty());
     }
 
     #[test]
