@@ -14,6 +14,31 @@ pub enum HttpMethod {
     PATCH,
 }
 
+impl HttpMethod {
+    /// The method for a name like `post` (any case), if Velvet can send it.
+    pub fn parse(name: &str) -> Option<Self> {
+        Some(match name.trim().to_ascii_uppercase().as_str() {
+            "GET" => HttpMethod::GET,
+            "POST" => HttpMethod::POST,
+            "PUT" => HttpMethod::PUT,
+            "DELETE" => HttpMethod::DELETE,
+            "PATCH" => HttpMethod::PATCH,
+            _ => return None,
+        })
+    }
+
+    /// The method name as sent on the wire, e.g. `GET`.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            HttpMethod::GET => "GET",
+            HttpMethod::POST => "POST",
+            HttpMethod::PUT => "PUT",
+            HttpMethod::DELETE => "DELETE",
+            HttpMethod::PATCH => "PATCH",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct ResponseData {
     pub status: u16,
@@ -37,9 +62,69 @@ pub struct ResponseData {
     /// memory only: saved tabs and history keep just the description.
     #[serde(skip)]
     pub binary: Option<std::sync::Arc<Vec<u8>>>,
+    /// Milliseconds until the status line and headers arrived (time to
+    /// first byte); the rest of `time_ms` is the body download. 0 when not
+    /// measured.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub headers_ms: u64,
+    /// The HTTP version the server answered with, e.g. `HTTP/1.1`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub http_version: String,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
+}
+
+/// A cookie a response asked to set, from one `Set-Cookie` header.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SetCookie {
+    pub name: String,
+    pub value: String,
+    pub domain: String,
+    pub path: String,
+    /// `Expires` or `Max-Age` as sent; empty for a session cookie.
+    pub expires: String,
+    pub http_only: bool,
+    pub secure: bool,
+    pub same_site: String,
 }
 
 impl ResponseData {
+    /// The cookies this response's `Set-Cookie` headers set, in order.
+    /// Headers that aren't valid cookies are skipped.
+    pub fn set_cookies(&self) -> Vec<SetCookie> {
+        self.headers
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("set-cookie"))
+            .filter_map(|(_, value)| {
+                cookie::Cookie::parse(value.as_str())
+                    .ok()
+                    .map(|c| (c, value))
+            })
+            .map(|(c, raw)| SetCookie {
+                name: c.name().to_string(),
+                value: c.value().to_string(),
+                domain: c.domain().unwrap_or_default().to_string(),
+                path: c.path().unwrap_or_default().to_string(),
+                expires: match c.max_age() {
+                    Some(age) => format!("in {}s (Max-Age)", age.whole_seconds()),
+                    // As the server wrote it, e.g. `Wed, 21 Oct 2026 07:28:00 GMT`.
+                    None => raw
+                        .split(';')
+                        .skip(1)
+                        .filter_map(|attr| attr.split_once('='))
+                        .find(|(k, _)| k.trim().eq_ignore_ascii_case("expires"))
+                        .map(|(_, v)| v.trim().to_string())
+                        .unwrap_or_default(),
+                },
+                http_only: c.http_only().unwrap_or(false),
+                secure: c.secure().unwrap_or(false),
+                same_site: c.same_site().map(|s| s.to_string()).unwrap_or_default(),
+            })
+            .collect()
+    }
+
     /// Whether the body could be shown as an image.
     pub fn is_image(&self) -> bool {
         self.binary.is_some() && self.content_type.starts_with("image/")
@@ -823,23 +908,56 @@ impl Workspace {
 //   - URL-only params (no matching key in req.params) are appended to req.params.
 //   - req.params entries whose value is empty get their value from the URL query string.
 //   - req.url is rebuilt from the base URL + the final merged params list.
-fn normalize_request_url_params(mut request: RequestState) -> RequestState {
+pub(crate) fn normalize_request_url_params(mut request: RequestState) -> RequestState {
     let (base, url_params) = split_url(&request.url);
 
-    // Fill in empty req.params values and append URL-only keys.
+    // Fill in empty req.params values and append URL-only keys. Keys match
+    // decoded, like sending does: the table may hold `filter[s]` (a curl
+    // import) for the URL's `filter%5Bs%5D`. The URL's pairs are in URL
+    // form and the table holds them decoded, since sending encodes it.
     for (url_key, url_val) in &url_params {
-        if let Some(param) = request.params.iter_mut().find(|(k, _)| k == url_key) {
+        let plain_key = percent_decode(url_key);
+        if let Some(param) = request
+            .params
+            .iter_mut()
+            .find(|(k, _)| *k == plain_key || percent_decode(k) == plain_key)
+        {
             if param.1.is_empty() {
-                param.1 = url_val.clone();
+                param.1 = percent_decode(url_val);
             }
         } else {
-            request.params.push((url_key.clone(), url_val.clone()));
+            request.params.push((plain_key, percent_decode(url_val)));
         }
     }
 
-    request.url = build_url_with_params(&base, &request.params);
+    // The table may hold decoded text, so characters that would split the
+    // query differently are written escaped.
+    let url_pairs: Vec<(String, String)> = request
+        .params
+        .iter()
+        .map(|(k, v)| (escape_query_text(k, true), escape_query_text(v, false)))
+        .collect();
+    request.url = build_url_with_params(&base, &url_pairs);
     request.path_params = sync_path_params(&request.url, &request.path_params);
     request
+}
+
+/// `text` from the params table, safe to put back in a URL's query: `&`
+/// and `#` (and `=` in a key) are escaped, so a decoded `a&b` stays one
+/// value. Other text is kept as it is, `+` and `%XX` included: the URL bar
+/// copies the URL's text back into the table, and sending treats a table
+/// `+` as a plus.
+fn escape_query_text(text: &str, is_key: bool) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '&' => out.push_str("%26"),
+            '#' => out.push_str("%23"),
+            '=' if is_key => out.push_str("%3D"),
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 /// Re-derives the path-param list from the `{name}` tokens currently in
@@ -1013,6 +1131,32 @@ pub fn split_url(url: &str) -> (String, Vec<(String, String)>) {
     }
 }
 
+/// `text` from a URL's query in plain form: `%XX` escapes decoded and
+/// `+` read as a space. A `%` that starts no escape is kept.
+pub fn percent_decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'+' => out.push(b' '),
+            b'%' if i + 2 < bytes.len() => {
+                let hex = |b: u8| (b as char).to_digit(16);
+                match (hex(bytes[i + 1]), hex(bytes[i + 2])) {
+                    (Some(hi), Some(lo)) => {
+                        out.push((hi * 16 + lo) as u8);
+                        i += 2;
+                    }
+                    _ => out.push(b'%'),
+                }
+            }
+            b => out.push(b),
+        }
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 pub fn build_url_with_params(base: &str, params: &[(String, String)]) -> String {
     let non_empty: Vec<_> = params.iter().filter(|(k, _)| !k.is_empty()).collect();
     if non_empty.is_empty() {
@@ -1034,6 +1178,35 @@ pub fn build_url_with_params(base: &str, params: &[(String, String)]) -> String 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn set_cookies_reads_set_cookie_headers() {
+        let res = ResponseData {
+            headers: vec![
+                ("content-type".into(), "text/plain".into()),
+                (
+                    "set-cookie".into(),
+                    "sid=abc; Path=/; HttpOnly; Secure; SameSite=Lax".into(),
+                ),
+                (
+                    "set-cookie".into(),
+                    "theme=dark; Domain=x.dev; Expires=Wed, 21 Oct 2026 07:28:00 GMT".into(),
+                ),
+                ("set-cookie".into(), "ttl=1; Max-Age=60".into()),
+                ("set-cookie".into(), "not a cookie".into()),
+            ],
+            ..ResponseData::default()
+        };
+        let cookies = res.set_cookies();
+        assert_eq!(cookies.len(), 3);
+        assert_eq!(cookies[0].name, "sid");
+        assert!(cookies[0].http_only && cookies[0].secure);
+        assert_eq!(cookies[0].same_site, "Lax");
+        assert_eq!(cookies[0].path, "/");
+        assert_eq!(cookies[1].domain, "x.dev");
+        assert_eq!(cookies[1].expires, "Wed, 21 Oct 2026 07:28:00 GMT");
+        assert_eq!(cookies[2].expires, "in 60s (Max-Age)");
+    }
+
     use super::*;
 
     #[test]
@@ -1254,6 +1427,32 @@ mod tests {
             selected_collection_index: None,
             focus_variable: None,
         }
+    }
+
+    #[test]
+    fn opening_a_curl_import_keeps_one_param_per_encoded_key() {
+        let req =
+            crate::curl::parse_curl("curl 'https://x.dev/s?filter%5Bstatus%5D=active'").unwrap();
+        let opened = normalize_request_url_params(req);
+        assert_eq!(
+            opened.params,
+            vec![("filter[status]".to_string(), "active".to_string())]
+        );
+    }
+
+    #[test]
+    fn opening_an_imported_request_keeps_encoded_separators() {
+        let req = crate::curl::parse_curl("curl 'https://x.dev/s?q=a%26b&k%2Bey=1'").unwrap();
+        let opened = normalize_request_url_params(req);
+        assert_eq!(opened.url, "https://x.dev/s?q=a%26b&k+ey=1");
+        let (_, query) = crate::networking::url_and_query(&opened, None).unwrap();
+        assert_eq!(
+            query,
+            vec![
+                ("q".to_string(), "a&b".to_string()),
+                ("k+ey".to_string(), "1".to_string())
+            ]
+        );
     }
 
     #[test]

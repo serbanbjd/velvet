@@ -1,6 +1,6 @@
 use crate::models::{
-    is_text_body, media_type, split_url, ApiKeyLocation, AuthConfig, AuthType, BodyType,
-    ClientAuthMethod, Environment, HttpMethod, RequestBody, RequestState, ResponseData,
+    is_text_body, media_type, percent_decode, split_url, ApiKeyLocation, AuthConfig, AuthType,
+    BodyType, ClientAuthMethod, Environment, HttpMethod, RequestBody, RequestState, ResponseData,
 };
 use crate::network::Clients;
 use crate::resolver::{resolve_path_params, resolve_variables};
@@ -290,6 +290,8 @@ pub async fn send_request(
 
     match response {
         Ok(res) => {
+            let headers_ms = elapsed_ms();
+            let http_version = format!("{:?}", res.version());
             let status = res.status().as_u16();
             let status_text = res
                 .status()
@@ -325,6 +327,8 @@ pub async fn send_request(
             let time_ms = elapsed_ms();
             Ok(ResponseData {
                 headers,
+                headers_ms,
+                http_version,
                 ..response_from_bytes(status, status_text, content_type, bytes, time_ms)
             })
         }
@@ -424,15 +428,10 @@ async fn build_request(
     req: &RequestState,
     active_env: Option<&Environment>,
 ) -> Result<reqwest::RequestBuilder, SendError> {
-    let resolved_url = resolve_request_url(&req.url, &req.path_params, active_env)?;
-
-    // Strip the query string from the URL; params are the source of truth.
-    let (base_url, url_params) = split_url(&resolved_url);
+    let (base_url, query) = url_and_query(req, active_env)?;
     let mut builder = clients
         .for_url(&base_url)
         .request(reqwest_method(&req.method), &base_url);
-
-    let query = query_params(&req.params, &url_params, active_env)?;
     if !query.is_empty() {
         builder = builder.query(&query);
     }
@@ -443,10 +442,53 @@ async fn build_request(
     apply_body(builder, &req.body, active_env).await
 }
 
+/// The URL to send to without its query, and the query pairs (not yet
+/// encoded), with variables resolved: what sending uses.
+pub fn url_and_query(
+    req: &RequestState,
+    active_env: Option<&Environment>,
+) -> Result<(String, Vec<(String, String)>), SendError> {
+    let path_resolved =
+        resolve_path_params(&req.url, &req.path_params).map_err(SendError::MissingPathParams)?;
+    // Strip the query string from the URL; params are the source of truth.
+    // It's split off and decoded before variables are filled in, so a
+    // value like `a+b` or `%41` coming from a variable is sent as it is.
+    let (base_url, url_params) = split_url(&path_resolved);
+    let url_params: Vec<(String, String)> = url_params
+        .into_iter()
+        .map(|(k, v)| (percent_decode(&k), percent_decode(&v)))
+        .collect();
+    let base_url = resolve_request_url(&base_url, &[], active_env)?;
+    let query = query_params(&req.params, &url_params, active_env)?;
+    Ok((base_url, query))
+}
+
+/// A URL query pair after its variables are filled in. A bare `{{common}}`
+/// whose value is query text (`page=1&limit=50`) is that text's pairs, as
+/// it was when the whole URL was filled in before splitting.
+///
+/// `written` is the key as the URL has it, before variables: only a key
+/// that held a variable is split, so an encoded `%3D` in a plain key stays.
+pub fn query_text_pairs(written: &str, (key, value): (String, String)) -> Vec<(String, String)> {
+    if !value.is_empty() || !written.contains("{{") || !(key.contains('=') || key.contains('&')) {
+        return vec![(key, value)];
+    }
+    key.split('&')
+        .filter(|part| !part.is_empty())
+        .map(|part| {
+            let (k, v) = part.split_once('=').unwrap_or((part, ""));
+            (percent_decode(k), percent_decode(v))
+        })
+        .collect()
+}
+
 /// The query string to send. For backward compatibility the params table is
 /// merged with the URL's own query: a non-empty table value wins, an empty
 /// one falls back to the URL's value, and URL-only params are appended so
-/// old saved requests keep working.
+/// old saved requests keep working. `url_params` are decoded. A table key
+/// may be stored decoded (curl import) or as typed in URL form, so it
+/// matches a URL key either as it is or decoded: `a+b` and `a%2Bb` in the
+/// table are both the URL's `a%2Bb`, and `filter%5Bs%5D` is `filter[s]`.
 fn query_params(
     params: &[(String, String)],
     url_params: &[(String, String)],
@@ -460,24 +502,33 @@ fn query_params(
             continue;
         }
         let effective_v = if v.is_empty() {
+            let decoded = percent_decode(k);
             url_params
                 .iter()
-                .find(|(uk, _)| uk == k)
+                .find(|(uk, _)| uk == k || *uk == decoded)
                 .map(|(_, uv)| uv.as_str())
                 .unwrap_or("")
         } else {
             v.as_str()
         };
         let pair = resolve_pair(k, effective_v, active_env)?;
+        seen_keys.push(percent_decode(&pair.0));
         seen_keys.push(pair.0.clone());
         query.push(pair);
     }
 
     for (k, v) in url_params {
-        if k.is_empty() || seen_keys.iter().any(|sk| sk == k) {
+        if k.is_empty() {
             continue;
         }
-        query.push(resolve_pair(k, v, active_env)?);
+        for pair in query_text_pairs(k, resolve_pair(k, v, active_env)?) {
+            // `pair.0` is decoded already; decoding again would turn a
+            // `%2B` that became `+` into a space.
+            if seen_keys.contains(&pair.0) {
+                continue;
+            }
+            query.push(pair);
+        }
     }
     Ok(query)
 }
@@ -787,6 +838,75 @@ mod tests {
     }
 
     #[test]
+    fn an_encoded_equals_in_a_plain_key_is_kept() {
+        let mut req = RequestState::new(HttpMethod::GET);
+        req.url = "https://x.dev/s?dG9rZW4%3D".into();
+        let opened = crate::models::normalize_request_url_params(req);
+        let (_, query) = url_and_query(&opened, None).unwrap();
+        assert_eq!(query, vec![("dG9rZW4=".to_string(), String::new())]);
+    }
+
+    #[test]
+    fn a_curl_imported_plus_key_is_sent_once() {
+        let req = crate::curl::parse_curl("curl 'https://x.dev/s?a%2Bb=1&c%2Bd='").unwrap();
+        let (_, query) = url_and_query(&req, None).unwrap();
+        assert_eq!(
+            query,
+            vec![
+                ("a+b".to_string(), "1".to_string()),
+                ("c+d".to_string(), String::new())
+            ]
+        );
+    }
+
+    #[test]
+    fn an_encoded_plus_in_a_key_is_sent_once() {
+        let mut req = RequestState::new(HttpMethod::GET);
+        req.url = "https://x.dev/s?a%2Bb=1".into();
+        req.params = pairs(&[("a%2Bb", "")]);
+        let (_, query) = url_and_query(&req, None).unwrap();
+        assert_eq!(query.len(), 1, "{query:?}");
+    }
+
+    #[test]
+    fn a_variable_holding_query_text_is_split_into_pairs() {
+        let env = env_with(&[("host", "https://x.dev"), ("common", "page=1&limit=50")]);
+        let mut req = RequestState::new(HttpMethod::GET);
+        req.url = "{{host}}/items?{{common}}&q=a".into();
+        let (_, query) = url_and_query(&req, Some(&env)).unwrap();
+        assert_eq!(query, pairs(&[("page", "1"), ("limit", "50"), ("q", "a")]));
+    }
+
+    #[test]
+    fn a_variable_in_the_url_query_is_sent_as_it_is() {
+        let env = env_with(&[("host", "https://x.dev"), ("sig", "a+b/c==%41")]);
+        let mut req = RequestState::new(HttpMethod::GET);
+        req.url = "{{host}}/s?sig={{sig}}&q=a%2Bb".into();
+        let (base, query) = url_and_query(&req, Some(&env)).unwrap();
+        assert_eq!(base, "https://x.dev/s");
+        assert_eq!(query, pairs(&[("sig", "a+b/c==%41"), ("q", "a+b")]));
+    }
+
+    #[test]
+    fn an_encoded_query_key_is_sent_once() {
+        // Browser "Copy as cURL" output encodes brackets in keys.
+        let req =
+            crate::curl::parse_curl("curl 'https://x.dev/s?filter%5Bstatus%5D=active&q=a%20b'")
+                .unwrap();
+        let (base, query) = url_and_query(&req, None).unwrap();
+        assert_eq!(base, "https://x.dev/s");
+        assert_eq!(query, pairs(&[("filter[status]", "active"), ("q", "a b")]));
+
+        // Typed into the URL bar, the table holds the key as typed.
+        let mut req = RequestState::new(HttpMethod::GET);
+        req.url = "https://x.dev/s?filter%5Bs%5D=1".into();
+        req.params = pairs(&[("filter%5Bs%5D", "")]);
+        let (_, query) = url_and_query(&req, None).unwrap();
+        assert_eq!(query.len(), 1, "{query:?}");
+        assert_eq!(query[0].1, "1");
+    }
+
+    #[test]
     fn query_params_error_names_the_missing_variable() {
         let params = pairs(&[("id", "{{nope}}")]);
         let err = query_params(&params, &[], None).unwrap_err();
@@ -922,9 +1042,11 @@ mod tests {
         let (url, server) = one_shot_server(reply, zero).await;
         let mut req = RequestState::new(HttpMethod::GET);
         req.url = url;
-        send_request(&clients_with_timeout(5), req.clone(), None)
+        let res = send_request(&clients_with_timeout(5), req.clone(), None)
             .await
             .unwrap();
+        assert_eq!(res.http_version, "HTTP/1.1");
+        assert!(res.headers_ms <= res.time_ms);
         let sent = server.await.unwrap().to_ascii_lowercase();
         let expected = format!("user-agent: {}", crate::network::USER_AGENT).to_ascii_lowercase();
         assert!(sent.contains(&expected), "{sent}");
