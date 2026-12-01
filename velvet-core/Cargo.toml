@@ -9,7 +9,7 @@ description = "Velvet's engine, shared by the desktop app and velvet-cli"
 [dependencies]
 anyhow = "1"
 tokio = { version = "1", features = ["fs", "net", "io-util", "time", "rt"] }
-reqwest = { version = "0.13.2", default-features = false, features = ["json", "rustls", "query", "multipart", "form", "cookies"] }
+reqwest = { version = "0.13.2", default-features = false, features = ["json", "rustls", "query", "multipart", "form", "cookies", "http2", "gzip", "brotli", "deflate", "zstd"] }
 # Same versions reqwest's `cookies` feature uses, for the per-workspace jar.
 cookie_store = "0.22"
 cookie = "0.18"
@@ -35,3 +35,4 @@ rhai = { version = "1.27", features = ["serde"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread"] }
+flate2 = "1.1"

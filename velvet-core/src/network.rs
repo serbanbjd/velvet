@@ -103,6 +103,77 @@ impl ClientCertificate {
 pub struct Clients {
     default: Client,
     by_certificate: Vec<(ClientCertificate, Client)>,
+    /// What the clients were built from, for a request whose own settings
+    /// need a client of its own (see [`Clients::for_request`]).
+    parts: Option<Arc<Parts>>,
+}
+
+/// Everything a client is built from, checked once.
+struct Parts {
+    authorities: Vec<Certificate>,
+    proxy: Option<Proxy>,
+    timeout: Option<std::time::Duration>,
+    cookies: Option<Arc<CookieJar>>,
+    identities: Vec<(ClientCertificate, Identity)>,
+    /// Clients built for requests with their own settings, by those
+    /// settings and the client certificate used, so each keeps its
+    /// connection pool from send to send.
+    custom: std::sync::Mutex<std::collections::HashMap<(SendSettings, Option<usize>), Client>>,
+}
+
+impl Parts {
+    fn builder(&self) -> ClientBuilder {
+        let mut builder: ClientBuilder = Client::builder().user_agent(USER_AGENT);
+        if let Some(timeout) = self.timeout {
+            builder = builder.connect_timeout(timeout).read_timeout(timeout);
+        }
+        if let Some(jar) = &self.cookies {
+            builder = builder.cookie_provider(jar.clone());
+        }
+        if let Some(proxy) = &self.proxy {
+            builder = builder.proxy(proxy.clone());
+        }
+        if !self.authorities.is_empty() {
+            builder = builder.tls_certs_merge(self.authorities.clone());
+        }
+        builder
+    }
+
+    /// Which client certificate goes with `url`, by position.
+    fn identity_for(&self, url: &str) -> Option<usize> {
+        let url = Url::parse(url).ok()?;
+        self.identities
+            .iter()
+            .position(|(cert, _)| cert.matches(&url))
+    }
+}
+
+/// How one request is sent, where it differs from the app's network
+/// settings. The default sends like any other request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SendSettings {
+    /// Follow `3xx` redirects (up to 10), as browsers do.
+    pub follow_redirects: bool,
+    /// Check the server's TLS certificate. Off accepts self-signed and
+    /// expired certificates, for local servers.
+    pub verify_tls: bool,
+    /// Speak only HTTP/1.1, for servers whose HTTP/2 is broken.
+    pub http1_only: bool,
+    /// The request's own timeout. It replaces the network settings'
+    /// connect and read timeouts, which could otherwise end a request
+    /// before its longer timeout is up.
+    pub timeout: Option<std::time::Duration>,
+}
+
+impl Default for SendSettings {
+    fn default() -> Self {
+        Self {
+            follow_redirects: true,
+            verify_tls: true,
+            http1_only: false,
+            timeout: None,
+        }
+    }
 }
 
 impl Clients {
@@ -138,27 +209,7 @@ impl Clients {
                     .no_proxy(NoProxy::from_string(&settings.no_proxy)),
             ),
         };
-        let timeout = settings.timeout();
-        let base = || {
-            let mut builder: ClientBuilder = Client::builder().user_agent(USER_AGENT);
-            if let Some(timeout) = timeout {
-                builder = builder.connect_timeout(timeout).read_timeout(timeout);
-            }
-            if let Some(jar) = &cookies {
-                builder = builder.cookie_provider(jar.clone());
-            }
-            if let Some(proxy) = &proxy {
-                builder = builder.proxy(proxy.clone());
-            }
-            if !authorities.is_empty() {
-                builder = builder.tls_certs_merge(authorities.clone());
-            }
-            builder
-        };
-        let default = base()
-            .build()
-            .map_err(|e| format!("could not set up the HTTP client: {e}"))?;
-        let mut by_certificate = Vec::new();
+        let mut identities = Vec::new();
         for cert in &settings.client_certificates {
             if cert.host.trim().is_empty() || cert.certificate.trim().is_empty() {
                 continue;
@@ -174,8 +225,25 @@ impl Clients {
                     cert.host
                 )
             })?;
-            let client = base()
-                .identity(identity)
+            identities.push((cert.clone(), identity));
+        }
+        let parts = Parts {
+            authorities,
+            proxy,
+            timeout: settings.timeout(),
+            cookies,
+            identities,
+            custom: Default::default(),
+        };
+        let default = parts
+            .builder()
+            .build()
+            .map_err(|e| format!("could not set up the HTTP client: {e}"))?;
+        let mut by_certificate = Vec::new();
+        for (cert, identity) in &parts.identities {
+            let client = parts
+                .builder()
+                .identity(identity.clone())
                 .build()
                 .map_err(|e| format!("the client certificate for {}: {e}", cert.host))?;
             by_certificate.push((cert.clone(), client));
@@ -183,6 +251,7 @@ impl Clients {
         Ok(Self {
             default,
             by_certificate,
+            parts: Some(Arc::new(parts)),
         })
     }
 
@@ -197,6 +266,43 @@ impl Clients {
                     .find(|(cert, _)| cert.matches(&url))
             })
             .map_or(&self.default, |(_, client)| client)
+    }
+
+    /// The client for a request to `url` with its own `settings`: the
+    /// shared one when they're the defaults, otherwise one built for it.
+    pub fn for_request(&self, url: &str, settings: &SendSettings) -> Result<Client, String> {
+        let parts = match &self.parts {
+            Some(parts) if *settings != SendSettings::default() => parts,
+            _ => return Ok(self.for_url(url).clone()),
+        };
+        let identity = parts.identity_for(url);
+        let key = (*settings, identity);
+        if let Some(client) = parts.custom.lock().ok().and_then(|c| c.get(&key).cloned()) {
+            return Ok(client);
+        }
+        let mut builder = parts.builder();
+        if let Some(i) = identity {
+            builder = builder.identity(parts.identities[i].1.clone());
+        }
+        if !settings.follow_redirects {
+            builder = builder.redirect(reqwest::redirect::Policy::none());
+        }
+        if !settings.verify_tls {
+            builder = builder.tls_danger_accept_invalid_certs(true);
+        }
+        if settings.http1_only {
+            builder = builder.http1_only();
+        }
+        if let Some(timeout) = settings.timeout {
+            builder = builder.connect_timeout(timeout).read_timeout(timeout);
+        }
+        let client = builder
+            .build()
+            .map_err(|e| format!("could not set up the HTTP client: {e}"))?;
+        if let Ok(mut custom) = parts.custom.lock() {
+            custom.insert(key, client.clone());
+        }
+        Ok(client)
     }
 }
 

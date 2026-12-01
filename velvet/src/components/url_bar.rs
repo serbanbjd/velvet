@@ -90,11 +90,13 @@ pub fn UrlBar(
                                     "PUT" => HttpMethod::PUT,
                                     "DELETE" => HttpMethod::DELETE,
                                     "PATCH" => HttpMethod::PATCH,
+                                    "HEAD" => HttpMethod::HEAD,
+                                    "OPTIONS" => HttpMethod::OPTIONS,
                                     _ => HttpMethod::GET,
                                 };
                             });
                         },
-                        for m in ["GET", "POST", "PUT", "PATCH", "DELETE"] {
+                        for m in ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"] {
                             // `selected` too: a fresh select (one per tab) gets its
                             // value before its options exist.
                             option { key: "{m}", value: "{m}", selected: m == method_value, class: "bg-raised text-slate-200", "{m}" }

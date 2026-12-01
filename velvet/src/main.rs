@@ -31,6 +31,12 @@ use crate::engine::persistence::*;
 const CLOSE_TAB_MENU_ID: &str = "velvet-close-tab";
 /// Id of the "Save Request" menu item (Cmd/Ctrl+S).
 const SAVE_REQUEST_MENU_ID: &str = "velvet-save-request";
+/// Id of the "Send Request" menu item (Cmd/Ctrl+Enter).
+const SEND_REQUEST_MENU_ID: &str = "velvet-send-request";
+/// Id of the "New Request" menu item (Cmd/Ctrl+T), which opens a new tab.
+const NEW_REQUEST_MENU_ID: &str = "velvet-new-request";
+/// Id of the "Go to URL" menu item (Cmd/Ctrl+L).
+const FOCUS_URL_MENU_ID: &str = "velvet-focus-url";
 /// Id of the "Install Command Line Tool…" menu item.
 const INSTALL_CLI_MENU_ID: &str = "velvet-install-cli";
 
@@ -85,12 +91,33 @@ fn build_menu_bar() -> Menu {
 
     let request_menu = Submenu::new("Request", true);
     request_menu
-        .append_items(&[&MenuItem::with_id(
-            SAVE_REQUEST_MENU_ID,
-            "Save Request",
-            true,
-            Some(Accelerator::new(Some(CMD_OR_CTRL), Code::KeyS)),
-        )])
+        .append_items(&[
+            &MenuItem::with_id(
+                SEND_REQUEST_MENU_ID,
+                "Send Request",
+                true,
+                Some(Accelerator::new(Some(CMD_OR_CTRL), Code::Enter)),
+            ),
+            &MenuItem::with_id(
+                SAVE_REQUEST_MENU_ID,
+                "Save Request",
+                true,
+                Some(Accelerator::new(Some(CMD_OR_CTRL), Code::KeyS)),
+            ),
+            &PredefinedMenuItem::separator(),
+            &MenuItem::with_id(
+                NEW_REQUEST_MENU_ID,
+                "New Request",
+                true,
+                Some(Accelerator::new(Some(CMD_OR_CTRL), Code::KeyT)),
+            ),
+            &MenuItem::with_id(
+                FOCUS_URL_MENU_ID,
+                "Go to URL",
+                true,
+                Some(Accelerator::new(Some(CMD_OR_CTRL), Code::KeyL)),
+            ),
+        ])
         .unwrap();
 
     menu.append_items(&[&window_menu, &edit_menu, &request_menu])
@@ -102,6 +129,13 @@ fn build_menu_bar() -> Menu {
     }
 
     menu
+}
+
+/// Focuses and selects the URL of tab `tab_id` once it's on screen.
+fn focus_url_input(tab_id: usize) {
+    let _ = dioxus::document::eval(&format!(
+        "requestAnimationFrame(() => requestAnimationFrame(() => {{ const i = document.getElementById('url-input-{tab_id}'); if (i) {{ i.focus(); i.select(); }} }}));"
+    ));
 }
 
 fn main() {
@@ -245,6 +279,7 @@ fn App() -> Element {
             sidebar_width: 272.0,
             response_height: 320.0,
             save_requests: 0,
+            send_requests: 0,
             selected_folder: None,
             focus_variable: None,
         }
@@ -253,6 +288,7 @@ fn App() -> Element {
     // Sends in flight. Kept here, not in the workbench, so a send survives
     // switching to another view.
     use_context_provider(|| components::workbench::RunningSends(Signal::new(Default::default())));
+    use_context_provider(|| components::workbench::HandledSends(Signal::new(0)));
     // The collection runner's progress, so a run survives switching views.
     let runner = use_context_provider(components::collection_runner::RunnerState::new);
     // A run reads and writes the live data, so it stops when another
@@ -273,6 +309,22 @@ fn App() -> Element {
             workspace.write().close_tab(active_tab_id);
         } else if event.id().0 == SAVE_REQUEST_MENU_ID {
             workspace.write().save_requests += 1;
+        } else if event.id().0 == SEND_REQUEST_MENU_ID {
+            let mut ws = workspace.write();
+            ws.active_view = AppView::Collections;
+            ws.send_requests += 1;
+        } else if event.id().0 == NEW_REQUEST_MENU_ID {
+            let mut ws = workspace.write();
+            ws.add_tab(
+                crate::engine::models::RequestState::new(crate::engine::models::HttpMethod::GET),
+                None,
+            );
+            ws.active_view = AppView::Collections;
+            drop(ws);
+            focus_url_input(workspace.peek().active_tab_id);
+        } else if event.id().0 == FOCUS_URL_MENU_ID {
+            workspace.write().active_view = AppView::Collections;
+            focus_url_input(workspace.peek().active_tab_id);
         } else if event.id().0 == INSTALL_CLI_MENU_ID {
             // The administrator prompt blocks, so install off the UI thread.
             let (done, result) = tokio::sync::oneshot::channel();

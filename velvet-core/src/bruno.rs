@@ -191,6 +191,8 @@ fn request(r: &Value, name: &str, graphql: bool, inherited: &Inherited) -> Reque
         "PUT" => HttpMethod::PUT,
         "DELETE" => HttpMethod::DELETE,
         "PATCH" => HttpMethod::PATCH,
+        "HEAD" => HttpMethod::HEAD,
+        "OPTIONS" => HttpMethod::OPTIONS,
         "" if graphql => HttpMethod::POST,
         _ => HttpMethod::GET,
     };

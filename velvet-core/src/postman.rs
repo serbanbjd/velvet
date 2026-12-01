@@ -148,7 +148,14 @@ fn parse_items(items: &[Value]) -> Vec<CollectionItem> {
             });
         } else if let Some(request_val) = item.get("request") {
             let request_name = item["name"].as_str().unwrap_or("Request").to_string();
-            if let Some(req) = parse_request(request_val, &request_name) {
+            if let Some(mut req) = parse_request(request_val, &request_name) {
+                let behavior = &item["protocolProfileBehavior"];
+                if let Some(follow) = behavior["followRedirects"].as_bool() {
+                    req.settings.follow_redirects = follow;
+                }
+                if let Some(strict) = behavior["strictSSL"].as_bool() {
+                    req.settings.verify_tls = strict;
+                }
                 result.push(CollectionItem::Request(request_name, req));
             }
         }
@@ -164,6 +171,8 @@ fn parse_request(request_val: &Value, name: &str) -> Option<RequestState> {
         "PUT" => HttpMethod::PUT,
         "DELETE" => HttpMethod::DELETE,
         "PATCH" => HttpMethod::PATCH,
+        "HEAD" => HttpMethod::HEAD,
+        "OPTIONS" => HttpMethod::OPTIONS,
         _ => HttpMethod::GET,
     };
 

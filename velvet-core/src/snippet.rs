@@ -279,7 +279,10 @@ fn curl(p: &Prepared) -> String {
     let has_body = !matches!(p.body, Body::None);
     // curl sends GET, or POST once there is a body.
     let implied = if has_body { "POST" } else { "GET" };
-    if p.method != implied {
+    // `-X HEAD` would wait for a body that never comes; `--head` doesn't.
+    if p.method == "HEAD" && !has_body {
+        parts.push("--head".to_string());
+    } else if p.method != implied {
         parts.push(format!("-X {}", p.method));
     }
     for (key, value) in &p.headers {
@@ -580,6 +583,17 @@ mod tests {
         assert_eq!(back.url, "https://x.dev/users?page=2");
         assert_eq!(back.auth.bearer_token, "t0k");
         assert_eq!(back.body.raw_content, r#"{"name":"it's Ana"}"#);
+    }
+
+    #[test]
+    fn head_uses_curls_head_flag() {
+        let mut req = RequestState::new(HttpMethod::HEAD);
+        req.url = "https://x.dev/a".into();
+        let text = snippet(&req, &req.auth, None, SnippetLanguage::Curl);
+        assert!(text.ends_with("--head"), "{text}");
+        assert_eq!(parse_curl(&text).unwrap().method, HttpMethod::HEAD);
+        let rust = snippet(&req, &req.auth, None, SnippetLanguage::RustReqwest);
+        assert!(rust.contains("reqwest::Method::HEAD"));
     }
 
     #[test]

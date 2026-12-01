@@ -56,6 +56,16 @@ What changed in each Velvet release. Downloads for every version are on the
   rows go along; folder headers are copied onto the requests, and secret
   variables are left empty. Postman imports now also read `:id` path
   variables and folder variables.
+- **Request settings.** A new Settings tab per request sets its own
+  timeout, whether to follow redirects, whether to check TLS certificates
+  (off for local self-signed servers) and HTTP/1.1 only. They're saved
+  with the request, apply in velvet-cli too, and come in from and go out
+  to Postman (`followRedirects`, `strictSSL`).
+- **HEAD and OPTIONS** requests, from the app, curl import (`-I`), Copy
+  as (`curl --head`), scripts and every importer.
+- **Keyboard shortcuts.** Cmd/Ctrl+Enter sends, Cmd/Ctrl+T opens a new
+  request, Cmd/Ctrl+L jumps to the URL, alongside Cmd/Ctrl+S to save and
+  Cmd/Ctrl+W to close a tab (all in the Request and Window menus).
 
 ### Improved
 
@@ -65,6 +75,9 @@ What changed in each Velvet release. Downloads for every version are on the
   for scripts in CI: with `--fail`, a failed `test()` or a script error
   now also exits 2, and `--json` output gains `tests`, `script_errors`,
   `logs` and `captures`.
+- **HTTP/2 and compression.** Velvet now offers HTTP/2 to HTTPS servers
+  (the Timing tab shows which version was used) and accepts gzip, Brotli,
+  zstd and deflate responses, which it decompresses for you.
 - Collection files and OpenAPI YAML are read and written with
   `serde_norway`, a maintained fork of the archived `serde_yaml`. The file
   format is unchanged.

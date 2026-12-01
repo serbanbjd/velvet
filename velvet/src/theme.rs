@@ -59,6 +59,8 @@ pub fn method_label(method: &HttpMethod) -> &'static str {
         HttpMethod::PUT => "PUT",
         HttpMethod::DELETE => "DELETE",
         HttpMethod::PATCH => "PATCH",
+        HttpMethod::HEAD => "HEAD",
+        HttpMethod::OPTIONS => "OPTIONS",
     }
 }
 
@@ -70,11 +72,13 @@ pub fn method_short(method: &HttpMethod) -> &'static str {
         HttpMethod::PUT => "PUT",
         HttpMethod::DELETE => "DEL",
         HttpMethod::PATCH => "PATCH",
+        HttpMethod::HEAD => "HEAD",
+        HttpMethod::OPTIONS => "OPT",
     }
 }
 
 /// The usual API-client colors (GET green, POST amber, PUT blue, PATCH
-/// purple, DELETE red). They don't follow the accent, so methods stay
+/// purple, DELETE red, HEAD teal, OPTIONS grey). They don't follow the accent, so methods stay
 /// distinct in every color scheme.
 pub fn method_text_class(method: &HttpMethod) -> &'static str {
     match method {
@@ -83,6 +87,8 @@ pub fn method_text_class(method: &HttpMethod) -> &'static str {
         HttpMethod::PUT => "text-sky-400",
         HttpMethod::DELETE => "text-rose-400",
         HttpMethod::PATCH => "text-violet-400",
+        HttpMethod::HEAD => "text-teal-400",
+        HttpMethod::OPTIONS => "text-slate-300",
     }
 }
 
@@ -94,6 +100,8 @@ pub fn method_bg_class(method: &HttpMethod) -> &'static str {
         HttpMethod::PUT => "bg-sky-500/10",
         HttpMethod::DELETE => "bg-rose-500/10",
         HttpMethod::PATCH => "bg-violet-500/10",
+        HttpMethod::HEAD => "bg-teal-500/10",
+        HttpMethod::OPTIONS => "bg-slate-500/10",
     }
 }
 
