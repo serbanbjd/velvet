@@ -49,9 +49,6 @@ pub struct TreeDrag {
     pub from: Option<(Vec<usize>, f64)>,
     pub active: bool,
     pub target: Option<(Vec<usize>, DropPlace)>,
-    /// The state key of the folder under the mouse, to expand it when the
-    /// item is dropped into it.
-    pub target_key: Option<String>,
     /// Set by a drop, so the click that ends it doesn't also open the row.
     pub dropped: bool,
 }
@@ -65,6 +62,76 @@ impl TreeDrag {
             DropPlace::Before => (parent.to_vec(), *last),
             DropPlace::After => (parent.to_vec(), last + 1),
             DropPlace::Into => (row.to_vec(), usize::MAX),
+        }
+    }
+}
+
+/// The top-level folders (collections) as `(index, name)`, for
+/// [`rekey_after_move`].
+pub fn top_level_folders(items: &[CollectionItem]) -> Vec<(usize, String)> {
+    items
+        .iter()
+        .enumerate()
+        .filter_map(|(i, item)| match item {
+            CollectionItem::Folder { name, .. } => Some((i, name.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The open/closed key of the folder at `path`, as the tree names it: the
+/// collection's position and name, then each folder's name.
+pub fn folder_state_key(items: &[CollectionItem], path: &[usize]) -> Option<String> {
+    let mut key = String::new();
+    let mut level = items;
+    for (depth, &i) in path.iter().enumerate() {
+        let CollectionItem::Folder { name, items, .. } = level.get(i)? else {
+            return None;
+        };
+        if depth == 0 {
+            key = format!("{i}:{name}");
+        } else {
+            key.push('/');
+            key.push_str(name);
+        }
+        level = items;
+    }
+    Some(key)
+}
+
+/// Keys of open folders start with their collection's position, so a move
+/// that changes the top-level order moves those keys along: each
+/// collection (matched by name, and by which one of that name it is) keeps
+/// its open folders. A collection moved into another folder closes.
+pub fn rekey_after_move(
+    open: &mut std::collections::HashSet<String>,
+    before: &[(usize, String)],
+    after: &[CollectionItem],
+) {
+    let now = top_level_folders(after);
+    let new_index = |old: usize, name: &str| {
+        let nth = before.iter().filter(|(i, n)| n == name && *i < old).count();
+        now.iter()
+            .filter(|(_, n)| n == name)
+            .nth(nth)
+            .map(|(i, _)| *i)
+    };
+    let keys: Vec<String> = open.drain().collect();
+    for key in keys {
+        let owner = before.iter().find_map(|(i, name)| {
+            let prefix = format!("{i}:{name}");
+            let rest = key.strip_prefix(&prefix)?;
+            (rest.is_empty() || rest.starts_with('/')).then(|| (*i, name, rest.to_string()))
+        });
+        match owner {
+            Some((i, name, rest)) => {
+                if let Some(j) = new_index(i, name) {
+                    open.insert(format!("{j}:{name}{rest}"));
+                }
+            }
+            None => {
+                open.insert(key);
+            }
         }
     }
 }
@@ -117,7 +184,6 @@ fn DropZones(index_path: Vec<usize>, folder_key: Option<String>, expanded: bool)
         for (place, position) in zones.iter().copied() {
             {
                 let row = index_path.clone();
-                let key = folder_key.clone();
                 rsx! {
                     div {
                         key: "{place:?}",
@@ -134,9 +200,7 @@ fn DropZones(index_path: Vec<usize>, folder_key: Option<String>, expanded: bool)
                                 && !row.starts_with(&from);
                             let target = allowed.then(|| (row.clone(), place));
                             if drag.read().target != target {
-                                let mut d = drag.write();
-                                d.target = target;
-                                d.target_key = key.clone().filter(|_| place == DropPlace::Into);
+                                drag.write().target = target;
                             }
                         },
                     }
@@ -898,4 +962,47 @@ async fn export_to_postman(app_data: Signal<AppData>, path: Vec<usize>) -> Resul
         .write(json.as_bytes())
         .await
         .map_err(|e| format!("Could not export {name}: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn folder(name: &str, items: Vec<CollectionItem>) -> CollectionItem {
+        CollectionItem::Folder {
+            name: name.into(),
+            items,
+            source_url: None,
+            variables: Vec::new(),
+            auth: Default::default(),
+            path: None,
+            scripts: Default::default(),
+            headers: Vec::new(),
+            description: String::new(),
+        }
+    }
+
+    #[test]
+    fn open_folders_follow_their_collection_when_the_order_changes() {
+        let before = vec![
+            folder("A", vec![folder("Sub", Vec::new())]),
+            folder("B", Vec::new()),
+            folder("C", Vec::new()),
+        ];
+        let mut open: HashSet<String> = ["0:A", "0:A/Sub", "2:C"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        let old = top_level_folders(&before);
+        // C dragged before A.
+        let after = vec![before[2].clone(), before[0].clone(), before[1].clone()];
+        rekey_after_move(&mut open, &old, &after);
+        let mut keys: Vec<_> = open.iter().cloned().collect();
+        keys.sort();
+        assert_eq!(keys, vec!["0:C", "1:A", "1:A/Sub"]);
+        assert_eq!(
+            folder_state_key(&after, &[1, 0]).as_deref(),
+            Some("1:A/Sub")
+        );
+    }
 }

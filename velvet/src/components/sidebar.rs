@@ -341,15 +341,29 @@ pub fn Sidebar(on_resize: EventHandler<MouseEvent>) -> Element {
                                     (current.active, current.from, current.target)
                                 {
                                     let (folder, index) = TreeDrag::destination(&row, place);
-                                    match crate::engine::collections::move_item_to(
+                                    let before = crate::components::collection_tree::top_level_folders(
+                                        &app_data.read().collections,
+                                    );
+                                    let moved = crate::engine::collections::move_item_to(
                                         &mut app_data.write().collections,
                                         &from,
                                         &folder,
                                         index,
-                                    ) {
-                                        Ok(_) => {
-                                            if let Some(key) = current.target_key {
-                                                expanded_collections.write().insert(key);
+                                    );
+                                    match moved {
+                                        Ok(new_path) => {
+                                            use crate::components::collection_tree::{
+                                                folder_state_key, rekey_after_move,
+                                            };
+                                            let data = app_data.read();
+                                            let mut open = expanded_collections.write();
+                                            rekey_after_move(&mut open, &before, &data.collections);
+                                            // Dropped into a folder: it opens.
+                                            if place == crate::components::collection_tree::DropPlace::Into {
+                                                let parent = &new_path[..new_path.len().saturating_sub(1)];
+                                                if let Some(key) = folder_state_key(&data.collections, parent) {
+                                                    open.insert(key);
+                                                }
                                             }
                                         }
                                         Err(e) => update_error.set(Some(e.to_string())),
