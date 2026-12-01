@@ -1,7 +1,7 @@
 use crate::components::empty_state::EmptyState;
 use crate::components::kv_table::{KvField, KvTable};
 use crate::components::workbench::update_active;
-use crate::engine::models::{BodyType, MultipartField, RequestBody, Workspace};
+use crate::engine::models::{BodyType, KeyValue, MultipartField, RequestBody, Workspace};
 use crate::icons::*;
 use crate::json_highlight::highlight_json;
 use crate::theme;
@@ -221,17 +221,31 @@ pub fn BodyEditor(
                             let fields = body.multipart_fields.clone();
                             rsx! {
                                 div { class: "rounded-lg border border-edge bg-panel overflow-hidden",
-                                    div { class: "grid grid-cols-[minmax(0,2fr)_96px_minmax(0,3fr)_40px] border-b border-edge bg-raised/60 text-xs font-medium text-slate-400",
+                                    div { class: "grid grid-cols-[36px_minmax(0,2fr)_96px_minmax(0,3fr)_minmax(0,2fr)_40px] border-b border-edge bg-raised/60 text-xs font-medium text-slate-400",
+                                        div {}
                                         div { class: "px-4 py-2", "Key" }
                                         div { class: "px-4 py-2 border-l border-edge-soft", "Type" }
                                         div { class: "px-4 py-2 border-l border-edge-soft", "Value" }
+                                        div { class: "px-4 py-2 border-l border-edge-soft", "Description" }
                                         div {}
                                     }
                                     for (i, field) in fields.iter().enumerate() {
+                                        {
+                                        let off = if field.enabled { "" } else { "opacity-50" };
+                                        rsx! {
                                         div {
                                             key: "multipart-{i}",
-                                            class: "grid grid-cols-[minmax(0,2fr)_96px_minmax(0,3fr)_40px] items-center border-b border-edge-soft group hover:bg-raised/40 transition-colors",
-                                            div { class: "px-1 py-0.5",
+                                            class: "grid grid-cols-[36px_minmax(0,2fr)_96px_minmax(0,3fr)_minmax(0,2fr)_40px] items-center border-b border-edge-soft group hover:bg-raised/40 transition-colors",
+                                            div { class: "flex justify-center",
+                                                input {
+                                                    r#type: "checkbox",
+                                                    class: "size-4 cursor-pointer",
+                                                    title: if field.enabled { "Turn off: keep the field but don't send it" } else { "Turn on" },
+                                                    checked: field.enabled,
+                                                    onchange: move |evt| update_active(workspace, |t| t.request.body.multipart_fields[i].enabled = evt.checked()),
+                                                }
+                                            }
+                                            div { class: "px-1 py-0.5 {off}",
                                                 input {
                                                     autocorrect: "off",
                                                     autocapitalize: "off",
@@ -242,7 +256,7 @@ pub fn BodyEditor(
                                                     oninput: move |evt| update_active(workspace, |t| t.request.body.multipart_fields[i].key = evt.value()),
                                                 }
                                             }
-                                            div { class: "px-1 py-0.5 border-l border-edge-soft relative",
+                                            div { class: "px-1 py-0.5 border-l border-edge-soft relative {off}",
                                                 select {
                                                     class: "w-full appearance-none bg-transparent text-slate-300 pl-3 pr-6 py-2.5 text-sm outline-none cursor-pointer",
                                                     value: if field.is_file { "File" } else { "Text" },
@@ -258,7 +272,7 @@ pub fn BodyEditor(
                                                 }
                                                 ChevronDown { size: 12, class: "absolute right-2 top-1/2 -translate-y-1/2 pointer-events-none text-slate-500" }
                                             }
-                                            div { class: "px-1 py-0.5 border-l border-edge-soft",
+                                            div { class: "px-1 py-0.5 border-l border-edge-soft {off}",
                                                 if field.is_file {
                                                     button {
                                                         class: "w-full flex items-center gap-2 px-3 py-2 rounded text-left text-sm font-mono truncate text-slate-300 hover:bg-hover transition-colors",
@@ -289,12 +303,22 @@ pub fn BodyEditor(
                                                     }
                                                 }
                                             }
+                                            div { class: "px-1 py-0.5 border-l border-edge-soft {off}",
+                                                input {
+                                                    class: "{theme::CELL_INPUT} font-sans text-slate-400",
+                                                    placeholder: "Description",
+                                                    value: "{field.description}",
+                                                    oninput: move |evt| update_active(workspace, |t| t.request.body.multipart_fields[i].description = evt.value()),
+                                                }
+                                            }
                                             button {
                                                 class: "mx-auto p-1.5 rounded text-slate-500 hover:text-rose-400 hover:bg-rose-500/10 opacity-0 group-hover:opacity-100 transition",
                                                 title: "Remove",
                                                 onclick: move |_| update_active(workspace, |t| { t.request.body.multipart_fields.remove(i); }),
                                                 Trash2 { size: 14 }
                                             }
+                                        }
+                                        }
                                         }
                                     }
                                     button {
@@ -305,6 +329,8 @@ pub fn BodyEditor(
                                                     key: String::new(),
                                                     value: String::new(),
                                                     is_file: false,
+                                                    enabled: true,
+                                                    description: String::new(),
                                                 });
                                             });
                                         },
@@ -321,13 +347,18 @@ pub fn BodyEditor(
                                     rows: fields,
                                     add_label: "Add field",
                                     on_edit: move |(i, field, value): (usize, KvField, String)| {
-                                        update_active(workspace, |t| match field {
-                                            KvField::Key => t.request.body.url_encoded_fields[i].0 = value,
-                                            KvField::Value => t.request.body.url_encoded_fields[i].1 = value,
+                                        update_active(workspace, |t| {
+                                            let row = &mut t.request.body.url_encoded_fields[i];
+                                            match field {
+                                                KvField::Key => row.key = value,
+                                                KvField::Value => row.value = value,
+                                                KvField::Description => row.description = value,
+                                            }
                                         });
                                     },
+                                    on_toggle: move |(i, on): (usize, bool)| update_active(workspace, |t| t.request.body.url_encoded_fields[i].enabled = on),
                                     on_remove: move |i: usize| update_active(workspace, |t| { t.request.body.url_encoded_fields.remove(i); }),
-                                    on_add: move |_| update_active(workspace, |t| t.request.body.url_encoded_fields.push((String::new(), String::new()))),
+                                    on_add: move |_| update_active(workspace, |t| t.request.body.url_encoded_fields.push(KeyValue::default())),
                                 }
                             }
                         },

@@ -7,8 +7,8 @@
 //! accepted and ignored. The reverse direction is [`crate::snippet`].
 
 use crate::models::{
-    percent_decode, split_url, AuthConfig, AuthType, BodyType, HttpMethod, MultipartField,
-    RequestBody, RequestState,
+    percent_decode, split_url, AuthConfig, AuthType, BodyType, HttpMethod, KeyValue,
+    MultipartField, RequestBody, RequestState,
 };
 
 /// Whether `text` looks like a curl command, so the URL bar knows to import
@@ -211,6 +211,8 @@ pub fn parse_curl(command: &str) -> Result<RequestState, String> {
                     key: key.to_string(),
                     value: val.to_string(),
                     is_file,
+                    enabled: true,
+                    description: String::new(),
                 });
             }
             "-u" | "--user" => user = Some(value(&flag)?),
@@ -284,7 +286,7 @@ pub fn parse_curl(command: &str) -> Result<RequestState, String> {
                 .map(|(k, v)| (percent_decode(&k), percent_decode(&v))),
         );
     }
-    req.params = params;
+    req.params = crate::models::rows(params);
     req.name = request_name(&base);
 
     // Basic auth from -u, or a Bearer / Basic Authorization header.
@@ -345,7 +347,7 @@ pub fn parse_curl(command: &str) -> Result<RequestState, String> {
                 body_type: BodyType::UrlEncoded,
                 url_encoded_fields: fields
                     .into_iter()
-                    .map(|(k, v)| (percent_decode(&k), percent_decode(&v)))
+                    .map(|(k, v)| KeyValue::new(percent_decode(&k), percent_decode(&v)))
                     .collect(),
                 ..RequestBody::default()
             }
@@ -376,7 +378,7 @@ pub fn parse_curl(command: &str) -> Result<RequestState, String> {
     ) {
         headers.retain(|(k, _)| !k.eq_ignore_ascii_case("content-type"));
     }
-    req.headers = headers;
+    req.headers = crate::models::rows(headers);
     Ok(req)
 }
 
@@ -642,10 +644,8 @@ mod tests {
         )
         .unwrap();
         assert_eq!(req.url, "https://x.dev/api?a=1&b=2");
-        assert_eq!(
-            req.headers[0],
-            ("accept".to_string(), "application/json".to_string())
-        );
+        assert_eq!(req.headers[0].key, "accept");
+        assert_eq!(req.headers[0].value, "application/json");
         assert_eq!(req.body.raw_content, r#"{"n":1}"#);
     }
 
@@ -658,11 +658,11 @@ mod tests {
         assert!(req
             .headers
             .iter()
-            .any(|h| h.0 == "User-Agent" && h.1 == "my-agent"));
+            .any(|h| h.key == "User-Agent" && h.value == "my-agent"));
         assert!(req
             .headers
             .iter()
-            .any(|h| h.0 == "Cookie" && h.1 == "sid=1"));
+            .any(|h| h.key == "Cookie" && h.value == "sid=1"));
     }
 
     #[test]
@@ -680,7 +680,7 @@ mod tests {
         assert!(req
             .headers
             .iter()
-            .any(|(k, v)| k == "Content-Type" && v == "application/x-www-form-urlencoded"));
+            .any(|h| h.key == "Content-Type" && h.value == "application/x-www-form-urlencoded"));
         let json = parse_curl(r#"curl https://x.dev -d '{"a":1}'"#).unwrap();
         assert!(json.headers.is_empty());
     }
@@ -726,13 +726,7 @@ mod tests {
         let req = parse_curl(cmd).unwrap();
         assert_eq!(req.method, HttpMethod::POST);
         assert_eq!(req.url, "https://api.example.com/search?q=velvet&page=2");
-        assert_eq!(
-            req.params,
-            vec![
-                ("q".to_string(), "velvet".to_string()),
-                ("page".to_string(), "2".to_string())
-            ]
-        );
+        assert_eq!(req.params, vec![("q", "velvet"), ("page", "2")]);
         assert_eq!(req.auth.auth_type, AuthType::Bearer);
         assert_eq!(req.auth.bearer_token, "abc.def");
         assert_eq!(req.body.body_type, BodyType::Raw);
@@ -740,8 +734,8 @@ mod tests {
         assert_eq!(
             req.headers,
             vec![
-                ("accept".to_string(), "application/json".to_string()),
-                ("content-type".to_string(), "application/json".to_string()),
+                ("accept", "application/json"),
+                ("content-type", "application/json"),
             ]
         );
     }
@@ -757,10 +751,7 @@ mod tests {
         assert_eq!(req.body.body_type, BodyType::UrlEncoded);
         assert_eq!(
             req.body.url_encoded_fields,
-            vec![
-                ("name".to_string(), "Ana B".to_string()),
-                ("age".to_string(), "30".to_string())
-            ]
+            vec![("name", "Ana B"), ("age", "30")]
         );
     }
 
@@ -783,7 +774,7 @@ mod tests {
         let req = parse_curl("curl -G https://x.dev/s -d q=1 --data-urlencode 'n=a b'").unwrap();
         assert_eq!(req.method, HttpMethod::GET);
         assert_eq!(req.url, "https://x.dev/s?q=1&n=a%20b");
-        assert_eq!(req.params[1], ("n".to_string(), "a b".to_string()));
+        assert_eq!(req.params[1], ("n", "a b"));
         assert_eq!(req.body.body_type, BodyType::None);
     }
 
@@ -810,14 +801,14 @@ mod tests {
     fn a_command_pasted_without_its_line_breaks_still_parses() {
         let req = parse_curl("curl \\  'https://x.dev/a' \\  -H 'x-a: 1'").unwrap();
         assert_eq!(req.url, "https://x.dev/a");
-        assert_eq!(req.headers, vec![("x-a".to_string(), "1".to_string())]);
+        assert_eq!(req.headers, vec![("x-a", "1")]);
     }
 
     #[test]
     fn a_non_ascii_authorization_header_is_kept_as_a_header() {
         let req = parse_curl("curl https://x.dev -H 'Authorization: Токен abc'").unwrap();
         assert_eq!(req.auth.auth_type, AuthType::None);
-        assert_eq!(req.headers[0].1, "Токен abc");
+        assert_eq!(req.headers[0].value, "Токен abc");
     }
 
     #[test]

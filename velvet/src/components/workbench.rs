@@ -12,8 +12,8 @@ use crate::components::url_bar::UrlBar;
 use crate::components::variable_popover::{go_to_variable, VarHover, VariablePopover};
 use crate::engine::collections::{find_request, replace_request};
 use crate::engine::models::{
-    AppData, AppView, AuthConfig, AuthType, BodyType, CollectionItem, RequestScripts,
-    ResponseCapture, Tab, Workspace,
+    enabled_pairs, AppData, AppView, AuthConfig, AuthType, BodyType, CollectionItem,
+    RequestScripts, ResponseCapture, Tab, Workspace,
 };
 use crate::engine::networking::SendError;
 use crate::engine::pipeline::{run_request, DataAccess};
@@ -305,9 +305,9 @@ pub fn Workbench() -> Element {
     };
     let is_loading = tab.request.is_loading;
 
-    let param_count = tab.request.params.len();
+    let param_count = tab.request.params.iter().filter(|p| p.enabled).count();
     let path_count = tab.request.path_params.len();
-    let header_count = tab.request.headers.len();
+    let header_count = tab.request.headers.iter().filter(|h| h.enabled).count();
     let capture_count = tab.request.captures.len();
     let has_scripts = !tab.request.scripts.is_empty();
     let effective_auth = request_auth(&app_data.read(), collection, &tab.request.auth);
@@ -415,7 +415,7 @@ pub fn Workbench() -> Element {
                     "Headers" => {
                         // Headers the Auth tab sets are overridden while it is set.
                         let locked: Vec<usize> = tab.request.headers.iter().enumerate()
-                            .filter(|(_, (k, _))| effective_auth.overrides_header(k))
+                            .filter(|(_, h)| h.enabled && effective_auth.overrides_header(&h.key))
                             .map(|(i, _)| i)
                             .collect();
                         rsx! { HeadersEditor { headers: tab.request.headers.clone(), locked } }
@@ -462,7 +462,7 @@ pub fn Workbench() -> Element {
                         BodyEditor {
                             tab_id,
                             body: tab.request.body.clone(),
-                            headers: tab.request.headers.clone(),
+                            headers: enabled_pairs(&tab.request.headers),
                             raw_format,
                         }
                     },

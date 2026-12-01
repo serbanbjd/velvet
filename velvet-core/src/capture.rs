@@ -180,7 +180,7 @@ mod tests {
         ResponseData {
             status: 200,
             body: body.into(),
-            headers: vec![("x-request-id".into(), "abc".into())],
+            headers: vec![("x-request-id".to_string(), "abc".to_string())],
             ..ResponseData::default()
         }
     }

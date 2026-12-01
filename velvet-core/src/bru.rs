@@ -829,23 +829,21 @@ vars:secret [
         let get = request_of(&folder_items[0]);
         assert_eq!(get.method, HttpMethod::GET);
         assert_eq!(get.url, "{{baseUrl}}/users/{id}");
-        assert_eq!(get.path_params, vec![("id".into(), "7".into())]);
+        assert_eq!(get.path_params, vec![("id".to_string(), "7".to_string())]);
         assert_eq!(get.auth.auth_type, AuthType::Bearer);
         assert_eq!(get.auth.bearer_token, "{{userToken}}");
-        assert_eq!(
-            get.headers,
-            vec![("Accept".into(), "application/json".into())]
-        );
+        assert_eq!(get.headers, vec![("Accept", "application/json")]);
 
         let login = request_of(&items[1]);
         assert_eq!(login.name, "Log in");
         assert_eq!(login.method, HttpMethod::POST);
-        assert_eq!(login.params, vec![("remember".into(), "1".into())]);
+        assert_eq!(login.params[0], ("remember", "1"));
+        assert!(!login.params[1].enabled);
         assert_eq!(login.body.body_type, BodyType::Raw);
         assert!(login.body.raw_content.contains("\"nested\""));
         assert_eq!(login.auth.auth_type, AuthType::None);
-        assert!(login.headers.contains(&("X-Trace".into(), "abc".into())));
-        assert!(!login.headers.iter().any(|(k, _)| k == "X-Off"));
+        assert!(login.headers.iter().any(|r| *r == ("X-Trace", "abc")));
+        assert!(login.headers.iter().any(|r| r.key == "X-Off" && !r.enabled));
         assert_eq!(login.captures[0].source, CaptureSource::Body);
         assert_eq!(login.captures[0].path, "$.token");
 

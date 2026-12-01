@@ -1,7 +1,7 @@
 use crate::format::parse_json_or_yaml;
 use crate::models::{
     ApiKeyLocation, AuthConfig, AuthType, BodyType, ClientAuthMethod, CollectionItem, EnvVariable,
-    HttpMethod, MultipartField, RequestBody, RequestState,
+    HttpMethod, KeyValue, MultipartField, RequestBody, RequestState,
 };
 use serde_json::Value;
 
@@ -171,26 +171,16 @@ fn parse_request(request_val: &Value, name: &str) -> Option<RequestState> {
 
     if let Some(query) = url_val["query"].as_array() {
         for q in query {
-            if q["disabled"].as_bool() == Some(true) {
-                continue;
-            }
-            let key = q["key"].as_str().unwrap_or("").to_string();
-            let value = q["value"].as_str().unwrap_or("").to_string();
-            if !key.is_empty() {
-                req.params.push((key, value));
+            if let Some(row) = postman_row(q) {
+                req.params.push(row);
             }
         }
     }
 
     if let Some(headers) = request_val["header"].as_array() {
         for h in headers {
-            if h["disabled"].as_bool() == Some(true) {
-                continue;
-            }
-            let key = h["key"].as_str().unwrap_or("").to_string();
-            let value = h["value"].as_str().unwrap_or("").to_string();
-            if !key.is_empty() {
-                req.headers.push((key, value));
+            if let Some(row) = postman_row(h) {
+                req.headers.push(row);
             }
         }
     }
@@ -208,6 +198,30 @@ fn parse_request(request_val: &Value, name: &str) -> Option<RequestState> {
     Some(req)
 }
 
+/// One Postman key/value row (query, header or form field), turned-off
+/// rows included. Rows with no key are skipped.
+fn postman_row(row: &Value) -> Option<KeyValue> {
+    let key = row["key"].as_str().unwrap_or("").to_string();
+    if key.is_empty() {
+        return None;
+    }
+    Some(KeyValue {
+        key,
+        value: row["value"].as_str().unwrap_or("").to_string(),
+        enabled: row["disabled"].as_bool() != Some(true),
+        description: description_text(&row["description"]),
+    })
+}
+
+/// Postman descriptions are a string or `{ "content": ... }`.
+fn description_text(value: &Value) -> String {
+    value
+        .as_str()
+        .or_else(|| value["content"].as_str())
+        .unwrap_or("")
+        .to_string()
+}
+
 fn parse_body(body_val: &Value) -> RequestBody {
     let mut body = RequestBody::default();
     match body_val["mode"].as_str().unwrap_or("") {
@@ -219,13 +233,8 @@ fn parse_body(body_val: &Value) -> RequestBody {
             body.body_type = BodyType::UrlEncoded;
             if let Some(fields) = body_val["urlencoded"].as_array() {
                 for f in fields {
-                    if f["disabled"].as_bool() == Some(true) {
-                        continue;
-                    }
-                    let key = f["key"].as_str().unwrap_or("").to_string();
-                    let value = f["value"].as_str().unwrap_or("").to_string();
-                    if !key.is_empty() {
-                        body.url_encoded_fields.push((key, value));
+                    if let Some(row) = postman_row(f) {
+                        body.url_encoded_fields.push(row);
                     }
                 }
             }
@@ -234,17 +243,19 @@ fn parse_body(body_val: &Value) -> RequestBody {
             body.body_type = BodyType::Multipart;
             if let Some(fields) = body_val["formdata"].as_array() {
                 for f in fields {
-                    if f["disabled"].as_bool() == Some(true) {
-                        continue;
-                    }
-                    let key = f["key"].as_str().unwrap_or("").to_string();
-                    let value = f["value"].as_str().unwrap_or("").to_string();
-                    let is_file = f["type"].as_str() == Some("file");
-                    if !key.is_empty() {
+                    if let Some(row) = postman_row(f) {
+                        // A file field names its file in `src`.
+                        let is_file = f["type"].as_str() == Some("file");
+                        let value = match (is_file, f["src"].as_str()) {
+                            (true, Some(src)) if row.value.is_empty() => src.to_string(),
+                            _ => row.value,
+                        };
                         body.multipart_fields.push(MultipartField {
-                            key,
+                            key: row.key,
                             value,
                             is_file,
+                            enabled: row.enabled,
+                            description: row.description,
                         });
                     }
                 }
@@ -334,7 +345,7 @@ mod tests {
                     assert_eq!(req.url, "{{baseUrl}}/auth/token");
                     assert_eq!(req.body.body_type, BodyType::Raw);
                     assert!(req.body.raw_content.contains("username"));
-                    assert!(req.headers.iter().any(|(k, _)| k == "Content-Type"));
+                    assert!(req.headers.iter().any(|r| r.key == "Content-Type"));
                 } else {
                     panic!("expected Request");
                 }
@@ -345,8 +356,11 @@ mod tests {
             if let CollectionItem::Request(req_name, req) = &items[1] {
                 assert_eq!(req_name, "List items");
                 assert_eq!(req.url, "{{baseUrl}}/items?page=1&size=20");
-                assert!(req.params.iter().any(|(k, v)| k == "page" && v == "1"));
-                assert!(req.params.iter().any(|(k, v)| k == "size" && v == "20"));
+                assert!(req.params.iter().any(|r| r.key == "page" && r.value == "1"));
+                assert!(req
+                    .params
+                    .iter()
+                    .any(|r| r.key == "size" && r.value == "20"));
             } else {
                 panic!("expected Request 'List items'");
             }
@@ -363,7 +377,7 @@ mod tests {
     }
 
     #[test]
-    fn test_disabled_header_skipped() {
+    fn test_disabled_header_kept_off() {
         let content = r#"{
           "info": { "name": "T", "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json" },
           "item": [{
@@ -381,8 +395,9 @@ mod tests {
         let result = parse_postman(content).unwrap();
         if let CollectionItem::Folder { items, .. } = result {
             if let CollectionItem::Request(_, req) = &items[0] {
-                assert_eq!(req.headers.len(), 1);
-                assert_eq!(req.headers[0].0, "X-Active");
+                assert_eq!(req.headers.len(), 2);
+                assert_eq!(req.headers[0].key, "X-Active");
+                assert!(!req.headers[1].enabled);
             } else {
                 panic!("expected Request");
             }

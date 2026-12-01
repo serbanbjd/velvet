@@ -1,6 +1,6 @@
 use crate::components::kv_table::{KvField, KvTable};
 use crate::components::workbench::update_active;
-use crate::engine::models::Workspace;
+use crate::engine::models::{rows, Workspace};
 use crate::theme;
 use dioxus::prelude::*;
 
@@ -12,7 +12,7 @@ pub fn PathParams(path_params: Vec<(String, String)>) -> Element {
         div { class: "flex flex-col gap-3",
             div { class: theme::SECTION_LABEL, "Path variables" }
             KvTable {
-                rows: path_params,
+                rows: rows(path_params),
                 readonly_keys: true,
                 empty_note: "No path variables. Use {{{{name}}}} in the URL path to add one.",
                 on_edit: move |(i, field, value): (usize, KvField, String)| {

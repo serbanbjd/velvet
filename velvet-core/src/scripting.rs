@@ -32,8 +32,9 @@
 //! UI thread.
 
 use crate::models::{
-    build_url_with_params, split_url, sync_path_params, AppData, BodyType, CollectionItem,
-    EnvVariable, Environment, HttpMethod, RequestState, ResponseData, ScriptReport, TestResult,
+    build_url_with_params, enabled_pairs, params_from_url, split_url, sync_path_params, AppData,
+    BodyType, CollectionItem, EnvVariable, Environment, HttpMethod, KeyValue, RequestState,
+    ResponseData, ScriptReport, TestResult,
 };
 use crate::variables::{collection_variables, variables_of_mut, VarSource};
 use base64::Engine as _;
@@ -425,21 +426,47 @@ fn json_to_dynamic(text: &str, what: &str) -> Fallible<Dynamic> {
     rhai::serde::to_dynamic(json)
 }
 
-fn header_value(headers: &[(String, String)], name: &str) -> Dynamic {
+fn header_value<'a>(
+    headers: impl DoubleEndedIterator<Item = (&'a String, &'a String)>,
+    name: &str,
+) -> Dynamic {
     headers
-        .iter()
         .rev()
         .find(|(k, _)| k.trim().eq_ignore_ascii_case(name.trim()))
         .map(|(_, v)| Dynamic::from(v.clone()))
         .unwrap_or(Dynamic::UNIT)
 }
 
-fn header_map(headers: &[(String, String)]) -> Map {
+fn header_map<'a>(headers: impl Iterator<Item = (&'a String, &'a String)>) -> Map {
     headers
-        .iter()
         .filter(|(k, _)| !k.trim().is_empty())
         .map(|(k, v)| (k.trim().to_lowercase().into(), Dynamic::from(v.clone())))
         .collect()
+}
+
+/// The rows a script sees: the enabled ones, as `(key, value)`.
+fn on_rows(rows: &[KeyValue]) -> impl DoubleEndedIterator<Item = (&String, &String)> {
+    rows.iter()
+        .filter(|r| r.enabled)
+        .map(|r| (&r.key, &r.value))
+}
+
+/// Sets the first enabled row named `name` (per `same`) to `value` and
+/// drops the other enabled rows with that name, or adds a row. Disabled
+/// rows are left alone.
+fn set_row(rows: &mut Vec<KeyValue>, value: String, name: &str, same: impl Fn(&str) -> bool) {
+    match rows.iter().position(|r| r.enabled && same(&r.key)) {
+        Some(first) => {
+            rows[first].value = value;
+            let mut index = 0;
+            rows.retain(|r| {
+                let keep = index <= first || !r.enabled || !same(&r.key);
+                index += 1;
+                keep
+            });
+        }
+        None => rows.push(KeyValue::new(name, value)),
+    }
 }
 
 // ----------------------------------------------------------------- request
@@ -485,14 +512,14 @@ fn method_name(method: &HttpMethod) -> &'static str {
 
 /// Points the request at `url`, whose query becomes the params list.
 fn set_url(request: &mut RequestState, url: &str) {
-    request.params = split_url(url).1;
+    request.params = params_from_url(&request.params, split_url(url).1);
     request.url = url.to_string();
     request.path_params = sync_path_params(url, &request.path_params);
 }
 
-fn set_params(request: &mut RequestState, params: Vec<(String, String)>) {
+fn set_params(request: &mut RequestState, params: Vec<KeyValue>) {
     let base = split_url(&request.url).0;
-    request.url = build_url_with_params(&base, &params);
+    request.url = build_url_with_params(&base, &enabled_pairs(&params));
     request.params = params;
 }
 
@@ -538,10 +565,10 @@ fn register_request(engine: &mut Engine) {
             json_to_dynamic(&body, "The request body")
         })
         .register_get("headers", |r: &mut RequestApi| {
-            r.read(|q| header_map(&q.headers))
+            r.read(|q| header_map(on_rows(&q.headers)))
         })
         .register_fn("header", |r: &mut RequestApi, name: &str| {
-            r.read(|q| header_value(&q.headers, name))
+            r.read(|q| header_value(on_rows(&q.headers), name))
         })
         .register_fn(
             "set_header",
@@ -552,24 +579,9 @@ fn register_request(engine: &mut Engine) {
                     return fail("A header needs a name");
                 }
                 r.write(|q| {
-                    let mut matching = q
-                        .headers
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, (k, _))| k.trim().eq_ignore_ascii_case(&name))
-                        .map(|(i, _)| i);
-                    match matching.next() {
-                        Some(first) => {
-                            q.headers[first].1 = value;
-                            let mut index = 0;
-                            q.headers.retain(|(k, _)| {
-                                let keep = index <= first || !k.trim().eq_ignore_ascii_case(&name);
-                                index += 1;
-                                keep
-                            });
-                        }
-                        None => q.headers.push((name, value)),
-                    }
+                    set_row(&mut q.headers, value, &name, |k| {
+                        k.trim().eq_ignore_ascii_case(&name)
+                    });
                     Ok(())
                 })
             },
@@ -577,16 +589,15 @@ fn register_request(engine: &mut Engine) {
         .register_fn("remove_header", |r: &mut RequestApi, name: &str| {
             r.write(|q| {
                 q.headers
-                    .retain(|(k, _)| !k.trim().eq_ignore_ascii_case(name.trim()));
+                    .retain(|r| !r.enabled || !r.key.trim().eq_ignore_ascii_case(name.trim()));
                 Ok(())
             })
         })
         .register_fn("param", |r: &mut RequestApi, name: &str| {
             r.read(|q| {
-                q.params
-                    .iter()
+                on_rows(&q.params)
                     .rev()
-                    .find(|(k, _)| k == name)
+                    .find(|(k, _)| *k == name)
                     .map(|(_, v)| Dynamic::from(v.clone()))
                     .unwrap_or(Dynamic::UNIT)
             })
@@ -597,18 +608,7 @@ fn register_request(engine: &mut Engine) {
                 let value = to_text(&value)?;
                 r.write(|q| {
                     let mut params = q.params.clone();
-                    match params.iter().position(|(k, _)| k == name) {
-                        Some(i) => {
-                            params[i].1 = value;
-                            let mut index = 0;
-                            params.retain(|(k, _)| {
-                                let keep = index <= i || k != name;
-                                index += 1;
-                                keep
-                            });
-                        }
-                        None => params.push((name.to_string(), value)),
-                    }
+                    set_row(&mut params, value, name, |k| k == name);
                     set_params(q, params);
                     Ok(())
                 })
@@ -619,7 +619,7 @@ fn register_request(engine: &mut Engine) {
                 let params = q
                     .params
                     .iter()
-                    .filter(|(k, _)| k != name)
+                    .filter(|r| !r.enabled || r.key != name)
                     .cloned()
                     .collect();
                 set_params(q, params);
@@ -662,10 +662,10 @@ fn register_response(engine: &mut Engine) {
             json_to_dynamic(&body, "The response body")
         })
         .register_get("headers", |r: &mut ResponseApi| {
-            r.read(|s| header_map(&s.headers))
+            r.read(|s| header_map(s.headers.iter().map(|(k, v)| (k, v))))
         })
         .register_fn("header", |r: &mut ResponseApi, name: &str| {
-            r.read(|s| header_value(&s.headers, name))
+            r.read(|s| header_value(s.headers.iter().map(|(k, v)| (k, v)), name))
         });
 }
 
@@ -901,8 +901,8 @@ mod tests {
     fn request() -> RequestState {
         let mut request = RequestState::new(HttpMethod::GET);
         request.url = "https://api.test/items?page=1".into();
-        request.params = vec![("page".into(), "1".into())];
-        request.headers = vec![("Accept".into(), "application/json".into())];
+        request.params = vec![("page", "1").into()];
+        request.headers = vec![("Accept", "application/json").into()];
         request
     }
 
@@ -912,7 +912,7 @@ mod tests {
             status_text: "OK".into(),
             body: body.into(),
             time_ms: 42,
-            headers: vec![("x-request-id".into(), "abc".into())],
+            headers: vec![("x-request-id".to_string(), "abc".to_string())],
             ..ResponseData::default()
         }
     }
@@ -962,13 +962,10 @@ mod tests {
         let q = &run.request;
         assert_eq!(q.method, HttpMethod::POST);
         assert_eq!(q.url, "https://api.test/things?a=1&b=3");
+        assert_eq!(q.params, vec![("a", "1"), ("b", "3")]);
+        assert_eq!(q.headers[0], ("Accept", "text/plain"));
         assert_eq!(
-            q.params,
-            vec![("a".into(), "1".into()), ("b".into(), "3".into())]
-        );
-        assert_eq!(q.headers[0], ("Accept".into(), "text/plain".into()));
-        assert_eq!(
-            q.headers[1].1,
+            q.headers[1].value,
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
         assert_eq!(q.body.body_type, BodyType::Raw);
@@ -1124,8 +1121,8 @@ mod tests {
             Phase::PreRequest,
             &[
                 (
-                    "Collection pre-request script".into(),
-                    "throw \"stop\"".into(),
+                    "Collection pre-request script".to_string(),
+                    "throw \"stop\"".to_string(),
                 ),
                 ("Pre-request script".into(), r#"env.set("a", "1")"#.into()),
             ],
@@ -1165,13 +1162,19 @@ mod tests {
         assert_eq!(
             scripts_for(&app, Some(0), &saved, Phase::PreRequest),
             vec![
-                ("Collection pre-request script".into(), "print(0)".into()),
-                ("Pre-request script".into(), "print(1)".into()),
+                (
+                    "Collection pre-request script".to_string(),
+                    "print(0)".to_string()
+                ),
+                ("Pre-request script".to_string(), "print(1)".to_string()),
             ]
         );
         assert_eq!(
             scripts_for(&app, Some(0), &saved, Phase::PostResponse),
-            vec![("Collection post-response script".into(), "print(2)".into())]
+            vec![(
+                "Collection post-response script".to_string(),
+                "print(2)".to_string()
+            )]
         );
         assert_eq!(scripts_for(&app, None, &saved, Phase::PostResponse), vec![]);
     }

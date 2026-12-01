@@ -21,8 +21,8 @@
 use crate::format::parse_json_or_yaml;
 use crate::models::{
     sync_path_params, ApiKeyLocation, AuthConfig, AuthType, BodyType, CaptureSource,
-    ClientAuthMethod, CollectionItem, EnvVariable, Environment, HttpMethod, MultipartField,
-    RequestBody, RequestState, ResponseCapture,
+    ClientAuthMethod, CollectionItem, EnvVariable, Environment, HttpMethod, KeyValue,
+    MultipartField, RequestBody, RequestState, ResponseCapture,
 };
 use serde_json::Value;
 
@@ -64,7 +64,7 @@ pub(crate) fn convert(v: &Value) -> (CollectionItem, Vec<Environment>) {
     add_variables(&mut variables, &root["vars"]["req"]);
     let auth = auth_of(&root["auth"], "none").unwrap_or_default();
     let inherited = Inherited {
-        headers: enabled_pairs(&root["headers"]),
+        headers: crate::models::rows(enabled_pairs(&root["headers"])),
         auth: None,
     };
     let items = build_items(&v["items"], &inherited, &mut variables);
@@ -92,7 +92,7 @@ pub(crate) fn convert(v: &Value) -> (CollectionItem, Vec<Environment>) {
 #[derive(Clone)]
 struct Inherited {
     /// Collection and folder headers, outermost first.
-    headers: Vec<(String, String)>,
+    headers: Vec<KeyValue>,
     /// The nearest folder's own auth. `None` defers to the collection.
     auth: Option<AuthConfig>,
 }
@@ -122,7 +122,10 @@ fn build_items(
                 let root = &item["root"]["request"];
                 add_variables(vars, &root["vars"]["req"]);
                 let mut inner = inherited.clone();
-                merge_headers(&mut inner.headers, enabled_pairs(&root["headers"]));
+                merge_headers(
+                    &mut inner.headers,
+                    crate::models::rows(enabled_pairs(&root["headers"])),
+                );
                 if let Some(auth) = auth_of(&root["auth"], "inherit") {
                     inner.auth = Some(auth);
                 }
@@ -179,23 +182,27 @@ fn request(r: &Value, name: &str, graphql: bool, inherited: &Inherited) -> Reque
 
     let mut path_values = Vec::new();
     for p in r["params"].as_array().into_iter().flatten() {
-        if !is_enabled(p) {
-            continue;
-        }
         let Some(key) = p["name"].as_str().filter(|k| !k.is_empty()) else {
             continue;
         };
         let value = text(&p["value"]);
         if p["type"].as_str() == Some("path") {
-            path_values.push((key.to_string(), value));
+            if is_enabled(p) {
+                path_values.push((key.to_string(), value));
+            }
         } else {
-            req.params.push((key.to_string(), value));
+            req.params.push(KeyValue {
+                key: key.to_string(),
+                value,
+                enabled: is_enabled(p),
+                description: text(&p["description"]),
+            });
         }
     }
     req.path_params = sync_path_params(&req.url, &path_values);
 
     req.headers = inherited.headers.clone();
-    merge_headers(&mut req.headers, enabled_pairs(&r["headers"]));
+    merge_headers(&mut req.headers, all_rows(&r["headers"]));
 
     let (body, content_type) = body(&r["body"], graphql);
     req.body = body;
@@ -203,10 +210,10 @@ fn request(r: &Value, name: &str, graphql: bool, inherited: &Inherited) -> Reque
         let has = req
             .headers
             .iter()
-            .any(|(k, _)| k.eq_ignore_ascii_case("content-type"));
+            .any(|h| h.enabled && h.key.eq_ignore_ascii_case("content-type"));
         if !has {
             req.headers
-                .push(("Content-Type".to_string(), content_type.to_string()));
+                .push(KeyValue::new("Content-Type", content_type));
         }
     }
 
@@ -286,12 +293,32 @@ fn enabled_pairs(list: &Value) -> Vec<(String, String)> {
         .collect()
 }
 
-/// Adds `extra` to `headers`, replacing any header of the same name (any
-/// case), so a request's own header wins over its folder's.
-fn merge_headers(headers: &mut Vec<(String, String)>, extra: Vec<(String, String)>) {
-    for (name, value) in extra {
-        headers.retain(|(k, _)| !k.eq_ignore_ascii_case(&name));
-        headers.push((name, value));
+/// Every named row of a Bruno list, turned-off ones included.
+fn all_rows(list: &Value) -> Vec<KeyValue> {
+    list.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|p| {
+            let name = p["name"].as_str().filter(|n| !n.is_empty())?;
+            Some(KeyValue {
+                key: name.to_string(),
+                value: text(&p["value"]),
+                enabled: is_enabled(p),
+                description: text(&p["description"]),
+            })
+        })
+        .collect()
+}
+
+/// Adds `extra` to `headers`; an enabled one replaces any enabled header of
+/// the same name (any case), so a request's own header wins over its
+/// folder's.
+fn merge_headers(headers: &mut Vec<KeyValue>, extra: Vec<KeyValue>) {
+    for row in extra {
+        if row.enabled {
+            headers.retain(|h| !(h.enabled && h.key.eq_ignore_ascii_case(&row.key)));
+        }
+        headers.push(row);
     }
 }
 
@@ -359,15 +386,12 @@ fn body(b: &Value, graphql: bool) -> (RequestBody, Option<&'static str>) {
         }
         "formUrlEncoded" => {
             body.body_type = BodyType::UrlEncoded;
-            body.url_encoded_fields = enabled_pairs(&b["formUrlEncoded"]);
+            body.url_encoded_fields = all_rows(&b["formUrlEncoded"]);
             None
         }
         "multipartForm" => {
             body.body_type = BodyType::Multipart;
             for f in b["multipartForm"].as_array().into_iter().flatten() {
-                if !is_enabled(f) {
-                    continue;
-                }
                 let Some(key) = f["name"].as_str().filter(|k| !k.is_empty()) else {
                     continue;
                 };
@@ -381,6 +405,8 @@ fn body(b: &Value, graphql: bool) -> (RequestBody, Option<&'static str>) {
                     key: key.to_string(),
                     value,
                     is_file,
+                    enabled: is_enabled(f),
+                    description: text(&f["description"]),
                 });
             }
             None
@@ -661,14 +687,18 @@ mod tests {
         let login = request_of(&folder(&collection).1[0]);
         assert_eq!(login.method, HttpMethod::POST);
         assert_eq!(login.url, "{{baseUrl}}/login?remember=1");
-        assert_eq!(login.params, vec![("remember".into(), "1".into())]);
+        // A param that is turned off in Bruno comes in turned off.
+        assert_eq!(login.params[0], ("remember", "1"));
+        assert_eq!(login.params[1].key, "debug");
+        assert!(!login.params[1].enabled);
         assert_eq!(
-            login.headers,
+            crate::models::enabled_pairs(&login.headers),
             vec![
-                ("Accept".into(), "application/json".into()),
-                ("Content-Type".into(), "application/json".into()),
+                ("Accept".to_string(), "application/json".to_string()),
+                ("Content-Type".to_string(), "application/json".to_string()),
             ]
         );
+        assert!(login.headers.iter().any(|h| h.key == "X-Off" && !h.enabled));
         assert_eq!(login.body.body_type, BodyType::Raw);
         assert!(login.body.raw_content.contains("{{user}}"));
         assert_eq!(login.auth.auth_type, AuthType::None);
@@ -687,15 +717,15 @@ mod tests {
         let delete = request_of(&admin[0]);
         assert_eq!(delete.method, HttpMethod::DELETE);
         assert_eq!(delete.url, "{{baseUrl}}/users/{id}");
-        assert_eq!(delete.path_params, vec![("id".into(), "42".into())]);
+        assert_eq!(
+            delete.path_params,
+            vec![("id".to_string(), "42".to_string())]
+        );
         assert_eq!(delete.auth.auth_type, AuthType::Basic);
         assert_eq!(delete.auth.basic_username, "root");
         assert_eq!(
             delete.headers,
-            vec![
-                ("Accept".into(), "application/json".into()),
-                ("x-admin".into(), "override".into()),
-            ]
+            vec![("Accept", "application/json"), ("x-admin", "override"),]
         );
     }
 
@@ -748,7 +778,8 @@ mod tests {
         assert_eq!(body["variables"]["a"], 1);
         assert!(r
             .headers
-            .contains(&("Content-Type".into(), "application/json".into())));
+            .iter()
+            .any(|r| *r == ("Content-Type", "application/json")));
     }
 
     #[test]
@@ -787,14 +818,15 @@ mod tests {
         assert_eq!(upload.auth.cc_token_url, "http://x/token");
         assert_eq!(upload.auth.cc_client_auth, ClientAuthMethod::Body);
         assert_eq!(upload.body.body_type, BodyType::Multipart);
-        assert_eq!(upload.body.multipart_fields.len(), 2);
+        assert_eq!(upload.body.multipart_fields.len(), 3);
+        assert!(!upload.body.multipart_fields[2].enabled);
         assert!(upload.body.multipart_fields[1].is_file);
         assert_eq!(upload.body.multipart_fields[1].value, "/tmp/a.pdf");
 
         let form = request_of(&items[1]);
         assert_eq!(form.auth.auth_type, AuthType::ApiKey);
         assert_eq!(form.auth.api_key_in, ApiKeyLocation::Query);
-        assert_eq!(form.body.url_encoded_fields, vec![("a".into(), "1".into())]);
+        assert_eq!(form.body.url_encoded_fields, vec![("a", "1")]);
 
         let bin = request_of(&items[2]);
         assert_eq!(bin.body.body_type, BodyType::Binary);

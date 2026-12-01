@@ -653,14 +653,20 @@
   .grid-cols-\[12rem_1fr_5rem\] {
     grid-template-columns: 12rem 1fr 5rem;
   }
+  .grid-cols-\[36px_minmax\(0\,2fr\)_96px_minmax\(0\,3fr\)_minmax\(0\,2fr\)_40px\] {
+    grid-template-columns: 36px minmax(0,2fr) 96px minmax(0,3fr) minmax(0,2fr) 40px;
+  }
+  .grid-cols-\[36px_minmax\(0\,2fr\)_minmax\(0\,3fr\)_minmax\(0\,2fr\)\] {
+    grid-template-columns: 36px minmax(0,2fr) minmax(0,3fr) minmax(0,2fr);
+  }
+  .grid-cols-\[36px_minmax\(0\,2fr\)_minmax\(0\,3fr\)_minmax\(0\,2fr\)_40px\] {
+    grid-template-columns: 36px minmax(0,2fr) minmax(0,3fr) minmax(0,2fr) 40px;
+  }
   .grid-cols-\[44px_minmax\(0\,1\.1fr\)_minmax\(0\,1\.4fr\)_minmax\(0\,1\.4fr\)_minmax\(0\,1\.3fr\)_76px\] {
     grid-template-columns: 44px minmax(0,1.1fr) minmax(0,1.4fr) minmax(0,1.4fr) minmax(0,1.3fr) 76px;
   }
   .grid-cols-\[180px_minmax\(0\,1fr\)\] {
     grid-template-columns: 180px minmax(0,1fr);
-  }
-  .grid-cols-\[minmax\(0\,2fr\)_96px_minmax\(0\,3fr\)_40px\] {
-    grid-template-columns: minmax(0,2fr) 96px minmax(0,3fr) 40px;
   }
   .grid-cols-\[minmax\(0\,2fr\)_104px_minmax\(0\,3fr\)_minmax\(0\,2fr\)_40px\] {
     grid-template-columns: minmax(0,2fr) 104px minmax(0,3fr) minmax(0,2fr) 40px;
