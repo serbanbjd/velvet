@@ -1247,16 +1247,17 @@ pub(crate) fn normalize_request_url_params(mut request: RequestState) -> Request
     request
 }
 
-/// `text` from the params table, safe to put back in a URL's query: `&`,
-/// `#` and `+` (and `=` in a key) are escaped, so a decoded `a&b` stays one
-/// value. Other text, including `%XX` escapes typed in URL form, is kept.
+/// `text` from the params table, safe to put back in a URL's query: `&`
+/// and `#` (and `=` in a key) are escaped, so a decoded `a&b` stays one
+/// value. Other text is kept as it is, `+` and `%XX` included: the URL bar
+/// copies the URL's text back into the table, and sending treats a table
+/// `+` as a plus.
 fn escape_query_text(text: &str, is_key: bool) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
         match c {
             '&' => out.push_str("%26"),
             '#' => out.push_str("%23"),
-            '+' => out.push_str("%2B"),
             '=' if is_key => out.push_str("%3D"),
             c => out.push(c),
         }
@@ -1827,7 +1828,7 @@ mod tests {
     fn opening_an_imported_request_keeps_encoded_separators() {
         let req = crate::curl::parse_curl("curl 'https://x.dev/s?q=a%26b&k%2Bey=1'").unwrap();
         let opened = normalize_request_url_params(req);
-        assert_eq!(opened.url, "https://x.dev/s?q=a%26b&k%2Bey=1");
+        assert_eq!(opened.url, "https://x.dev/s?q=a%26b&k+ey=1");
         let (_, query) = crate::networking::url_and_query(&opened, None).unwrap();
         assert_eq!(
             query,
