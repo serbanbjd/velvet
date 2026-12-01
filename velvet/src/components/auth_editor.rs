@@ -35,6 +35,10 @@ pub fn AuthEditor(
     /// when logging in with the Authorization Code grant.
     #[props(default)]
     at: Option<Vec<usize>>,
+    /// Offer "No Auth". A sub-folder can't turn auth off (its requests
+    /// would still get the outer folder's), so it doesn't.
+    #[props(default = true)]
+    allow_none: bool,
     children: Element,
 ) -> Element {
     let edit = move |f: fn(&mut AuthConfig, String), value: String| {
@@ -73,7 +77,9 @@ pub fn AuthEditor(
                     if allow_inherit {
                         option { value: "Inherit", {auth_type_label(&AuthType::Inherit)} }
                     }
-                    option { value: "None", {auth_type_label(&AuthType::None)} }
+                    if allow_none {
+                        option { value: "None", {auth_type_label(&AuthType::None)} }
+                    }
                     option { value: "Bearer", {auth_type_label(&AuthType::Bearer)} }
                     option { value: "Basic", {auth_type_label(&AuthType::Basic)} }
                     option { value: "ApiKey", {auth_type_label(&AuthType::ApiKey)} }
