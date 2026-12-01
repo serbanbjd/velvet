@@ -5,7 +5,7 @@ use crate::icons::*;
 use crate::links::open_external;
 use dioxus::document::eval;
 use dioxus::prelude::*;
-use pulldown_cmark::{html, CowStr, Event, Options, Parser, Tag};
+use pulldown_cmark::{html, CowStr, Event, LinkType, Options, Parser, Tag};
 
 /// Markdown as HTML for the docs view. Raw HTML in the Markdown is shown as
 /// text rather than run, and links other than http(s) and mailto are
@@ -24,7 +24,9 @@ pub fn markdown_html(markdown: &str) -> String {
             id,
         }) => Event::Start(Tag::Link {
             link_type,
-            dest_url: if is_openable(&dest_url) {
+            // An email autolink (`<a@b.c>`) holds just the address; the
+            // writer adds `mailto:`.
+            dest_url: if link_type == LinkType::Email || is_openable(&dest_url) {
                 dest_url
             } else {
                 CowStr::Borrowed("")
@@ -160,6 +162,15 @@ pub fn DocsEditor(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn email_autolinks_keep_their_address() {
+        let html = markdown_html("Contact <support@example.com>");
+        assert!(
+            html.contains("href=\"mailto:support@example.com\""),
+            "{html}"
+        );
+    }
 
     #[test]
     fn renders_markdown() {
