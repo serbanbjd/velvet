@@ -142,8 +142,14 @@ pub fn parse_curl(command: &str) -> Result<RequestState, String> {
         // word.
         if word.len() > 2 && word.starts_with('-') && !word.starts_with("--") {
             let first = word[1..].chars().next().unwrap_or('-');
-            if first.is_ascii_alphabetic() && !SHORT_WITH_VALUE.contains(first) {
-                words.push_front(format!("-{}", &word[1 + first.len_utf8()..]));
+            if first.is_ascii_alphabetic() {
+                let rest = &word[1 + first.len_utf8()..];
+                if SHORT_WITH_VALUE.contains(first) {
+                    // `-XPOST`, `-Ffile=@a.png`: the rest is the value.
+                    words.push_front(rest.to_string());
+                } else {
+                    words.push_front(format!("-{rest}"));
+                }
                 words.push_front(format!("-{first}"));
                 continue;
             }
@@ -161,12 +167,6 @@ pub fn parse_curl(command: &str) -> Result<RequestState, String> {
                     .ok_or_else(|| format!("{name} needs a value")),
             }
         };
-        // Short options can carry their value attached: `-XPOST`, `-HAccept: x`.
-        let attached = |short: &str| -> Option<String> {
-            (word.len() > 2 && word.starts_with(short) && !word.starts_with("--"))
-                .then(|| word[short.len()..].to_string())
-        };
-
         match flag.as_str() {
             "-X" | "--request" => method = Some(value(&flag)?),
             "-H" | "--header" => {
@@ -232,20 +232,8 @@ pub fn parse_curl(command: &str) -> Result<RequestState, String> {
             _ if IGNORED_WITH_VALUE.contains(&flag.as_str()) => {
                 value(&flag)?;
             }
-            _ if flag.starts_with('-') && flag.len() > 1 => {
-                if let Some(m) = attached("-X") {
-                    method = Some(m);
-                } else if let Some(h) = attached("-H") {
-                    if let Some(header) = parse_header(&h) {
-                        headers.push(header);
-                    }
-                } else if let Some(d) = attached("-d") {
-                    add_data(d, true, &mut data, &mut data_file)?;
-                } else if let Some(u) = attached("-u") {
-                    user = Some(u);
-                }
-                // Anything else is a flag like -L, -k, -s, -v, --compressed.
-            }
+            // Anything else is a flag like -L, -k, -s, -v, --compressed.
+            _ if flag.starts_with('-') && flag.len() > 1 => {}
             _ => {
                 // A pasted command can lose its line breaks and leave an
                 // escaped space ("\ ") where a continuation was.
@@ -659,6 +647,22 @@ mod tests {
             ("accept".to_string(), "application/json".to_string())
         );
         assert_eq!(req.body.raw_content, r#"{"n":1}"#);
+    }
+
+    #[test]
+    fn reads_attached_values_of_every_short_option() {
+        let req = parse_curl("curl -sFfile=@a.png -Amy-agent -bsid=1 https://x.dev/up").unwrap();
+        assert_eq!(req.url, "https://x.dev/up");
+        assert_eq!(req.body.multipart_fields[0].key, "file");
+        assert_eq!(req.body.multipart_fields[0].value, "a.png");
+        assert!(req
+            .headers
+            .iter()
+            .any(|h| h.0 == "User-Agent" && h.1 == "my-agent"));
+        assert!(req
+            .headers
+            .iter()
+            .any(|h| h.0 == "Cookie" && h.1 == "sid=1"));
     }
 
     #[test]
