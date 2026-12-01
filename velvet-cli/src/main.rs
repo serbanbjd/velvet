@@ -866,10 +866,12 @@ fn run(cli: Cli) -> Result<i32> {
                     store.save()
                 }
             });
-            if let Some(file) = &junit {
+            // Written before the report, but a failure is told after it:
+            // the requests were sent, so their results are still shown.
+            let junit_written = junit.as_ref().map(|file| {
                 std::fs::write(file, engine::runner::junit_xml(&path, &steps))
-                    .with_context(|| format!("could not write {}", file.display()))?;
-            }
+                    .with_context(|| format!("could not write {}", file.display()))
+            });
             let failed = steps.iter().filter(|s| !s.passed()).count();
             let total_ms: u64 = steps.iter().map(|s| s.outcome.response.time_ms).sum();
             emit(
@@ -899,11 +901,16 @@ fn run(cli: Cli) -> Result<i32> {
                     )
                 },
             );
+            let mut code = if failed > 0 { 2 } else { 0 };
             if let Err(err) = saved {
                 eprintln!("warning: the run finished, but saving variables failed: {err:#}");
-                return Ok(1);
+                code = 1;
             }
-            return Ok(if failed > 0 { 2 } else { 0 });
+            if let Some(Err(err)) = junit_written {
+                eprintln!("warning: the run finished, but {err:#}");
+                code = 1;
+            }
+            return Ok(code);
         }
         Command::Env(cmd) => env_command(&mut store, ws_name.as_deref(), cmd, out)?,
         Command::Import {
