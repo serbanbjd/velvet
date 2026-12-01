@@ -759,6 +759,9 @@ pub struct RequestState {
     /// Rhai scripts run before sending and after the response arrives.
     #[serde(default, skip_serializing_if = "RequestScripts::is_empty")]
     pub scripts: RequestScripts,
+    /// Notes on the request, in Markdown (the Docs tab).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
     pub response: Option<ResponseData>,
     /// What the captures did on the last response, for the Capture tab.
     #[serde(skip)]
@@ -922,6 +925,7 @@ impl RequestState {
             auth: AuthConfig::inherit(),
             captures: Vec::new(),
             scripts: RequestScripts::default(),
+            description: String::new(),
             response: None,
             capture_results: Vec::new(),
             script_report: ScriptReport::default(),
@@ -1007,6 +1011,9 @@ pub enum CollectionItem {
         /// winning; a request's own header of the same name replaces them.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         headers: Vec<KeyValue>,
+        /// Notes on the collection or folder, in Markdown.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        description: String,
     },
     Request(String, RequestState),
 }
@@ -1023,6 +1030,8 @@ pub enum AppView {
     CollectionAuth,
     /// Scripts of the collection or folder at `Workspace::selected_folder`.
     CollectionScripts,
+    /// Docs of the collection or folder at `Workspace::selected_folder`.
+    CollectionDocs,
     /// The collection runner, for the folder at this index path (a
     /// collection is one index long).
     Runner(Vec<usize>),
@@ -1524,6 +1533,7 @@ mod tests {
             path: None,
             scripts: Default::default(),
             headers: Vec::new(),
+            description: String::new(),
         };
         let mut data = AppData {
             collections: vec![CollectionItem::Folder {
@@ -1535,6 +1545,7 @@ mod tests {
                 path: None,
                 scripts: Default::default(),
                 headers: Vec::new(),
+                description: String::new(),
             }],
             tabs: vec![Tab::new(1, get.clone(), None), Tab::new(2, get, None)],
             ..AppData::default()

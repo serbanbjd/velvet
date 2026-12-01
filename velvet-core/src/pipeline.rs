@@ -441,6 +441,7 @@ mod tests {
                 path: None,
                 scripts: Default::default(),
                 headers: Vec::new(),
+                description: String::new(),
             }],
             ..AppData::default()
         };
@@ -500,6 +501,7 @@ mod tests {
             path: None,
             scripts: Default::default(),
             headers: Vec::new(),
+            description: String::new(),
         };
         let before = AppData {
             collections: vec![folder(
@@ -594,6 +596,7 @@ mod tests {
             path: None,
             scripts: Default::default(),
             headers: Vec::new(),
+            description: String::new(),
         };
         let before = AppData {
             collections: vec![

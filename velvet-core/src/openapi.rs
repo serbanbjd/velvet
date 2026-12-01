@@ -43,6 +43,7 @@ impl FolderBuilder {
             path: None,
             scripts: Default::default(),
             headers: Vec::new(),
+            description: String::new(),
         }
     }
 }
@@ -90,6 +91,11 @@ pub fn parse_openapi(content: &str, source_url: Option<String>) -> Result<Collec
                 let mut request = RequestState::new(method.clone());
                 request.name = summary.clone();
                 request.url = format!("{{{{baseUrl}}}}{}", path);
+                request.description = op_details["description"]
+                    .as_str()
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
                 // An operation's own `security` overrides the document's; one
                 // that matches it (or has none) inherits the collection auth.
                 let own = if op_details.get("security").is_some() {

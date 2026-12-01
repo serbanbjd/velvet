@@ -250,6 +250,7 @@ fn parse(files: &Files, dir: &Path) -> anyhow::Result<CollectionItem> {
         path: Some(dir.to_string_lossy().into_owned()),
         scripts: collection.scripts,
         headers: pair_rows(collection.headers),
+        description: collection.docs,
     })
 }
 
@@ -317,6 +318,7 @@ fn parse_items(files: &Files, rel: &Path, order: &[String]) -> anyhow::Result<Ve
                 path: None,
                 scripts: folder.scripts,
                 headers: pair_rows(folder.headers),
+                description: folder.docs,
             });
         }
     }
@@ -471,6 +473,7 @@ fn render(collection: &CollectionItem) -> Files {
         auth,
         scripts,
         headers,
+        description,
         ..
     } = collection
     else {
@@ -484,6 +487,7 @@ fn render(collection: &CollectionItem) -> Files {
         auth: auth.clone(),
         headers: row_pairs(headers),
         scripts: scripts.clone(),
+        docs: description.clone(),
         order,
     };
     files.insert(PathBuf::from(COLLECTION_FILE), to_yaml(&file));
@@ -516,6 +520,7 @@ fn render_items(items: &[CollectionItem], rel: &Path, files: &mut Files) -> Vec<
                 auth,
                 headers,
                 scripts,
+                description,
                 ..
             } => {
                 let entry = unique_name(&taken, &file_stem(name), None);
@@ -528,6 +533,7 @@ fn render_items(items: &[CollectionItem], rel: &Path, files: &mut Files) -> Vec<
                     auth: auth.clone(),
                     headers: row_pairs(headers),
                     scripts: scripts.clone(),
+                    docs: description.clone(),
                     order: inner,
                 };
                 files.insert(path.join(FOLDER_FILE), to_yaml(&folder));
@@ -616,6 +622,7 @@ pub fn stub(collection: &CollectionItem) -> CollectionItem {
                 path: None,
                 scripts: Default::default(),
                 headers: Vec::new(),
+                description: String::new(),
             });
             if let CollectionItem::Folder {
                 path: stub_path, ..
@@ -677,6 +684,7 @@ fn local_values(folder: &CollectionItem) -> Option<CollectionItem> {
                     path: None,
                     scripts: Default::default(),
                     headers: Vec::new(),
+                    description: String::new(),
                 }),
         })
         .collect();
@@ -689,6 +697,7 @@ fn local_values(folder: &CollectionItem) -> Option<CollectionItem> {
         path: None,
         scripts: Default::default(),
         headers: Vec::new(),
+        description: String::new(),
     })
 }
 
@@ -911,6 +920,8 @@ struct CollectionFile {
     headers: Vec<Pair>,
     #[serde(default, skip_serializing_if = "RequestScripts::is_empty")]
     scripts: RequestScripts,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    docs: String,
     /// Request files and folders in the order the sidebar shows them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     order: Vec<String>,
@@ -928,6 +939,8 @@ struct FolderFile {
     headers: Vec<Pair>,
     #[serde(default, skip_serializing_if = "RequestScripts::is_empty")]
     scripts: RequestScripts,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    docs: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     order: Vec<String>,
 }
@@ -1040,6 +1053,9 @@ struct RequestFile {
     captures: Vec<ResponseCapture>,
     #[serde(default, skip_serializing_if = "RequestScripts::is_empty")]
     scripts: RequestScripts,
+    /// Notes in Markdown.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    docs: String,
 }
 
 impl RequestFile {
@@ -1056,6 +1072,7 @@ impl RequestFile {
             auth: request.auth.clone(),
             captures: request.captures.clone(),
             scripts: request.scripts.clone(),
+            docs: request.description.clone(),
         }
     }
 
@@ -1086,6 +1103,7 @@ impl RequestFile {
             script_report: Default::default(),
             is_loading: false,
             sent_at: None,
+            description: self.docs,
         }
     }
 }
@@ -1206,6 +1224,7 @@ mod tests {
                     path: None,
                     scripts: Default::default(),
                     headers: Vec::new(),
+                    description: String::new(),
                 },
                 request("A", "{{base}}/a"),
                 request("a", "{{base}}/b"),
@@ -1221,6 +1240,7 @@ mod tests {
             path: Some(dir.to_string_lossy().into_owned()),
             scripts: Default::default(),
             headers: Vec::new(),
+            description: String::new(),
         }
     }
 
@@ -1520,6 +1540,7 @@ auth:
             path: None,
             scripts: Default::default(),
             headers: Vec::new(),
+            description: String::new(),
         };
         for values in [["a", "b"], ["", "b"], ["a", ""]] {
             let mut original = collection(&dir);
@@ -1559,11 +1580,23 @@ auth:
                 headers.push(KeyValue::new("X-Team", "admin"));
                 scripts.pre_request = "log(\"admin\");".into();
             }
+            if let CollectionItem::Folder { description, .. } = &mut items[1] {
+                *description = "Admin-only **endpoints**.".into();
+            }
+            if let CollectionItem::Request(_, request) = &mut items[0] {
+                request.description = "# Get user\n\nReturns one user.".into();
+            }
         }
         let files = render(&original);
         let text =
             String::from_utf8(files[Path::new("Users - admin/folder.yaml")].clone()).unwrap();
         assert!(text.contains("X-Team"), "{text}");
+        assert!(text.contains("docs: Admin-only **endpoints**."), "{text}");
+        let request = String::from_utf8(files[Path::new("Get user.yaml")].clone()).unwrap();
+        assert!(
+            request.contains("docs: |-\n  # Get user\n\n  Returns one user."),
+            "{request}"
+        );
         assert!(!text.contains("local"), "{text}");
         let loaded = parse(&files, &dir).unwrap();
         // The folder variable's local value comes back from the stub.

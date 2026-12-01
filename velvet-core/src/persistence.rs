@@ -748,6 +748,7 @@ mod tests {
             path: Some(folder.to_string_lossy().into_owned()),
             scripts: Default::default(),
             headers: Vec::new(),
+            description: String::new(),
         };
         crate::collection_files::link(&folder, "My API").unwrap();
         let mut data = two_workspaces();
@@ -799,6 +800,7 @@ mod tests {
             path: Some(folder.to_string_lossy().into_owned()),
             scripts: Default::default(),
             headers: Vec::new(),
+            description: String::new(),
         }];
         // The other workspace has the same folder open too.
         data.other_workspaces[0].collections = data.collections.clone();
@@ -824,6 +826,7 @@ mod tests {
                     path,
                     scripts: Default::default(),
                     headers: Vec::new(),
+                    description: String::new(),
                 }
             }
             other => other,
@@ -892,6 +895,7 @@ mod tests {
             path: Some(folder.to_string_lossy().into_owned()),
             scripts: Default::default(),
             headers: Vec::new(),
+            description: String::new(),
         }];
         data.other_workspaces[0].collections = data.collections.clone();
         crate::collection_files::link(&folder, "My API").unwrap();

@@ -15,8 +15,10 @@
 //!   "set variable from response" captures;
 //! - environments, with secret variables marked secret.
 //!
-//! Scripts, tests, assertions and docs have no Velvet equivalent and are
-//! left out, as are gRPC and WebSocket requests.
+//! - docs, on the collection, folders and requests.
+//!
+//! Scripts, tests and assertions have no Velvet equivalent and are left
+//! out, as are gRPC and WebSocket requests.
 
 use crate::format::parse_json_or_yaml;
 use crate::models::{
@@ -84,6 +86,7 @@ pub(crate) fn convert(v: &Value) -> (CollectionItem, Vec<Environment>) {
             path: None,
             scripts: Default::default(),
             headers: Vec::new(),
+            description: docs_of(&v["root"]),
         },
         environments,
     )
@@ -144,6 +147,7 @@ fn build_items(
                     path: None,
                     scripts: Default::default(),
                     headers: Vec::new(),
+                    description: docs_of(&item["root"]),
                 });
             }
             Some(kind @ ("http-request" | "graphql-request")) => {
@@ -161,6 +165,18 @@ fn build_items(
         }
     }
     result
+}
+
+/// A collection or folder `root`'s docs. Exports keep them beside
+/// `request`; some versions put them inside it.
+fn docs_of(root: &Value) -> String {
+    let docs = text(&root["docs"]);
+    let docs = if docs.trim().is_empty() {
+        text(&root["request"]["docs"])
+    } else {
+        docs
+    };
+    docs.trim().to_string()
 }
 
 fn seq_of(v: &Value) -> Option<f64> {
@@ -224,6 +240,7 @@ fn request(r: &Value, name: &str, graphql: bool, inherited: &Inherited) -> Reque
         None => inherited.auth.clone().unwrap_or_else(AuthConfig::inherit),
     };
 
+    req.description = text(&r["docs"]).trim().to_string();
     req.captures = r["vars"]["res"]
         .as_array()
         .into_iter()
@@ -561,7 +578,8 @@ mod tests {
                   "headers": [{ "name": "X-Admin", "value": "yes", "enabled": true }],
                   "auth": { "mode": "basic", "basic": { "username": "root", "password": "{{adminPass}}" } },
                   "vars": { "req": [{ "name": "adminPath", "value": "/admin", "enabled": true }] }
-                }
+                },
+                "docs": "Admin only."
               },
               "items": [
                 {
@@ -593,6 +611,7 @@ mod tests {
                 "headers": [{ "name": "X-Off", "value": "1", "enabled": false }],
                 "auth": { "mode": "none" },
                 "body": { "mode": "json", "json": "{\n  \"user\": \"{{user}}\"\n}" },
+                "docs": "Logs in as **{{user}}**.\n",
                 "vars": {
                   "res": [
                     { "name": "token", "value": "res.body.data.token", "enabled": true },
@@ -689,6 +708,11 @@ mod tests {
         let login = request_of(&folder(&collection).1[0]);
         assert_eq!(login.method, HttpMethod::POST);
         assert_eq!(login.url, "{{baseUrl}}/login?remember=1");
+        assert_eq!(login.description, "Logs in as **{{user}}**.");
+        let CollectionItem::Folder { description, .. } = &folder(&collection).1[1] else {
+            panic!("expected the Admin folder");
+        };
+        assert_eq!(description, "Admin only.");
         // A param that is turned off in Bruno comes in turned off.
         assert_eq!(login.params[0], ("remember", "1"));
         assert_eq!(login.params[1].key, "debug");

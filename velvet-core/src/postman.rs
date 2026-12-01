@@ -56,6 +56,7 @@ pub fn parse_postman(content: &str) -> Result<CollectionItem, String> {
         path: None,
         scripts: Default::default(),
         headers: Vec::new(),
+        description: description_text(&v["info"]["description"]),
     })
 }
 
@@ -138,6 +139,7 @@ fn parse_items(items: &[Value]) -> Vec<CollectionItem> {
                 path: None,
                 scripts: Default::default(),
                 headers: Vec::new(),
+                description: description_text(&item["description"]),
             });
         } else if let Some(request_val) = item.get("request") {
             let request_name = item["name"].as_str().unwrap_or("Request").to_string();
@@ -162,6 +164,7 @@ fn parse_request(request_val: &Value, name: &str) -> Option<RequestState> {
 
     let mut req = RequestState::new(method);
     req.name = name.to_string();
+    req.description = description_text(&request_val["description"]);
 
     let url_val = &request_val["url"];
     req.url = if let Some(s) = url_val.as_str() {

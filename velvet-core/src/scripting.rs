@@ -1084,6 +1084,7 @@ mod tests {
             path: None,
             scripts: Default::default(),
             headers: Vec::new(),
+            description: String::new(),
         };
         app.collections = vec![folder(
             "API",
@@ -1249,6 +1250,7 @@ mod tests {
                     post_response: "print(2)".into(),
                 },
                 headers: Vec::new(),
+                description: String::new(),
             }],
             ..AppData::default()
         };

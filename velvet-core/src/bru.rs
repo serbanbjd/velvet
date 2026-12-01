@@ -430,6 +430,11 @@ fn request_item(blocks: &[(String, Block)], file_stem: &str, root: &Path) -> Val
         }),
     );
 
+    request.insert(
+        "docs".into(),
+        json!(text_of(blocks, "docs").unwrap_or_default()),
+    );
+
     let mut item = json!({
         "type": match kind.as_str() {
             "http" => "http-request",
@@ -458,7 +463,8 @@ fn folder_root(blocks: &[(String, Block)]) -> Value {
             "headers": pair_list(&dict(blocks, "headers")),
             "auth": auth,
             "vars": { "req": var_list(&dict(blocks, "vars:pre-request")) },
-        }
+        },
+        "docs": text_of(blocks, "docs").unwrap_or_default(),
     })
 }
 
@@ -660,6 +666,12 @@ get {
 params:path {
   id: 7
 }
+
+docs {
+  Returns one user.
+
+  - `id`: the user's id
+}
 "#;
 
     const FOLDER: &str = r#"meta {
@@ -673,6 +685,10 @@ auth {
 
 auth:bearer {
   token: {{userToken}}
+}
+
+docs {
+  Users and their roles.
 }
 "#;
 
@@ -692,6 +708,10 @@ auth:apikey {
 
 vars:pre-request {
   user: ada
+}
+
+docs {
+  The **Shop** API.
 }
 "#;
 
@@ -811,6 +831,10 @@ vars:secret [
             panic!("expected a folder");
         };
         assert_eq!(name, "Shop");
+        let CollectionItem::Folder { description, .. } = &collection else {
+            unreachable!()
+        };
+        assert_eq!(description, "The **Shop** API.");
         assert_eq!(auth.auth_type, AuthType::ApiKey);
         assert_eq!(auth.api_key_name, "X-API-Key");
         assert_eq!(variables[0].key, "user");
@@ -833,6 +857,14 @@ vars:secret [
         assert_eq!(get.auth.auth_type, AuthType::Bearer);
         assert_eq!(get.auth.bearer_token, "{{userToken}}");
         assert_eq!(get.headers, vec![("Accept", "application/json")]);
+        assert_eq!(
+            get.description,
+            "Returns one user.\n\n- `id`: the user's id"
+        );
+        let CollectionItem::Folder { description, .. } = &items[0] else {
+            unreachable!()
+        };
+        assert_eq!(description, "Users and their roles.");
 
         let login = request_of(&items[1]);
         assert_eq!(login.name, "Log in");

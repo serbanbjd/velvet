@@ -445,6 +445,8 @@ fn App() -> Element {
                     CollectionAuth {}
                 } else if active_view == AppView::CollectionScripts {
                     CollectionScripts {}
+                } else if active_view == AppView::CollectionDocs {
+                    components::collection_docs::CollectionDocs {}
                 } else if matches!(active_view, AppView::Runner(_)) {
                     components::collection_runner::CollectionRunner {}
                 }

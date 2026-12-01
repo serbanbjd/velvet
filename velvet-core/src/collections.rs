@@ -425,12 +425,14 @@ pub fn replace_collection(
         auth: &mut crate::models::AuthConfig,
         scripts: &mut crate::models::RequestScripts,
         headers: &mut Vec<crate::models::KeyValue>,
+        description: &mut String,
     ) {
         let CollectionItem::Folder {
             variables: old_vars,
             auth: old_auth,
             scripts: old_scripts,
             headers: old_headers,
+            description: old_description,
             ..
         } = previous
         else {
@@ -448,6 +450,9 @@ pub fn replace_collection(
         }
         scripts.clone_from(old_scripts);
         headers.clone_from(old_headers);
+        if description.is_empty() {
+            description.clone_from(old_description);
+        }
     }
     fn carry(old: &[CollectionItem], new: &mut [CollectionItem]) {
         for item in new {
@@ -467,13 +472,14 @@ pub fn replace_collection(
                     auth,
                     scripts,
                     headers,
+                    description,
                     ..
                 } => {
                     if let Some(previous) = old
                         .iter()
                         .find(|o| matches!(o, CollectionItem::Folder { name: n, .. } if n == name))
                     {
-                        keep_settings(previous, variables, auth, scripts, headers);
+                        keep_settings(previous, variables, auth, scripts, headers, description);
                         if let CollectionItem::Folder {
                             items: previous, ..
                         } = previous
@@ -503,11 +509,12 @@ pub fn replace_collection(
             auth,
             scripts,
             headers,
+            description,
             ..
         },
     ) = (&*slot, &mut collection)
     {
-        keep_settings(slot, variables, auth, scripts, headers);
+        keep_settings(slot, variables, auth, scripts, headers, description);
         carry(previous, next);
         // A collection kept in a folder stays there.
         path.clone_from(linked);
@@ -592,6 +599,7 @@ mod tests {
             path: None,
             scripts: Default::default(),
             headers: Vec::new(),
+            description: String::new(),
         }
     }
 

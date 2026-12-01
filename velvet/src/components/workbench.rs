@@ -1,6 +1,7 @@
 use crate::components::auth_editor::{AuthEdit, AuthEditor};
 use crate::components::body_editor::BodyEditor;
 use crate::components::capture_editor::CaptureEditor;
+use crate::components::docs_editor::DocsEditor;
 use crate::components::empty_state::EmptyState;
 use crate::components::headers_editor::HeadersEditor;
 use crate::components::inherited_auth_note::InheritedAuthNote;
@@ -102,8 +103,8 @@ document.addEventListener('mousedown', down, true);
 #[derive(Clone, Copy)]
 pub struct RunningSends(pub Signal<std::collections::HashMap<usize, Task>>);
 
-const SUB_TABS: [&str; 7] = [
-    "Params", "Path", "Auth", "Headers", "Body", "Capture", "Scripts",
+const SUB_TABS: [&str; 8] = [
+    "Params", "Path", "Auth", "Headers", "Body", "Capture", "Scripts", "Docs",
 ];
 
 #[component]
@@ -316,6 +317,7 @@ pub fn Workbench() -> Element {
     let header_count = tab.request.headers.iter().filter(|h| h.enabled).count();
     let capture_count = tab.request.captures.len();
     let has_scripts = !tab.request.scripts.is_empty();
+    let has_docs = !tab.request.description.trim().is_empty();
     let effective_auth = request_auth(&app_data.read(), at.as_deref(), &tab.request.auth);
     let has_auth = effective_auth.auth_type != AuthType::None;
     let has_body = tab.request.body.body_type != BodyType::None;
@@ -376,6 +378,7 @@ pub fn Workbench() -> Element {
                             "Auth" => has_auth,
                             "Body" => has_body,
                             "Scripts" => has_scripts,
+                            "Docs" => has_docs,
                             _ => false,
                         };
                         rsx! {
@@ -489,6 +492,15 @@ pub fn Workbench() -> Element {
                                     }
                                 }),
                             }
+                        }
+                    },
+                    "Docs" => rsx! {
+                        DocsEditor {
+                            key: "{tab_id}",
+                            id: "request-{tab_id}",
+                            text: tab.request.description.clone(),
+                            placeholder: "Describe this request in Markdown: what it does, its parameters, example responses.",
+                            on_change: move |text: String| update_active(workspace, |t| t.request.description = text),
                         }
                     },
                     "Body" => rsx! {

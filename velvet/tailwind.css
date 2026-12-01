@@ -75,3 +75,59 @@
         accent-color: var(--color-accent);
     }
 }
+
+/* Rendered Markdown docs (requests and folders). */
+@layer components {
+    .velvet-docs {
+        color: #cbd5e1;
+        font-size: 0.875rem;
+        line-height: 1.65;
+        overflow-wrap: anywhere;
+    }
+    .velvet-docs > :first-child { margin-top: 0; }
+    .velvet-docs > :last-child { margin-bottom: 0; }
+    .velvet-docs h1, .velvet-docs h2, .velvet-docs h3,
+    .velvet-docs h4, .velvet-docs h5, .velvet-docs h6 {
+        color: #f1f5f9;
+        font-weight: 700;
+        line-height: 1.3;
+        margin: 1.4em 0 0.5em;
+    }
+    .velvet-docs h1 { font-size: 1.4rem; }
+    .velvet-docs h2 { font-size: 1.2rem; }
+    .velvet-docs h3 { font-size: 1.05rem; }
+    .velvet-docs p, .velvet-docs ul, .velvet-docs ol,
+    .velvet-docs pre, .velvet-docs blockquote, .velvet-docs table { margin: 0.75em 0; }
+    .velvet-docs ul { list-style: disc; padding-left: 1.5em; }
+    .velvet-docs ol { list-style: decimal; padding-left: 1.5em; }
+    .velvet-docs li { margin: 0.2em 0; }
+    .velvet-docs a { color: var(--color-accent-ink); text-decoration: underline; cursor: pointer; }
+    .velvet-docs strong { color: #f1f5f9; }
+    .velvet-docs code {
+        font-family: var(--font-mono);
+        font-size: 0.8em;
+        background: var(--color-raised);
+        border: 1px solid var(--color-edge);
+        border-radius: 4px;
+        padding: 0.1em 0.35em;
+    }
+    .velvet-docs pre {
+        background: var(--color-canvas);
+        border: 1px solid var(--color-edge);
+        border-radius: 8px;
+        padding: 0.75em 1em;
+        overflow-x: auto;
+    }
+    .velvet-docs pre code { background: none; border: 0; padding: 0; font-size: 0.8rem; }
+    .velvet-docs blockquote {
+        border-left: 3px solid var(--color-edge);
+        padding-left: 1em;
+        color: #94a3b8;
+    }
+    .velvet-docs hr { border: 0; border-top: 1px solid var(--color-edge); margin: 1.5em 0; }
+    .velvet-docs table { border-collapse: collapse; display: block; overflow-x: auto; }
+    .velvet-docs th, .velvet-docs td { border: 1px solid var(--color-edge); padding: 0.35em 0.75em; text-align: left; }
+    .velvet-docs th { background: var(--color-raised); color: #f1f5f9; }
+    .velvet-docs img { max-width: 100%; border-radius: 6px; }
+    .velvet-docs input[type="checkbox"] { margin-right: 0.4em; }
+}

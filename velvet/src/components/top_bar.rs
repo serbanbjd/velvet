@@ -48,6 +48,11 @@ pub fn TopBar() -> Element {
             trail.extend(selected_folder_trail.clone());
             (trail, Some("Scripts".to_string()))
         }
+        AppView::CollectionDocs => {
+            let mut trail = vec!["Collections".to_string()];
+            trail.extend(selected_folder_trail.clone());
+            (trail, Some("Docs".to_string()))
+        }
         AppView::Runner(ref folder) => {
             let mut trail = vec!["Collections".to_string()];
             if let Some(path) =
