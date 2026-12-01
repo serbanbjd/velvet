@@ -1210,6 +1210,17 @@ fn execute(
         }
         Ok(())
     })?;
+    // Replacing a saved request keeps its id: run as that request.
+    if let Some(path) = save_as {
+        let data = data.borrow();
+        if let Some(at) = tree::find_request(&data.collections, path)? {
+            if let Some(engine::models::CollectionItem::Request(_, saved)) =
+                collections::item_at(&data.collections, &at)
+            {
+                request.id = saved.id.clone();
+            }
+        }
+    }
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
