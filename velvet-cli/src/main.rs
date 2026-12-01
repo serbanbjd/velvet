@@ -1379,7 +1379,18 @@ fn prepare_run(
             let (k, v) = var
                 .split_once('=')
                 .ok_or_else(|| anyhow!("--var '{}' must look like key=value", var))?;
-            active.variables.push(EnvVariable::new(k.trim(), v));
+            // Set in place when the environment has it, so a capture into
+            // it is saved onto that variable rather than as a new one.
+            let key = k.trim();
+            match active
+                .variables
+                .iter_mut()
+                .rev()
+                .find(|var| var.enabled && var.key == key)
+            {
+                Some(existing) => existing.current_value = v.to_string(),
+                None => active.variables.push(EnvVariable::new(key, v)),
+            }
         }
     }
     // Same proxy and certificates as the app. The CLI keeps no cookies.
