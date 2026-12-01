@@ -321,6 +321,31 @@ pub fn move_item(
     append_to_folder(items, &to_folder, item).ok_or(MoveError::InvalidPath)
 }
 
+/// Where the item at index path `path` is after the item at `from` moved
+/// to `to` (what [`move_item_to`] returned), so a page showing a folder
+/// keeps showing it.
+pub fn path_after_move(path: &[usize], from: &[usize], to: &[usize]) -> Vec<usize> {
+    if path.starts_with(from) {
+        let mut moved = to.to_vec();
+        moved.extend_from_slice(&path[from.len()..]);
+        return moved;
+    }
+    let mut path = path.to_vec();
+    // Taken out of its folder: later siblings (and what's in them) move up.
+    if let Some((&gone, parent)) = from.split_last() {
+        if path.len() > parent.len() && path.starts_with(parent) && path[parent.len()] > gone {
+            path[parent.len()] -= 1;
+        }
+    }
+    // Put in its new place: what was there and after it moves down.
+    if let Some((&at, parent)) = to.split_last() {
+        if path.len() > parent.len() && path.starts_with(parent) && path[parent.len()] >= at {
+            path[parent.len()] += 1;
+        }
+    }
+    path
+}
+
 /// Moves the item at `from` into the folder at `to_folder` (empty = top
 /// level), at `index` among that folder's items as they are before the
 /// move: what dragging an item to a place in the sidebar does. Returns the
@@ -979,6 +1004,47 @@ mod tests {
                 assert_eq!(variables[0].key, "id");
             }
             _ => unreachable!(),
+        }
+    }
+
+    #[test]
+    fn paths_follow_a_move() {
+        // Collection 1 moved above collection 0.
+        assert_eq!(path_after_move(&[0], &[1], &[0]), vec![1]);
+        assert_eq!(path_after_move(&[1, 2], &[1], &[0]), vec![0, 2]);
+        // A folder moved from collection 0 into collection 1.
+        assert_eq!(path_after_move(&[0, 3], &[0, 1], &[1, 0]), vec![0, 2]);
+        assert_eq!(path_after_move(&[1, 0], &[0, 1], &[1, 0]), vec![1, 1]);
+        assert_eq!(path_after_move(&[0, 1, 4], &[0, 1], &[1, 0]), vec![1, 0, 4]);
+        assert_eq!(path_after_move(&[2], &[0, 1], &[1, 0]), vec![2]);
+    }
+
+    #[test]
+    fn path_after_move_matches_move_item_to() {
+        let mut items = vec![
+            folder(
+                "A",
+                vec![req("a1"), folder("F", vec![req("f1")]), req("a2")],
+            ),
+            folder("B", vec![req("b1")]),
+        ];
+        let name_at = |items: &[CollectionItem], path: &[usize]| match item_at(items, path) {
+            Some(CollectionItem::Folder { name, .. }) => name.clone(),
+            Some(CollectionItem::Request(name, _)) => name.clone(),
+            None => String::new(),
+        };
+        let watched = [
+            vec![0],
+            vec![0, 1],
+            vec![0, 1, 0],
+            vec![0, 2],
+            vec![1],
+            vec![1, 0],
+        ];
+        let names: Vec<String> = watched.iter().map(|p| name_at(&items, p)).collect();
+        let to = move_item_to(&mut items, &[0, 1], &[1], 0).unwrap();
+        for (path, name) in watched.iter().zip(names) {
+            assert_eq!(name_at(&items, &path_after_move(path, &[0, 1], &to)), name);
         }
     }
 }

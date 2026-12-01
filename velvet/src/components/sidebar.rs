@@ -17,6 +17,7 @@ pub fn Sidebar(on_resize: EventHandler<MouseEvent>) -> Element {
     let mut app_data = use_context::<Signal<AppData>>();
     let collections = app_data.read().collections.clone();
     let mut workspace = use_context::<Signal<Workspace>>();
+    let runner = use_context::<crate::components::collection_runner::RunnerState>();
     let mut expanded_collections: Signal<std::collections::HashSet<String>> =
         use_signal(std::collections::HashSet::new);
     let mut is_creating_collection = use_signal(|| false);
@@ -363,6 +364,22 @@ pub fn Sidebar(on_resize: EventHandler<MouseEvent>) -> Element {
                                             use crate::components::collection_tree::{
                                                 folder_state_key, rekey_after_move,
                                             };
+                                            use crate::engine::collections::path_after_move;
+                                            // Pages open on a folder keep showing it.
+                                            {
+                                                let mut ws = workspace.write();
+                                                if let Some(path) = ws.selected_folder.as_mut() {
+                                                    *path = path_after_move(path, &from, &new_path);
+                                                }
+                                                if let AppView::Runner(path) = &mut ws.active_view {
+                                                    *path = path_after_move(path, &from, &new_path);
+                                                }
+                                            }
+                                            let mut run_folder = runner.folder;
+                                            if !run_folder.read().is_empty() {
+                                                let moved = path_after_move(&run_folder.read(), &from, &new_path);
+                                                run_folder.set(moved);
+                                            }
                                             let data = app_data.read();
                                             let mut open = expanded_collections.write();
                                             rekey_after_move(&mut open, &before, &data.collections);
