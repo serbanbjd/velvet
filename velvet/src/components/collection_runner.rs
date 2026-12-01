@@ -31,6 +31,15 @@ impl RunnerState {
             task: Signal::new(None),
         }
     }
+
+    /// Stops the run in progress, if any.
+    pub fn stop(&self) {
+        let mut task = self.task;
+        let running = task.write().take();
+        if let Some(handle) = running {
+            handle.cancel();
+        }
+    }
 }
 
 /// The collection runner page (sidebar folder menu → Run): sends every
