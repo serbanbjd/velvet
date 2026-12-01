@@ -1459,9 +1459,11 @@ fn print_response(
             value["captures"] = json!(outcome
                 .capture_results
                 .iter()
+                // Captured values are left out: they may be secrets or come
+                // from headers the output doesn't show.
                 .map(|c| match &c.value {
-                    Ok(v) => json!({ "variable": c.variable, "value": v }),
-                    Err(e) => json!({ "variable": c.variable, "error": e }),
+                    Ok(_) => json!({ "variable": c.variable, "ok": true }),
+                    Err(e) => json!({ "variable": c.variable, "ok": false, "error": e }),
                 })
                 .collect::<Vec<_>>());
         }
