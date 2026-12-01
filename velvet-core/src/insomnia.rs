@@ -511,8 +511,15 @@ fn parse_body(body_val: &Value) -> RequestBody {
         // Insomnia keeps a GraphQL body as `{"query": ..., "variables": {...}}`.
         "application/graphql" => {
             let text = body_val["text"].as_str().unwrap_or("");
-            match serde_json::from_str::<Value>(text) {
-                Ok(json) => {
+            // A body that picks one of several operations by name stays raw
+            // JSON, since a GraphQL body has no operation name.
+            let parsed = serde_json::from_str::<Value>(text).ok().filter(|json| {
+                json["operationName"]
+                    .as_str()
+                    .is_none_or(|name| name.is_empty())
+            });
+            match parsed {
+                Some(json) => {
                     body.body_type = BodyType::GraphQL;
                     body.graphql_query = json["query"].as_str().unwrap_or("").to_string();
                     body.graphql_variables = match &json["variables"] {
@@ -521,7 +528,7 @@ fn parse_body(body_val: &Value) -> RequestBody {
                         other => serde_json::to_string_pretty(other).unwrap_or_default(),
                     };
                 }
-                Err(_) => {
+                None => {
                     body.body_type = BodyType::Raw;
                     body.raw_content = text.to_string();
                 }
@@ -577,6 +584,22 @@ fn parse_body(body_val: &Value) -> RequestBody {
 mod tests {
     use super::*;
     use crate::models::{BodyType, CollectionItem};
+
+    #[test]
+    fn a_graphql_body_with_an_operation_name_stays_raw() {
+        let body = parse_body(&serde_json::json!({
+            "mimeType": "application/graphql",
+            "text": r#"{"query":"query A { a } query B { b }","operationName":"B"}"#,
+        }));
+        assert_eq!(body.body_type, BodyType::Raw);
+        assert!(body.raw_content.contains("\"operationName\":\"B\""));
+        let body = parse_body(&serde_json::json!({
+            "mimeType": "application/graphql",
+            "text": r#"{"query":"{ a }","operationName":""}"#,
+        }));
+        assert_eq!(body.body_type, BodyType::GraphQL);
+        assert_eq!(body.graphql_query, "{ a }");
+    }
 
     #[test]
     fn rewrite_template_refs_converts_known_var_to_double_brace() {
