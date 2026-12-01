@@ -15,7 +15,9 @@
 //!
 //! Set `VELVET_KEYCHAIN=off` to keep secrets in the file (tests use this).
 
-use crate::models::{AppData, AuthConfig, CollectionItem, Environment, RequestState, Tab};
+use crate::models::{
+    AppData, AuthConfig, CollectionItem, EnvVariable, Environment, RequestState, Tab,
+};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, OnceLock};
 
@@ -398,6 +400,7 @@ pub fn for_each_secret(data: &mut AppData, f: &mut dyn FnMut(&mut String)) {
     workspace_secrets(
         &mut data.collections,
         &mut data.environments,
+        &mut data.globals,
         &mut data.history,
         &mut data.tabs,
         f,
@@ -406,6 +409,7 @@ pub fn for_each_secret(data: &mut AppData, f: &mut dyn FnMut(&mut String)) {
         workspace_secrets(
             &mut other.collections,
             &mut other.environments,
+            &mut other.globals,
             &mut other.history,
             &mut other.tabs,
             f,
@@ -416,16 +420,19 @@ pub fn for_each_secret(data: &mut AppData, f: &mut dyn FnMut(&mut String)) {
 fn workspace_secrets(
     collections: &mut [CollectionItem],
     environments: &mut [Environment],
+    globals: &mut [EnvVariable],
     history: &mut [RequestState],
     tabs: &mut [Tab],
     f: &mut dyn FnMut(&mut String),
 ) {
     collection_secrets(collections, f);
-    for env in environments {
-        for var in env.variables.iter_mut().filter(|v| v.secret) {
-            f(&mut var.initial_value);
-            f(&mut var.current_value);
-        }
+    let variables = environments
+        .iter_mut()
+        .flat_map(|env| env.variables.iter_mut())
+        .chain(globals.iter_mut());
+    for var in variables.filter(|v| v.secret) {
+        f(&mut var.initial_value);
+        f(&mut var.current_value);
     }
     for request in history {
         auth_secrets(&mut request.auth, f);
@@ -595,6 +602,8 @@ mod tests {
         let mut secret = EnvVariable::new("password", "hunter2");
         secret.secret = true;
         env.variables = vec![EnvVariable::new("baseUrl", "https://x"), secret];
+        let mut global = EnvVariable::new("apiToken", "g-secret");
+        global.secret = true;
         AppData {
             collections: vec![CollectionItem::Folder {
                 name: "C".into(),
@@ -612,6 +621,7 @@ mod tests {
                 description: String::new(),
             }],
             environments: vec![env],
+            globals: vec![global],
             tabs: vec![Tab::new(1, request, None)],
             ..AppData::default()
         }
@@ -626,11 +636,12 @@ mod tests {
         let json = serde_json::to_string(&sealed).unwrap();
         assert!(!json.contains("tok-123"));
         assert!(!json.contains("hunter2"));
+        assert!(!json.contains("g-secret"));
         // Not secret, or only a variable: left as they are.
         assert!(json.contains("https://x"));
         assert!(json.contains("{{token}}"));
         // The same token in the request and its tab is stored once.
-        assert_eq!(store.len(), 2);
+        assert_eq!(store.len(), 3);
         assert_eq!(vault.status(), Status::Keychain { missing: 0 });
 
         // A fresh vault (next launch) reads the values back.
@@ -651,9 +662,9 @@ mod tests {
         data.environments[0].variables[1].initial_value = "changed".into();
         vault.seal(&data);
         // The old entry stays until the data that dropped it is written.
-        assert_eq!(store.len(), 3);
+        assert_eq!(store.len(), 4);
         vault.release_unused();
-        assert_eq!(store.len(), 2);
+        assert_eq!(store.len(), 3);
         assert!(!store.0.lock().unwrap().values().any(|v| v == "hunter2"));
     }
 

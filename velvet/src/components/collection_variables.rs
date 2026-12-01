@@ -22,6 +22,24 @@ pub fn CollectionVariables() -> Element {
             }) => Some((name.clone(), variables.clone())),
             _ => None,
         });
+    // A collection kept as a folder can have a .env file beside it.
+    let dotenv_dir = path.as_ref().filter(|p| p.len() == 1).and_then(|p| {
+        match app_data.read().collections.get(p[0]) {
+            Some(CollectionItem::Folder {
+                path: Some(dir), ..
+            }) => Some(dir.clone()),
+            _ => None,
+        }
+    });
+    let dotenv_names: Vec<String> = dotenv_dir
+        .as_deref()
+        .map(|dir| {
+            crate::engine::dotenv::variables(std::path::Path::new(dir))
+                .into_iter()
+                .map(|v| v.key)
+                .collect()
+        })
+        .unwrap_or_default();
     let (Some(path), Some((name, variables))) = (path, folder) else {
         return rsx! {
             div { class: "flex-1 flex items-center justify-center text-slate-500", "Pick a collection from the sidebar" }
@@ -72,6 +90,26 @@ pub fn CollectionVariables() -> Element {
                 }
 
                 VariableTable { key: "folder-{path:?}", source: VarSource::Collection(path.clone()) }
+
+                if let Some(dir) = dotenv_dir {
+                    div { class: "mt-4 flex items-start gap-2 rounded-lg border border-edge bg-panel px-4 py-3 text-sm text-slate-400",
+                        Info { size: 16, class: "shrink-0 mt-0.5" }
+                        div { class: "flex flex-col gap-1 min-w-0",
+                            span {
+                                "Values in "
+                                span { class: "font-mono text-slate-300 break-all", "{dir}/.env" }
+                                " (kept out of git) are available as "
+                                code { class: "font-mono text-accent-ink", "{{{{process.env.NAME}}}}" }
+                                "."
+                            }
+                            if dotenv_names.is_empty() {
+                                span { class: "text-xs text-slate-500", "There's no .env file there yet." }
+                            } else {
+                                span { class: "font-mono text-xs text-slate-300 break-all", "{dotenv_names.join(\", \")}" }
+                            }
+                        }
+                    }
+                }
 
                 if !overridden.is_empty() {
                     div { class: "mt-4 flex items-start gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-sm text-amber-200",

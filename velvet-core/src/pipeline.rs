@@ -169,6 +169,8 @@ pub enum VarOwner {
     /// A collection or a folder in it, by the names on its path: the
     /// collection's first.
     Collection(Vec<String>),
+    /// The workspace's global variables.
+    Globals,
 }
 
 /// A variable whose current value changed.
@@ -223,6 +225,7 @@ fn var_lists(app: &AppData) -> Vec<(VarOwner, &Vec<EnvVariable>)> {
         .map(|e| (VarOwner::Environment(e.name.clone()), &e.variables))
         .collect();
     walk(&app.collections, &mut Vec::new(), &mut lists);
+    lists.push((VarOwner::Globals, &app.globals));
     lists
 }
 
@@ -340,6 +343,7 @@ pub fn apply_variable_edits(app: &mut AppData, edits: &[VarEdit]) {
             VarOwner::Collection(path) => folder_vars_mut(&mut app.collections, path)
                 .into_iter()
                 .nth(edit.owner_nth),
+            VarOwner::Globals => Some(&mut app.globals),
         };
         let Some(vars) = vars else { continue };
         match vars.iter_mut().filter(|v| v.key == edit.key).nth(edit.nth) {

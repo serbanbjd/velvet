@@ -1,9 +1,11 @@
 //! Which `{{variables}}` a request can see, and where each one is defined.
 //!
-//! A request saved in a collection sees that collection's variables plus the
-//! active environment's; the environment wins when both define a name
-//! (Postman's precedence), so environments can still switch e.g. prod and
-//! staging. Drafts only see the active environment.
+//! A request saved in a collection sees the workspace's globals, its
+//! collection's and folders' variables and the active environment's; the
+//! environment wins over a folder, a folder over the globals (Postman's
+//! precedence), so environments can still switch e.g. prod and staging.
+//! Drafts see the globals and the active environment. A collection kept as
+//! a folder can also have a `.env` file, used as `{{process.env.NAME}}`.
 
 use crate::collections::{item_at, item_at_mut};
 use crate::models::{
@@ -11,12 +13,17 @@ use crate::models::{
 };
 
 /// Where a variable is defined: an environment, by index into
-/// `AppData::environments`, or a collection or folder, by its index path
-/// into `AppData::collections` (a collection is one index long).
+/// `AppData::environments`, a collection or folder, by its index path
+/// into `AppData::collections` (a collection is one index long), the
+/// workspace's globals, or a collection folder's `.env` file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum VarSource {
     Environment(usize),
     Collection(Vec<usize>),
+    /// The workspace's global variables.
+    Globals,
+    /// The `.env` file of the collection at this index (read only).
+    DotEnv(usize),
 }
 
 /// The variable list of an environment, collection or folder.
@@ -27,6 +34,8 @@ pub fn variables_of<'a>(app: &'a AppData, source: &VarSource) -> Option<&'a Vec<
             Some(CollectionItem::Folder { variables, .. }) => Some(variables),
             _ => None,
         },
+        VarSource::Globals => Some(&app.globals),
+        VarSource::DotEnv(_) => None,
     }
 }
 
@@ -40,6 +49,8 @@ pub fn variables_of_mut<'a>(
             Some(CollectionItem::Folder { variables, .. }) => Some(variables),
             _ => None,
         },
+        VarSource::Globals => Some(&mut app.globals),
+        VarSource::DotEnv(_) => None,
     }
 }
 
@@ -182,7 +193,7 @@ pub fn with_inherited_headers(inherited: Vec<KeyValue>, own: Vec<KeyValue>) -> V
 /// then the environment precedence.
 pub fn request_scope(app: &AppData, at: Option<&[usize]>) -> Option<Environment> {
     let active = app.environments.iter().find(|e| e.is_active);
-    let folder_vars = folder_variables_in(&app.collections, at);
+    let folder_vars = base_variables(&app.collections, &app.globals, at);
     if active.is_none() && folder_vars.is_empty() {
         return None;
     }
@@ -193,6 +204,35 @@ pub fn request_scope(app: &AppData, at: Option<&[usize]>) -> Option<Environment>
         scope.variables.extend(env.variables.iter().cloned());
     }
     Some(scope)
+}
+
+/// What a request at `at` sees before the environment, lowest precedence
+/// first: its collection folder's `.env` values (as `process.env.NAME`),
+/// the workspace's globals, then its folders' variables from the
+/// collection down.
+pub fn base_variables(
+    collections: &[CollectionItem],
+    globals: &[EnvVariable],
+    at: Option<&[usize]>,
+) -> Vec<EnvVariable> {
+    let mut vars = dotenv_of(collections, at);
+    vars.extend(globals.iter().cloned());
+    vars.extend(folder_variables_in(collections, at));
+    vars
+}
+
+/// The `.env` values of the collection a request at `at` is in, when it's
+/// kept as a folder of files.
+pub(crate) fn dotenv_of(collections: &[CollectionItem], at: Option<&[usize]>) -> Vec<EnvVariable> {
+    match at
+        .and_then(|at| at.first())
+        .and_then(|i| collections.get(*i))
+    {
+        Some(CollectionItem::Folder {
+            path: Some(dir), ..
+        }) => crate::dotenv::variables(std::path::Path::new(dir)),
+        _ => Vec::new(),
+    }
 }
 
 /// The variables of the folders at `at`, from the collection down, so a
@@ -211,8 +251,9 @@ pub fn folder_variables_in(
 }
 
 /// Looks up `name` the way sending would: active environment first, then
-/// the request's folders from the nearest up to its collection. Only
-/// enabled variables count.
+/// the request's folders from the nearest up to its collection, then the
+/// globals, then the collection folder's `.env`. Only enabled variables
+/// count.
 pub fn lookup(app: &AppData, at: Option<&[usize]>, name: &str) -> Option<VarInfo> {
     let find = |vars: &[EnvVariable]| {
         vars.iter()
@@ -251,6 +292,25 @@ pub fn lookup(app: &AppData, at: Option<&[usize]>, name: &str) -> Option<VarInfo
                 secret: var.secret,
                 source: VarSource::Collection(path.to_vec()),
                 source_name: folder_name.clone(),
+            });
+        }
+    }
+    if let Some(var) = find(&app.globals) {
+        return Some(VarInfo {
+            value: var.effective_value().to_string(),
+            secret: var.secret,
+            source: VarSource::Globals,
+            source_name: "Globals".to_string(),
+        });
+    }
+    if name.starts_with(crate::dotenv::PREFIX) {
+        if let Some(var) = find(&dotenv_of(&app.collections, at)) {
+            let root = at.and_then(|at| at.first()).copied().unwrap_or_default();
+            return Some(VarInfo {
+                value: var.effective_value().to_string(),
+                secret: var.secret,
+                source: VarSource::DotEnv(root),
+                source_name: crate::dotenv::FILE_NAME.to_string(),
             });
         }
     }

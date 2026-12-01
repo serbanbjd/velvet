@@ -369,6 +369,10 @@ fn try_save(dir: &Path, collection: &CollectionItem) -> anyhow::Result<LinkStatu
     if !dir.join(COLLECTION_FILE).is_file() {
         return Ok(LinkStatus::Missing);
     }
+    // Its values are meant to stay on this computer.
+    if dir.join(crate::dotenv::FILE_NAME).is_file() {
+        let _ = crate::dotenv::ignore_in_git(dir);
+    }
     if crate::secrets::holds_secret_values(collection) {
         // Without a keychain they would end up in files meant for git.
         return Ok(LinkStatus::Error(SECRETS_WITHOUT_KEYCHAIN.into()));

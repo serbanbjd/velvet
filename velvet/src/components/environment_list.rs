@@ -37,7 +37,7 @@ pub fn EnvironmentList() -> Element {
         {environment_modal}
                     // Environments
                     div {
-                        class: "flex items-center gap-2.5 px-3 h-9 cursor-pointer rounded-lg mt-2 transition-colors {nav_row(active_view == AppView::Environments)}",
+                        class: "flex items-center gap-2.5 px-3 h-9 cursor-pointer rounded-lg mt-2 transition-colors {nav_row(active_view == AppView::Environments || active_view == AppView::Globals)}",
                         onclick: move |_| {
                             is_environments_expanded.toggle();
                         },
@@ -54,8 +54,25 @@ pub fn EnvironmentList() -> Element {
                         }
                     }
 
-                    if *is_environments_expanded.read() || active_view == AppView::Environments {
+                    if *is_environments_expanded.read() || active_view == AppView::Environments || active_view == AppView::Globals {
                         div { class: "flex flex-col gap-0.5 py-1",
+                            {
+                                let is_selected = active_view == AppView::Globals;
+                                let row_class = if is_selected { "bg-accent/10 text-slate-100 shadow-[inset_2px_0_0_var(--color-accent)]" } else { "text-slate-400 hover:text-slate-100 hover:bg-raised" };
+                                let count = app_data.read().globals.len();
+                                rsx! {
+                                    div {
+                                        class: "flex items-center gap-2.5 pl-7 pr-2 h-7 rounded-md cursor-pointer transition-colors {row_class}",
+                                        title: "Variables every request in this workspace can use",
+                                        onclick: move |_| workspace.write().active_view = AppView::Globals,
+                                        Globe { size: 12 }
+                                        span { class: "text-[13px] flex-1 truncate", "Globals" }
+                                        if count > 0 {
+                                            span { class: "text-[11px] font-mono text-slate-500", "{count}" }
+                                        }
+                                    }
+                                }
+                            }
                             if app_data.read().environments.is_empty() {
                                 span { class: "pl-7 pr-2 py-1 text-xs text-slate-500", "No environments yet" }
                             }

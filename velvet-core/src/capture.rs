@@ -115,8 +115,11 @@ fn check_storable(value: String) -> Result<String, String> {
 /// request's collection when no environment is active. Returns false when
 /// there is nowhere to put it.
 pub fn store_captured(app: &mut AppData, at: Option<&[usize]>, name: &str, value: &str) -> bool {
+    // `.env` values are read only: a capture into one of those names goes
+    // where a new variable would.
     let source = lookup(app, at, name)
         .map(|info| info.source)
+        .filter(|source| !matches!(source, VarSource::DotEnv(_)))
         .or_else(|| {
             app.environments
                 .iter()
@@ -228,6 +231,41 @@ mod tests {
             Err("The response isn't JSON".to_string())
         );
         assert!(run_captures(&captures, &ResponseData::default()).is_empty());
+    }
+
+    #[test]
+    fn a_capture_into_a_dotenv_name_goes_to_the_environment() {
+        let dir = std::env::temp_dir().join(format!("velvet-capture-{}", fastrand::u64(..)));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(".env"), "TOKEN=old\n").unwrap();
+        let mut env = Environment::new("dev");
+        env.is_active = true;
+        let mut app = AppData {
+            environments: vec![env],
+            collections: vec![crate::models::CollectionItem::Folder {
+                name: "API".into(),
+                items: Vec::new(),
+                source_url: None,
+                variables: Vec::new(),
+                auth: Default::default(),
+                path: Some(dir.to_string_lossy().into_owned()),
+                scripts: Default::default(),
+                headers: Vec::new(),
+                description: String::new(),
+            }],
+            ..AppData::default()
+        };
+        assert!(store_captured(
+            &mut app,
+            Some(&[0]),
+            "process.env.TOKEN",
+            "new"
+        ));
+        assert_eq!(
+            app.environments[0].value_of("process.env.TOKEN"),
+            Some("new")
+        );
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

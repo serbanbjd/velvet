@@ -102,6 +102,7 @@ Add `--json` to any command for machine-readable output. Errors go to stderr
 | `run-collection <Collection[/Folder]> [--iterations N] [--delay MS] [--bail] [--junit FILE]` | Send every request in order (captures feed later requests); exits 2 if any fails |
 | `remove <path> [--recursive]` | Delete a request or folder |
 | `env list / show / create / set / unset / use` | Environments and variables |
+| `globals show / set / unset` | The workspace's global variables, which every request can use (anything else of the same name wins) |
 | `import <file-or-url> [--name]` | Import a spec as a new collection |
 | `import --curl '<curl command>' --name <path> [--force]` | Save a curl command (from docs or browser dev tools) as a request; `-` reads it from stdin |
 | `code <path> [--as curl\|fetch\|python\|rust] [--env NAME] [--var k=v] [--reveal]` | Print a saved request as code, with variables filled in (secret ones as `***` unless `--reveal`) |

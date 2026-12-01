@@ -77,6 +77,9 @@ pub struct ScriptVars {
     /// The variables of each folder between the collection and the
     /// request, outermost first (see [`VarTarget::Folder`]).
     pub folders: Vec<Vec<EnvVariable>>,
+    /// What every request sees below its collection, lowest first: its
+    /// collection's `.env` values, then the workspace's globals. Read only.
+    pub base: Vec<EnvVariable>,
 }
 
 impl ScriptVars {
@@ -101,6 +104,12 @@ impl ScriptVars {
                 .map(|e| e.variables.clone()),
             collection: at.first().map(|&i| collection_variables(app, i).to_vec()),
             folders,
+            base: {
+                let at = (!at.is_empty()).then_some(at);
+                let mut base = crate::variables::dotenv_of(&app.collections, at);
+                base.extend(app.globals.iter().cloned());
+                base
+            },
         }
     }
 
@@ -138,6 +147,7 @@ impl ScriptVars {
     fn scope(&self) -> Environment {
         let mut scope = Environment::new("");
         scope.is_active = true;
+        scope.variables.extend(self.base.iter().cloned());
         if let Some(list) = self.list(VarTarget::Collection) {
             scope.variables.extend(list.iter().cloned());
         }
@@ -727,10 +737,16 @@ impl VarsApi {
         let state = self.0.borrow();
         let vars = &state.vars;
         let target = match self.1 {
-            VarsKind::Environment => Some(VarTarget::Environment),
-            VarsKind::Collection => Some(VarTarget::Collection),
-            VarsKind::Resolved => vars.defined_in(name),
-        }?;
+            VarsKind::Environment => VarTarget::Environment,
+            VarsKind::Collection => VarTarget::Collection,
+            VarsKind::Resolved => match vars.defined_in(name) {
+                Some(target) => target,
+                // `.env` values and globals are read like `{{name}}`.
+                None => {
+                    return find(&vars.base, name).map(|v| v.effective_value().to_string());
+                }
+            },
+        };
         vars.get(target, name).map(str::to_string)
     }
 
@@ -967,6 +983,7 @@ mod tests {
                 EnvVariable::new("token", "collection-token"),
             ]),
             folders: Vec::new(),
+            base: vec![EnvVariable::new("region", "eu")],
         }
     }
 
@@ -1024,6 +1041,9 @@ mod tests {
             assert_eq(collection.get("token"), "collection-token");
             assert_eq(env.get("base"), ());
             assert_eq(vars.resolve("{{base}}/x"), "https://api.test/x");
+            // Globals (and .env values) are read like {{name}}.
+            assert_eq(vars.get("region"), "eu");
+            assert_eq(vars.resolve("{{region}}"), "eu");
             env.set("session", 42);
             vars.set("base", "https://staging.test");
             collection.unset("token");
@@ -1058,6 +1078,7 @@ mod tests {
             environment: None,
             collection: Some(vec![EnvVariable::new("token", "collection")]),
             folders: vec![vec![EnvVariable::new("token", "")], Vec::new()],
+            base: Vec::new(),
         };
         let run = run_scripts(
             Phase::PreRequest,

@@ -65,6 +65,12 @@ pub fn go_to_variable(
             ws.selected_folder = Some(path);
             ws.active_view = AppView::CollectionVariables;
         }
+        Some(VarSource::Globals) => ws.active_view = AppView::Globals,
+        // The collection's page lists what its .env file holds.
+        Some(VarSource::DotEnv(root)) => {
+            ws.selected_folder = Some(vec![root]);
+            ws.active_view = AppView::CollectionVariables;
+        }
         None => {
             ws.selected_env_index = None;
             ws.active_view = AppView::Environments;
@@ -129,6 +135,8 @@ pub fn VariablePopover(
                             VarSource::Environment(_) => "Environment · ",
                             VarSource::Collection(ref path) if path.len() == 1 => "Collection · ",
                             VarSource::Collection(_) => "Folder · ",
+                            VarSource::Globals => "",
+                            VarSource::DotEnv(_) => "File · ",
                         }
                         "{info.source_name}"
                     }
