@@ -166,8 +166,25 @@ pub enum VarOwner {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VarEdit {
     pub owner: VarOwner,
+    /// Which of the lists with that owner name, counting from 0, in case two
+    /// environments or collections share a name.
+    pub owner_nth: usize,
     pub key: String,
+    /// Which of the variables with that key in the list, counting from 0.
+    pub nth: usize,
     pub current_value: String,
+}
+
+/// Numbers each item by how many earlier items share its name.
+fn nth_of<T: PartialEq + Clone>(names: impl Iterator<Item = T>) -> Vec<(T, usize)> {
+    let mut seen: Vec<T> = Vec::new();
+    names
+        .map(|name| {
+            let n = seen.iter().filter(|s| **s == name).count();
+            seen.push(name.clone());
+            (name, n)
+        })
+        .collect()
 }
 
 fn var_lists(app: &AppData) -> Vec<(VarOwner, &Vec<EnvVariable>)> {
@@ -192,15 +209,30 @@ fn var_lists(app: &AppData) -> Vec<(VarOwner, &Vec<EnvVariable>)> {
 /// scripts did to the data file even when the file changed meanwhile.
 pub fn variable_edits(before: &AppData, after: &AppData) -> Vec<VarEdit> {
     let old = var_lists(before);
+    let old_ids = nth_of(old.iter().map(|(o, _)| o.clone()));
+    let new = var_lists(after);
+    let new_ids = nth_of(new.iter().map(|(o, _)| o.clone()));
     let mut edits = Vec::new();
-    for (owner, vars) in var_lists(after) {
-        let previous = old.iter().find(|(o, _)| *o == owner).map(|(_, v)| *v);
-        for var in vars {
-            let was = previous.and_then(|p| p.iter().rev().find(|v| v.key == var.key));
+    for ((_, vars), (owner, owner_nth)) in new.iter().zip(new_ids) {
+        let previous = old_ids
+            .iter()
+            .position(|id| id.0 == owner && id.1 == owner_nth)
+            .map(|i| old[i].1);
+        let was_keys = previous.map(|p| nth_of(p.iter().map(|v| v.key.as_str())));
+        for (var, (key, nth)) in vars.iter().zip(nth_of(vars.iter().map(|v| v.key.as_str()))) {
+            let was = match (previous, &was_keys) {
+                (Some(p), Some(keys)) => keys
+                    .iter()
+                    .position(|k| k.0 == key && k.1 == nth)
+                    .map(|i| &p[i]),
+                _ => None,
+            };
             if was.map(|w| &w.current_value) != Some(&var.current_value) {
                 edits.push(VarEdit {
                     owner: owner.clone(),
+                    owner_nth,
                     key: var.key.clone(),
+                    nth,
                     current_value: var.current_value.clone(),
                 });
             }
@@ -218,17 +250,22 @@ pub fn apply_variable_edits(app: &mut AppData, edits: &[VarEdit]) {
             VarOwner::Environment(name) => app
                 .environments
                 .iter_mut()
-                .find(|e| e.name == *name)
+                .filter(|e| e.name == *name)
+                .nth(edit.owner_nth)
                 .map(|e| &mut e.variables),
-            VarOwner::Collection(name) => app.collections.iter_mut().find_map(|c| match c {
-                crate::models::CollectionItem::Folder {
-                    name: n, variables, ..
-                } if n == name => Some(variables),
-                _ => None,
-            }),
+            VarOwner::Collection(name) => app
+                .collections
+                .iter_mut()
+                .filter_map(|c| match c {
+                    crate::models::CollectionItem::Folder {
+                        name: n, variables, ..
+                    } if n == name => Some(variables),
+                    _ => None,
+                })
+                .nth(edit.owner_nth),
         };
         let Some(vars) = vars else { continue };
-        match vars.iter_mut().rev().find(|v| v.key == edit.key) {
+        match vars.iter_mut().filter(|v| v.key == edit.key).nth(edit.nth) {
             Some(var) => var.current_value = edit.current_value.clone(),
             None => vars.push(EnvVariable {
                 current_value: edit.current_value.clone(),
@@ -350,7 +387,9 @@ mod tests {
             edits,
             vec![VarEdit {
                 owner: VarOwner::Environment("dev".into()),
+                owner_nth: 0,
                 key: "token".into(),
+                nth: 0,
                 current_value: "t-42".into(),
             }]
         );
@@ -370,5 +409,54 @@ mod tests {
         assert!(out.response.body.contains("script failed"));
         assert!(!out.passed());
         assert!(data.borrow().history.is_empty());
+    }
+
+    fn env(name: &str, vars: &[(&str, &str)]) -> Environment {
+        Environment {
+            name: name.into(),
+            variables: vars
+                .iter()
+                .map(|(k, v)| EnvVariable {
+                    current_value: v.to_string(),
+                    ..EnvVariable::new(k.to_string(), "")
+                })
+                .collect(),
+            is_active: false,
+        }
+    }
+
+    #[test]
+    fn same_named_environments_keep_their_own_values() {
+        let before = AppData {
+            environments: vec![env("dev", &[("a", "1")]), env("dev", &[("a", "2")])],
+            ..Default::default()
+        };
+        let mut after = before.clone();
+        after.environments[1].variables[0].current_value = "3".into();
+        let edits = variable_edits(&before, &after);
+        assert_eq!(edits.len(), 1);
+        assert_eq!(edits[0].owner_nth, 1);
+        let mut fresh = before.clone();
+        apply_variable_edits(&mut fresh, &edits);
+        assert_eq!(fresh.environments[0].variables[0].current_value, "1");
+        assert_eq!(fresh.environments[1].variables[0].current_value, "3");
+    }
+
+    #[test]
+    fn a_duplicate_key_is_not_an_edit_unless_it_changed() {
+        let before = AppData {
+            environments: vec![env("dev", &[("a", "1"), ("a", "2")])],
+            ..Default::default()
+        };
+        assert!(variable_edits(&before, &before.clone()).is_empty());
+        let mut after = before.clone();
+        after.environments[0].variables[0].current_value = "9".into();
+        let edits = variable_edits(&before, &after);
+        assert_eq!(edits.len(), 1);
+        assert_eq!(edits[0].nth, 0);
+        let mut fresh = before.clone();
+        apply_variable_edits(&mut fresh, &edits);
+        assert_eq!(fresh.environments[0].variables[0].current_value, "9");
+        assert_eq!(fresh.environments[0].variables[1].current_value, "2");
     }
 }

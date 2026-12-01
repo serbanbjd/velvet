@@ -1268,6 +1268,7 @@ impl RunBase {
             match &collection {
                 Some(name) => {
                     edit.owner = engine::pipeline::VarOwner::Collection(name.clone());
+                    edit.owner_nth = 0;
                     true
                 }
                 None => false,
