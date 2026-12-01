@@ -700,8 +700,14 @@ fn run(cli: Cli) -> Result<i32> {
                 let (k, v) = q
                     .split_once('=')
                     .ok_or_else(|| anyhow!("--query '{}' must look like key=value", q))?;
-                // Giving a param on the command line also turns it on.
-                match request.params.iter_mut().find(|row| row.key == k) {
+                // Giving a param on the command line also turns it on. An
+                // enabled row with the key is the one to change.
+                let row = request
+                    .params
+                    .iter()
+                    .position(|row| row.enabled && row.key == k)
+                    .or_else(|| request.params.iter().position(|row| row.key == k));
+                match row.map(|i| &mut request.params[i]) {
                     Some(row) => {
                         row.value = v.to_string();
                         row.enabled = true;
@@ -1467,9 +1473,11 @@ fn print_response(
             value["captures"] = json!(outcome
                 .capture_results
                 .iter()
+                // Captured values are left out: they may be secrets or come
+                // from headers the output doesn't show.
                 .map(|c| match &c.value {
-                    Ok(v) => json!({ "variable": c.variable, "value": v }),
-                    Err(e) => json!({ "variable": c.variable, "error": e }),
+                    Ok(_) => json!({ "variable": c.variable, "ok": true }),
+                    Err(e) => json!({ "variable": c.variable, "ok": false, "error": e }),
                 })
                 .collect::<Vec<_>>());
         }
