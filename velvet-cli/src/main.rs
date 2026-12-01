@@ -88,6 +88,26 @@ enum Command {
         #[arg(short = 'q', long = "query")]
         query: Vec<String>,
     },
+    /// Run every request of a collection or folder in order, like the
+    /// app's runner; exits 2 if any request fails
+    RunCollection {
+        /// <Collection>[/Folder/...]
+        path: String,
+        #[command(flatten)]
+        send: SendOptions,
+        /// How many times to run the whole list
+        #[arg(long, default_value_t = 1)]
+        iterations: u32,
+        /// Pause between requests, in milliseconds
+        #[arg(long, default_value_t = 0, value_name = "MS")]
+        delay: u64,
+        /// Stop at the first failed request
+        #[arg(long)]
+        bail: bool,
+        /// Also write the results as JUnit XML to this file
+        #[arg(long, value_name = "FILE")]
+        junit: Option<PathBuf>,
+    },
     /// Send a request without saving it first; --save-as records it
     Send {
         #[command(flatten)]
@@ -270,10 +290,12 @@ struct SendOptions {
     /// Extra variable for this send only, as key=value; wins over the environment
     #[arg(long = "var")]
     vars: Vec<String>,
-    /// Store the response with the saved request as an example
+    /// Store the response with the saved request as an example (run and
+    /// send only)
     #[arg(long)]
     save_response: bool,
     /// Exit with code 2 when the response status is 400 or above
+    /// (run-collection always does)
     #[arg(long)]
     fail: bool,
     /// Seconds to wait for a connection or for more data before giving up;
@@ -391,7 +413,10 @@ fn main() {
     let mut attempt = 0;
     let result = loop {
         let cli = Cli::parse();
-        let sends_request = matches!(cli.command, Command::Run { .. } | Command::Send { .. });
+        let sends_request = matches!(
+            cli.command,
+            Command::Run { .. } | Command::Send { .. } | Command::RunCollection { .. }
+        );
         match run(cli) {
             Err(err)
                 if err.is::<store::Conflict>() && !sends_request && attempt < CONFLICT_RETRIES =>
@@ -770,6 +795,129 @@ fn run(cli: Cli) -> Result<i32> {
                 saved,
             ));
         }
+        Command::RunCollection {
+            path,
+            send,
+            iterations,
+            delay,
+            bail,
+            junit,
+        } => {
+            if send.save_response {
+                bail!("--save-response works with run and send, not run-collection");
+            }
+            let ws = store.workspace(ws_name.as_deref())?;
+            let folder = collections::find_folder_by_name_path(ws.collections, &path)
+                .ok_or_else(|| anyhow!("no collection or folder at '{}'", path))?;
+            let items = engine::runner::requests_at(ws.collections, &folder);
+            if items.is_empty() {
+                bail!("'{}' has no requests", path);
+            }
+            let (data, before, clients) =
+                prepare_run(&mut store, ws_name.as_deref(), &send, |_| Ok(()))?;
+            let options = engine::runner::RunnerOptions {
+                iterations,
+                delay_ms: delay,
+                stop_on_failure: bail,
+            };
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?;
+            let many = iterations > 1;
+            let steps = runtime.block_on(engine::runner::run_collection(
+                &data,
+                &clients,
+                &items,
+                &options,
+                |step| {
+                    if out {
+                        return;
+                    }
+                    let res = &step.outcome.response;
+                    let mark = if step.passed() { "✓" } else { "✗" };
+                    let status = if res.status == 0 {
+                        "error".to_string()
+                    } else {
+                        res.status.to_string()
+                    };
+                    let round = if many {
+                        format!("[{}] ", step.iteration)
+                    } else {
+                        String::new()
+                    };
+                    let tests = &step.outcome.report.tests;
+                    let tests = if tests.is_empty() {
+                        String::new()
+                    } else {
+                        let ok = tests.iter().filter(|t| t.error.is_none()).count();
+                        format!("  tests {ok}/{}", tests.len())
+                    };
+                    say!(
+                        "{mark} {round}{:<6} {}  {status}  {} ms{tests}",
+                        step.method.as_str(),
+                        step.path,
+                        res.time_ms
+                    );
+                    if !step.passed() {
+                        say!("    {}", step.failure());
+                    }
+                },
+            ));
+            let edits = before.edits(&data.borrow(), folder.first().copied());
+            let saved = save_after_send(&mut store, |store| {
+                apply_edits(store, ws_name.as_deref(), &edits)?;
+                if edits.is_empty() {
+                    Ok(())
+                } else {
+                    store.save()
+                }
+            });
+            // Written before the report, but a failure is told after it:
+            // the requests were sent, so their results are still shown.
+            let junit_written = junit.as_ref().map(|file| {
+                std::fs::write(file, engine::runner::junit_xml(&path, &steps))
+                    .with_context(|| format!("could not write {}", file.display()))
+            });
+            let failed = steps.iter().filter(|s| !s.passed()).count();
+            let total_ms: u64 = steps.iter().map(|s| s.outcome.response.time_ms).sum();
+            emit(
+                out,
+                json!({
+                    "path": path,
+                    "passed": steps.len() - failed,
+                    "failed": failed,
+                    "time_ms": total_ms,
+                    "steps": steps.iter().map(|s| json!({
+                        "iteration": s.iteration,
+                        "path": s.path,
+                        "method": s.method.as_str(),
+                        "status": s.outcome.response.status,
+                        "time_ms": s.outcome.response.time_ms,
+                        "passed": s.passed(),
+                        "failure": (!s.passed()).then(|| s.failure()),
+                        "tests": s.outcome.report.tests.iter().map(|t| json!({ "name": t.name, "passed": t.error.is_none(), "error": t.error })).collect::<Vec<_>>(),
+                    })).collect::<Vec<_>>(),
+                }),
+                || {
+                    say!(
+                        "\n{} passed, {} failed, {} ms",
+                        steps.len() - failed,
+                        failed,
+                        total_ms
+                    )
+                },
+            );
+            let mut code = if failed > 0 { 2 } else { 0 };
+            if let Err(err) = saved {
+                eprintln!("warning: the run finished, but saving variables failed: {err:#}");
+                code = 1;
+            }
+            if let Some(Err(err)) = junit_written {
+                eprintln!("warning: the run finished, but {err:#}");
+                code = 1;
+            }
+            return Ok(code);
+        }
         Command::Env(cmd) => env_command(&mut store, ws_name.as_deref(), cmd, out)?,
         Command::Import {
             source,
@@ -1051,6 +1199,111 @@ fn execute(
     save_as: Option<&str>,
     send: &SendOptions,
 ) -> Result<(RunOutcome, Vec<engine::pipeline::VarEdit>)> {
+    let mut request = request.clone();
+    if request.id.is_empty() && save_as.is_some() {
+        request.id = collections::new_id();
+    }
+    let (data, before, clients) = prepare_run(store, ws_name, send, |copy| {
+        if let Some(path) = save_as {
+            save_request(&mut copy.collections, path, request.clone(), true)?;
+        }
+        Ok(())
+    })?;
+    // Replacing a saved request keeps its id: run as that request.
+    if let Some(path) = save_as {
+        let data = data.borrow();
+        if let Some(at) = tree::find_request(&data.collections, path)? {
+            if let Some(engine::models::CollectionItem::Request(_, saved)) =
+                collections::item_at(&data.collections, &at)
+            {
+                request.id = saved.id.clone();
+            }
+        }
+    }
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let saved_id = (!request.id.is_empty()).then(|| request.id.clone());
+    let outcome = runtime.block_on(engine::pipeline::run_request(
+        &data,
+        &clients,
+        request,
+        saved_id.as_deref(),
+        false,
+    ));
+    let after = data.into_inner();
+    let collection = engine::variables::collection_index_for(&after, saved_id.as_deref());
+    let edits = before.edits(&after, collection);
+    Ok((outcome, edits))
+}
+
+/// The workspace copy as it was before a run, to tell what the run changed.
+struct RunBase {
+    data: engine::models::AppData,
+    /// Whether `prepare_run` made up an active environment for --var.
+    made_up_env: bool,
+}
+
+impl RunBase {
+    /// What captures and scripts changed, for [`apply_edits`]. A --var value
+    /// is never saved unless a capture or script set it. The environment
+    /// made up for --var is never saved either: what was stored in it goes
+    /// where it would have gone without --var, `collection` (the request's
+    /// collection, by index).
+    fn edits(
+        &self,
+        after: &engine::models::AppData,
+        collection: Option<usize>,
+    ) -> Vec<engine::pipeline::VarEdit> {
+        let mut edits = engine::pipeline::variable_edits(&self.data, after);
+        if !self.made_up_env {
+            return edits;
+        }
+        let collection = collection.and_then(|i| match after.collections.get(i) {
+            // Which of the same-named collections it is, counted like
+            // `variable_edits` does.
+            Some(engine::models::CollectionItem::Folder { name, .. }) => {
+                let nth = after.collections[..i]
+                    .iter()
+                    .filter(|c| {
+                        matches!(c, engine::models::CollectionItem::Folder { name: n, .. } if n == name)
+                    })
+                    .count();
+                Some((name.clone(), nth))
+            }
+            _ => None,
+        });
+        let made_up = engine::pipeline::VarOwner::Environment(CLI_ENV.to_string());
+        edits.retain_mut(|edit| {
+            if edit.owner != made_up {
+                return true;
+            }
+            match &collection {
+                Some((name, nth)) => {
+                    edit.owner = engine::pipeline::VarOwner::Collection(name.clone());
+                    edit.owner_nth = *nth;
+                    true
+                }
+                None => false,
+            }
+        });
+        edits
+    }
+}
+
+/// A copy of the workspace to run requests on, set up for `send`'s `--env`
+/// and `--var`, a snapshot of it for `variable_edits`, and the clients.
+/// `adjust` can change the copy first (e.g. place an unsaved request).
+fn prepare_run(
+    store: &mut Store,
+    ws_name: Option<&str>,
+    send: &SendOptions,
+    adjust: impl FnOnce(&mut engine::models::AppData) -> Result<()>,
+) -> Result<(
+    std::cell::RefCell<engine::models::AppData>,
+    RunBase,
+    engine::network::Clients,
+)> {
     let network = send.network(&store.data.network);
     let ws = store.workspace(ws_name)?;
     let mut copy = engine::models::AppData {
@@ -1058,21 +1311,7 @@ fn execute(
         environments: ws.environments.clone(),
         ..Default::default()
     };
-    let mut request = request.clone();
-    if let Some(path) = save_as {
-        if request.id.is_empty() {
-            request.id = collections::new_id();
-        }
-        save_request(&mut copy.collections, path, request.clone(), true)?;
-        // Replacing a saved request keeps its id: run as that request.
-        if let Some(at) = tree::find_request(&copy.collections, path)? {
-            if let Some(engine::models::CollectionItem::Request(_, saved)) =
-                collections::item_at(&copy.collections, &at)
-            {
-                request.id = saved.id.clone();
-            }
-        }
-    }
+    adjust(&mut copy)?;
     if let Some(name) = &send.env {
         if !copy.environments.iter().any(|e| e.name == *name) {
             bail!("no environment named '{}'", name);
@@ -1083,7 +1322,8 @@ fn execute(
     }
     // --var values go into the active environment, or into one made up for
     // this run. That one is never saved: what captures and scripts store in
-    // it goes where they would have stored it without --var (see below).
+    // it goes where they would have stored it without --var (see
+    // [`RunBase::edits`]).
     let mut made_up_env = false;
     if !send.vars.is_empty() {
         if !copy.environments.iter().any(|e| e.is_active) {
@@ -1120,60 +1360,14 @@ fn execute(
             }
         }
     }
-    let before = copy.clone();
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?;
     // Same proxy and certificates as the app. The CLI keeps no cookies.
     let clients = engine::network::Clients::build(&network, None)
         .map_err(|e| anyhow!("network settings: {e}"))?;
-    let saved_id = (!request.id.is_empty()).then(|| request.id.clone());
-    let data = std::cell::RefCell::new(copy);
-    let outcome = runtime.block_on(engine::pipeline::run_request(
-        &data,
-        &clients,
-        request,
-        saved_id.as_deref(),
-        false,
-    ));
-    // Only what the run changed: a --var value is never saved unless a
-    // capture or script set it.
-    let after = data.into_inner();
-    let mut edits = engine::pipeline::variable_edits(&before, &after);
-    if made_up_env {
-        // Without an active environment, captures and scripts store into the
-        // request's collection, so that is where these edits belong.
-        let collection = engine::variables::collection_index_for(&after, saved_id.as_deref())
-            .and_then(|i| match after.collections.get(i) {
-                // Which of the same-named collections it is, counted like
-                // `variable_edits` does.
-                Some(engine::models::CollectionItem::Folder { name, .. }) => {
-                    let nth = after.collections[..i]
-                        .iter()
-                        .filter(|c| {
-                            matches!(c, engine::models::CollectionItem::Folder { name: n, .. } if n == name)
-                        })
-                        .count();
-                    Some((name.clone(), nth))
-                }
-                _ => None,
-            });
-        let made_up = engine::pipeline::VarOwner::Environment(CLI_ENV.to_string());
-        edits.retain_mut(|edit| {
-            if edit.owner != made_up {
-                return true;
-            }
-            match &collection {
-                Some((name, nth)) => {
-                    edit.owner = engine::pipeline::VarOwner::Collection(name.clone());
-                    edit.owner_nth = *nth;
-                    true
-                }
-                None => false,
-            }
-        });
-    }
-    Ok((outcome, edits))
+    let before = RunBase {
+        data: copy.clone(),
+        made_up_env,
+    };
+    Ok((std::cell::RefCell::new(copy), before, clients))
 }
 
 /// Saves what captures and scripts changed (see [`execute`]) into the
