@@ -655,24 +655,37 @@ impl<'de> Deserialize<'de> for KeyValue {
 }
 
 /// The params table after the URL's query was edited to `from_url`: the
-/// enabled rows follow the URL (keeping the description of a row with the
-/// same key), and turned-off rows stay where they were.
+/// enabled rows follow the URL, and turned-off rows stay where they were.
+/// A row keeps the description of the enabled row with the same key or,
+/// while a key is being edited (as many rows as before), of the row in the
+/// same place.
 pub fn params_from_url(existing: &[KeyValue], from_url: Vec<(String, String)>) -> Vec<KeyValue> {
-    let mut enabled: Vec<&KeyValue> = existing.iter().filter(|r| r.enabled).collect();
+    let enabled: Vec<&KeyValue> = existing.iter().filter(|r| r.enabled).collect();
+    let mut used = vec![false; enabled.len()];
+    let mut descriptions: Vec<Option<String>> = from_url
+        .iter()
+        .map(|(key, _)| {
+            let i = (0..enabled.len()).find(|&i| !used[i] && enabled[i].key == *key)?;
+            used[i] = true;
+            Some(enabled[i].description.clone())
+        })
+        .collect();
+    if from_url.len() == enabled.len() {
+        for (i, description) in descriptions.iter_mut().enumerate() {
+            if description.is_none() && !used[i] {
+                used[i] = true;
+                *description = Some(enabled[i].description.clone());
+            }
+        }
+    }
     let mut out: Vec<KeyValue> = from_url
         .into_iter()
-        .map(|(key, value)| {
-            let description = enabled
-                .iter()
-                .position(|r| r.key == key)
-                .map(|i| enabled.remove(i).description.clone())
-                .unwrap_or_default();
-            KeyValue {
-                key,
-                value,
-                enabled: true,
-                description,
-            }
+        .zip(descriptions)
+        .map(|((key, value), description)| KeyValue {
+            key,
+            value,
+            enabled: true,
+            description: description.unwrap_or_default(),
         })
         .collect();
     for (i, row) in existing.iter().enumerate() {
@@ -1112,7 +1125,13 @@ pub(crate) fn normalize_request_url_params(mut request: RequestState) -> Request
             if param.value.is_empty() {
                 param.value = percent_decode(url_val);
             }
-        } else {
+        } else if !request
+            .params
+            .iter()
+            .any(|p| p.key == plain_key || percent_decode(&p.key) == plain_key)
+        {
+            // A key only a turned-off row has stays off: it is dropped from
+            // the URL below, as sending would leave it out.
             request
                 .params
                 .push(KeyValue::new(plain_key, percent_decode(url_val)));
@@ -1698,6 +1717,39 @@ mod tests {
                 ("k+ey".to_string(), "1".to_string())
             ]
         );
+    }
+
+    #[test]
+    fn a_url_key_whose_row_is_off_stays_off_when_opened() {
+        let mut req = RequestState::new(HttpMethod::GET);
+        req.url = "https://x.dev/items?debug=1&page=2".into();
+        let mut debug = KeyValue::new("debug", "1");
+        debug.enabled = false;
+        req.params = vec![debug, KeyValue::new("page", "2")];
+        let opened = normalize_request_url_params(req);
+        assert_eq!(opened.url, "https://x.dev/items?page=2");
+        assert_eq!(opened.params.len(), 2);
+        assert!(!opened.params[0].enabled);
+    }
+
+    #[test]
+    fn editing_a_key_in_the_url_keeps_its_description() {
+        let mut page = KeyValue::new("page", "1");
+        page.description = "Starts at 1".into();
+        let rows = vec![page, KeyValue::new("size", "10")];
+        let typing = params_from_url(
+            &rows,
+            vec![("pag".into(), "1".into()), ("size".into(), "10".into())],
+        );
+        assert_eq!(typing[0].description, "Starts at 1");
+        let retyped = params_from_url(
+            &typing,
+            vec![("page".into(), "1".into()), ("size".into(), "10".into())],
+        );
+        assert_eq!(retyped[0].description, "Starts at 1");
+        // A removed row takes its description with it.
+        let removed = params_from_url(&rows, vec![("size".into(), "10".into())]);
+        assert_eq!(removed[0].description, "");
     }
 
     #[test]
