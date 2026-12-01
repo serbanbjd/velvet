@@ -35,6 +35,15 @@ What changed in each Velvet release. Downloads for every version are on the
   isn't sent, so you can keep a debug header around without deleting it.
   Postman, Insomnia and Bruno imports keep their turned-off rows, and
   collection files save them with `enabled: false`.
+- **Folder settings.** Every folder, not just the collection, can have
+  its own variables, auth, scripts and default headers (folder menu →
+  Variables, Auth & headers, Scripts). A request uses the nearest folder's
+  auth when it inherits, sees its folders' variables (the nearer folder
+  wins, and the active environment wins over all), runs the collection's
+  and each folder's scripts before its own, and is sent with its folders'
+  headers unless it sets the same header itself. Collections can have
+  default headers too. Postman folder auth and Insomnia folder auth,
+  variables and headers are imported.
 
 ### Improved
 

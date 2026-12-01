@@ -32,7 +32,7 @@ pub fn item_at<'a>(
     }
 }
 
-fn item_at_mut<'a>(
+pub fn item_at_mut<'a>(
     items: &'a mut [CollectionItem],
     index_path: &[usize],
 ) -> Option<&'a mut CollectionItem> {
@@ -416,6 +416,39 @@ pub fn replace_collection(
     index: usize,
     mut collection: CollectionItem,
 ) {
+    /// What the user set on a folder: a spec has no folder settings, so
+    /// these are kept. The spec's variables and auth count only where the
+    /// user has none.
+    fn keep_settings(
+        previous: &CollectionItem,
+        variables: &mut Vec<crate::models::EnvVariable>,
+        auth: &mut crate::models::AuthConfig,
+        scripts: &mut crate::models::RequestScripts,
+        headers: &mut Vec<crate::models::KeyValue>,
+    ) {
+        let CollectionItem::Folder {
+            variables: old_vars,
+            auth: old_auth,
+            scripts: old_scripts,
+            headers: old_headers,
+            ..
+        } = previous
+        else {
+            return;
+        };
+        let mut merged = old_vars.clone();
+        for var in variables.drain(..) {
+            if !merged.iter().any(|v| v.key == var.key) {
+                merged.push(var);
+            }
+        }
+        *variables = merged;
+        if old_auth.auth_type != crate::models::AuthType::None {
+            auth.clone_from(old_auth);
+        }
+        scripts.clone_from(old_scripts);
+        headers.clone_from(old_headers);
+    }
     fn carry(old: &[CollectionItem], new: &mut [CollectionItem]) {
         for item in new {
             match item {
@@ -427,14 +460,26 @@ pub fn replace_collection(
                         request.id = previous.id.clone();
                     }
                 }
-                CollectionItem::Folder { name, items, .. } => {
-                    if let Some(CollectionItem::Folder {
-                        items: previous, ..
-                    }) = old
+                CollectionItem::Folder {
+                    name,
+                    items,
+                    variables,
+                    auth,
+                    scripts,
+                    headers,
+                    ..
+                } => {
+                    if let Some(previous) = old
                         .iter()
                         .find(|o| matches!(o, CollectionItem::Folder { name: n, .. } if n == name))
                     {
-                        carry(previous, items);
+                        keep_settings(previous, variables, auth, scripts, headers);
+                        if let CollectionItem::Folder {
+                            items: previous, ..
+                        } = previous
+                        {
+                            carry(previous, items);
+                        }
                     }
                 }
             }
@@ -452,10 +497,17 @@ pub fn replace_collection(
             ..
         },
         CollectionItem::Folder {
-            items: next, path, ..
+            items: next,
+            path,
+            variables,
+            auth,
+            scripts,
+            headers,
+            ..
         },
     ) = (&*slot, &mut collection)
     {
+        keep_settings(slot, variables, auth, scripts, headers);
         carry(previous, next);
         // A collection kept in a folder stays there.
         path.clone_from(linked);
@@ -539,6 +591,7 @@ mod tests {
             auth: Default::default(),
             path: None,
             scripts: Default::default(),
+            headers: Vec::new(),
         }
     }
 
@@ -792,6 +845,42 @@ mod tests {
         assert_eq!(tabs[1].saved_id, None);
         match item_at(&items, &[0, 1, 1]) {
             Some(CollectionItem::Request(_, r)) => assert!(!r.id.is_empty()),
+            _ => unreachable!(),
+        }
+    }
+
+    #[test]
+    fn refetched_spec_keeps_folder_settings() {
+        use crate::models::{AuthType, EnvVariable, KeyValue};
+        let mut items = vec![folder("API", vec![folder("Users", vec![req("Get")])])];
+        if let CollectionItem::Folder {
+            headers,
+            items: inner,
+            ..
+        } = &mut items[0]
+        {
+            headers.push(KeyValue::new("X-Team", "core"));
+            if let CollectionItem::Folder {
+                auth, variables, ..
+            } = &mut inner[0]
+            {
+                auth.auth_type = AuthType::Bearer;
+                variables.push(EnvVariable::new("id", "7"));
+            }
+        }
+        let next = folder("API", vec![folder("Users", vec![req("Get")])]);
+        replace_collection(&mut items, &mut [], 0, next);
+        match &items[0] {
+            CollectionItem::Folder { headers, .. } => assert_eq!(headers[0].key, "X-Team"),
+            _ => unreachable!(),
+        }
+        match item_at(&items, &[0, 0]) {
+            Some(CollectionItem::Folder {
+                auth, variables, ..
+            }) => {
+                assert_eq!(auth.auth_type, AuthType::Bearer);
+                assert_eq!(variables[0].key, "id");
+            }
             _ => unreachable!(),
         }
     }

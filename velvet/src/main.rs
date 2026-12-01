@@ -245,7 +245,7 @@ fn App() -> Element {
             sidebar_width: 272.0,
             response_height: 320.0,
             save_requests: 0,
-            selected_collection_index: None,
+            selected_folder: None,
             focus_variable: None,
         }
     });

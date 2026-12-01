@@ -158,7 +158,7 @@ pub fn SaveRequestModal(on_close: EventHandler<()>) -> Element {
                                         let collection_name = new_collection_name.read().trim().to_string();
                                         if !collection_name.is_empty() {
                                             let mut data = app_data.write();
-                                            data.collections.push(CollectionItem::Folder { name: collection_name, items: vec![], source_url: None, variables: vec![], auth: Default::default(), path: None, scripts: Default::default() });
+                                            data.collections.push(CollectionItem::Folder { name: collection_name, items: vec![], source_url: None, variables: vec![], auth: Default::default(), path: None, scripts: Default::default(), headers: Vec::new() });
                                             let new_index = data.collections.len() - 1;
                                             drop(data);
                                             selected.set(Some(vec![new_index]));

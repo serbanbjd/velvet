@@ -276,6 +276,7 @@ mod tests {
                 auth: AuthConfig::default(),
                 path: None,
                 scripts: Default::default(),
+                headers: Vec::new(),
             }],
             ..AppData::default()
         }
@@ -293,6 +294,7 @@ mod tests {
                 auth: AuthConfig::default(),
                 path: None,
                 scripts: Default::default(),
+                headers: Vec::new(),
             },
             CollectionItem::Request("C".into(), request("c", "")),
         ];

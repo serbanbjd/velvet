@@ -249,6 +249,7 @@ fn parse(files: &Files, dir: &Path) -> anyhow::Result<CollectionItem> {
         auth: collection.auth,
         path: Some(dir.to_string_lossy().into_owned()),
         scripts: collection.scripts,
+        headers: pair_rows(collection.headers),
     })
 }
 
@@ -307,10 +308,15 @@ fn parse_items(files: &Files, rel: &Path, order: &[String]) -> anyhow::Result<Ve
                 name,
                 items: parse_items(files, &path, &folder.order)?,
                 source_url: None,
-                variables: vec![],
-                auth: AuthConfig::default(),
+                variables: folder
+                    .variables
+                    .into_iter()
+                    .map(VariableFile::into_variable)
+                    .collect(),
+                auth: folder.auth,
                 path: None,
-                scripts: Default::default(),
+                scripts: folder.scripts,
+                headers: pair_rows(folder.headers),
             });
         }
     }
@@ -464,6 +470,7 @@ fn render(collection: &CollectionItem) -> Files {
         variables,
         auth,
         scripts,
+        headers,
         ..
     } = collection
     else {
@@ -475,6 +482,7 @@ fn render(collection: &CollectionItem) -> Files {
         source_url: source_url.clone(),
         variables: variables.iter().map(VariableFile::from_variable).collect(),
         auth: auth.clone(),
+        headers: row_pairs(headers),
         scripts: scripts.clone(),
         order,
     };
@@ -501,13 +509,25 @@ fn render_items(items: &[CollectionItem], rel: &Path, files: &mut Files) -> Vec<
                 files.insert(rel.join(&entry), to_yaml(&file));
                 order.push(entry);
             }
-            CollectionItem::Folder { name, items, .. } => {
+            CollectionItem::Folder {
+                name,
+                items,
+                variables,
+                auth,
+                headers,
+                scripts,
+                ..
+            } => {
                 let entry = unique_name(&taken, &file_stem(name), None);
                 taken.insert(entry.to_lowercase());
                 let path = rel.join(&entry);
                 let inner = render_items(items, &path, files);
                 let folder = FolderFile {
                     name: name.clone(),
+                    variables: variables.iter().map(VariableFile::from_variable).collect(),
+                    auth: auth.clone(),
+                    headers: row_pairs(headers),
+                    scripts: scripts.clone(),
                     order: inner,
                 };
                 files.insert(path.join(FOLDER_FILE), to_yaml(&folder));
@@ -583,53 +603,134 @@ fn file_stem(name: &str) -> String {
 // --------------------------------------------------- the data file's stub
 
 /// What the data file keeps of a linked collection: its name and folder,
-/// and the local current values of its variables.
+/// and the local current values of its variables and its folders'.
 pub fn stub(collection: &CollectionItem) -> CollectionItem {
     match collection {
-        CollectionItem::Folder {
-            name,
-            variables,
-            path,
-            ..
-        } => CollectionItem::Folder {
-            name: name.clone(),
-            items: vec![],
-            source_url: None,
-            variables: variables
-                .iter()
-                .filter(|v| !v.current_value.is_empty())
-                .map(|v| EnvVariable {
-                    key: v.key.clone(),
-                    current_value: v.current_value.clone(),
-                    // So the vault resolves a sealed value here too.
-                    secret: v.secret,
-                    ..EnvVariable::default()
-                })
-                .collect(),
-            auth: AuthConfig::default(),
-            path: path.clone(),
-            scripts: Default::default(),
-        },
+        CollectionItem::Folder { path, .. } => {
+            let mut stub = local_values(collection).unwrap_or_else(|| CollectionItem::Folder {
+                name: crate::collections::item_name(collection).to_string(),
+                items: vec![],
+                source_url: None,
+                variables: vec![],
+                auth: AuthConfig::default(),
+                path: None,
+                scripts: Default::default(),
+                headers: Vec::new(),
+            });
+            if let CollectionItem::Folder {
+                path: stub_path, ..
+            } = &mut stub
+            {
+                stub_path.clone_from(path);
+            }
+            stub
+        }
         other => other.clone(),
     }
 }
 
+/// `folder` cut down to its variables' current values and its subfolders
+/// that hold any; `None` for a folder without any.
+fn local_values(folder: &CollectionItem) -> Option<CollectionItem> {
+    let CollectionItem::Folder {
+        name,
+        items,
+        variables,
+        ..
+    } = folder
+    else {
+        return None;
+    };
+    let variables: Vec<EnvVariable> = variables
+        .iter()
+        .filter(|v| !v.current_value.is_empty())
+        .map(|v| EnvVariable {
+            key: v.key.clone(),
+            current_value: v.current_value.clone(),
+            // So the vault resolves a sealed value here too.
+            secret: v.secret,
+            ..EnvVariable::default()
+        })
+        .collect();
+    // Sibling folders that share a name are told apart by their order, so a
+    // namesake without values leaves an empty stand-in when a later one has
+    // some.
+    let kept: Vec<(&str, Option<CollectionItem>)> = items
+        .iter()
+        .filter(|item| matches!(item, CollectionItem::Folder { .. }))
+        .map(|item| (crate::collections::item_name(item), local_values(item)))
+        .collect();
+    let items: Vec<CollectionItem> = kept
+        .iter()
+        .enumerate()
+        .filter_map(|(i, (name, values))| match values {
+            Some(values) => Some(values.clone()),
+            None => kept[i + 1..]
+                .iter()
+                .any(|(later, values)| later == name && values.is_some())
+                .then(|| CollectionItem::Folder {
+                    name: name.to_string(),
+                    items: Vec::new(),
+                    source_url: None,
+                    variables: Vec::new(),
+                    auth: AuthConfig::default(),
+                    path: None,
+                    scripts: Default::default(),
+                    headers: Vec::new(),
+                }),
+        })
+        .collect();
+    (!variables.is_empty() || !items.is_empty()).then(|| CollectionItem::Folder {
+        name: name.clone(),
+        items,
+        source_url: None,
+        variables,
+        auth: AuthConfig::default(),
+        path: None,
+        scripts: Default::default(),
+        headers: Vec::new(),
+    })
+}
+
 /// `loaded`, read from the folder, with the local values kept in `stub`.
 pub fn with_local_values(mut loaded: CollectionItem, stub: &CollectionItem) -> CollectionItem {
+    keep_local_values(&mut loaded, stub);
+    loaded
+}
+
+fn keep_local_values(loaded: &mut CollectionItem, stub: &CollectionItem) {
     if let (
-        CollectionItem::Folder { variables, .. },
         CollectionItem::Folder {
-            variables: local, ..
+            variables, items, ..
         },
-    ) = (&mut loaded, stub)
+        CollectionItem::Folder {
+            variables: local,
+            items: local_items,
+            ..
+        },
+    ) = (loaded, stub)
     {
         for var in variables {
             if let Some(value) = local.iter().find(|l| l.key == var.key) {
                 var.current_value = value.current_value.clone();
             }
         }
+        // The nth stub folder with a name goes to the nth loaded one.
+        for (i, local_folder) in local_items.iter().enumerate() {
+            let name = crate::collections::item_name(local_folder);
+            let is_named = |item: &CollectionItem| {
+                matches!(item, CollectionItem::Folder { .. })
+                    && crate::collections::item_name(item) == name
+            };
+            let nth = local_items[..i]
+                .iter()
+                .filter(|item| is_named(item))
+                .count();
+            if let Some(folder) = items.iter_mut().filter(|item| is_named(item)).nth(nth) {
+                keep_local_values(folder, local_folder);
+            }
+        }
     }
-    loaded
 }
 
 /// Reads every linked collection in `collections` from its folder. A
@@ -806,6 +907,8 @@ struct CollectionFile {
     variables: Vec<VariableFile>,
     #[serde(default, skip_serializing_if = "is_default_auth", with = "auth_yaml")]
     auth: AuthConfig,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    headers: Vec<Pair>,
     #[serde(default, skip_serializing_if = "RequestScripts::is_empty")]
     scripts: RequestScripts,
     /// Request files and folders in the order the sidebar shows them.
@@ -817,6 +920,14 @@ struct CollectionFile {
 struct FolderFile {
     #[serde(default)]
     name: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    variables: Vec<VariableFile>,
+    #[serde(default, skip_serializing_if = "is_default_auth", with = "auth_yaml")]
+    auth: AuthConfig,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    headers: Vec<Pair>,
+    #[serde(default, skip_serializing_if = "RequestScripts::is_empty")]
+    scripts: RequestScripts,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     order: Vec<String>,
 }
@@ -1094,6 +1205,7 @@ mod tests {
                     auth: AuthConfig::default(),
                     path: None,
                     scripts: Default::default(),
+                    headers: Vec::new(),
                 },
                 request("A", "{{base}}/a"),
                 request("a", "{{base}}/b"),
@@ -1108,6 +1220,7 @@ mod tests {
             auth: AuthConfig::default(),
             path: Some(dir.to_string_lossy().into_owned()),
             scripts: Default::default(),
+            headers: Vec::new(),
         }
     }
 
@@ -1390,6 +1503,71 @@ auth:
         assert_eq!(variables[0].initial_value, "");
         let loaded = parse(&render(&original), &dir).unwrap();
         assert_eq!(with_local_values(loaded, &stub), original);
+    }
+
+    #[test]
+    fn same_named_folders_keep_their_own_local_values() {
+        let dir = temp_dir();
+        let folder = |value: &str| CollectionItem::Folder {
+            name: "v1".into(),
+            items: Vec::new(),
+            source_url: None,
+            variables: vec![EnvVariable {
+                current_value: value.into(),
+                ..EnvVariable::new("token", "")
+            }],
+            auth: AuthConfig::default(),
+            path: None,
+            scripts: Default::default(),
+            headers: Vec::new(),
+        };
+        for values in [["a", "b"], ["", "b"], ["a", ""]] {
+            let mut original = collection(&dir);
+            if let CollectionItem::Folder { items, .. } = &mut original {
+                items.push(folder(values[0]));
+                items.push(folder(values[1]));
+            }
+            let loaded = parse(&render(&original), &dir).unwrap();
+            assert_eq!(
+                with_local_values(loaded, &stub(&original)),
+                original,
+                "{values:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn folder_settings_survive_the_files() {
+        let dir = temp_dir();
+        let mut original = collection(&dir);
+        if let CollectionItem::Folder { items, headers, .. } = &mut original {
+            headers.push(KeyValue::new("Accept", "application/json"));
+            if let CollectionItem::Folder {
+                variables,
+                auth,
+                headers,
+                scripts,
+                ..
+            } = &mut items[1]
+            {
+                variables.push(EnvVariable {
+                    current_value: "local".into(),
+                    ..EnvVariable::new("role", "admin")
+                });
+                auth.auth_type = AuthType::Basic;
+                auth.basic_username = "root".into();
+                headers.push(KeyValue::new("X-Team", "admin"));
+                scripts.pre_request = "log(\"admin\");".into();
+            }
+        }
+        let files = render(&original);
+        let text =
+            String::from_utf8(files[Path::new("Users - admin/folder.yaml")].clone()).unwrap();
+        assert!(text.contains("X-Team"), "{text}");
+        assert!(!text.contains("local"), "{text}");
+        let loaded = parse(&files, &dir).unwrap();
+        // The folder variable's local value comes back from the stub.
+        assert_eq!(with_local_values(loaded, &stub(&original)), original);
     }
 
     #[test]

@@ -114,13 +114,8 @@ fn check_storable(value: String) -> Result<String, String> {
 /// collection). A new variable goes to the active environment, or to the
 /// request's collection when no environment is active. Returns false when
 /// there is nowhere to put it.
-pub fn store_captured(
-    app: &mut AppData,
-    collection: Option<usize>,
-    name: &str,
-    value: &str,
-) -> bool {
-    let source = lookup(app, collection, name)
+pub fn store_captured(app: &mut AppData, at: Option<&[usize]>, name: &str, value: &str) -> bool {
+    let source = lookup(app, at, name)
         .map(|info| info.source)
         .or_else(|| {
             app.environments
@@ -128,8 +123,11 @@ pub fn store_captured(
                 .position(|e| e.is_active)
                 .map(VarSource::Environment)
         })
-        .or_else(|| collection.map(VarSource::Collection));
-    let Some(vars) = source.and_then(|s| variables_of_mut(app, s)) else {
+        .or_else(|| {
+            at.and_then(|at| at.first())
+                .map(|&i| VarSource::Collection(vec![i]))
+        });
+    let Some(vars) = source.and_then(|s| variables_of_mut(app, &s)) else {
         return false;
     };
     match vars.iter_mut().rev().find(|v| v.enabled && v.key == name) {
@@ -146,14 +144,14 @@ pub fn store_captured(
 /// each capture did; a value with nowhere to go becomes an error.
 pub fn apply_captures(
     app: &mut AppData,
-    collection: Option<usize>,
+    at: Option<&[usize]>,
     captures: &[ResponseCapture],
     response: &ResponseData,
 ) -> Vec<CaptureResult> {
     let mut results = run_captures(captures, response);
     for result in &mut results {
         if let Ok(value) = &result.value {
-            if !store_captured(app, collection, &result.variable, value) {
+            if !store_captured(app, at, &result.variable, value) {
                 result.value = Err("No active environment to store it in".to_string());
             }
         }
@@ -295,11 +293,17 @@ mod tests {
                 auth: Default::default(),
                 path: None,
                 scripts: Default::default(),
+                headers: Vec::new(),
             }],
             ..AppData::default()
         };
         let captures = vec![capture("token", CaptureSource::Body, "token")];
-        let results = apply_captures(&mut app, Some(0), &captures, &response(r#"{"token":"x"}"#));
+        let results = apply_captures(
+            &mut app,
+            Some(&[0]),
+            &captures,
+            &response(r#"{"token":"x"}"#),
+        );
         assert_eq!(results[0].value, Ok("x".to_string()));
         match &app.collections[0] {
             CollectionItem::Folder { variables, .. } => {

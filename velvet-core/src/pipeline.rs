@@ -16,7 +16,9 @@ use crate::models::{
 use crate::network::Clients;
 use crate::networking::{send_request, SendError};
 use crate::scripting::{apply_changes, run_scripts_async, scripts_for, Phase, ScriptVars};
-use crate::variables::{collection_index_for, request_auth, request_scope};
+use crate::variables::{
+    folder_path_for, inherited_headers, request_auth, request_scope, with_inherited_headers,
+};
 
 /// Short, scoped access to the app's data while a request runs.
 pub trait DataAccess {
@@ -70,10 +72,16 @@ pub async fn run_request(
     saved_id: Option<&str>,
     record: bool,
 ) -> RunOutcome {
-    let collection = |data: &AppData| collection_index_for(data, saved_id);
+    let at = |data: &AppData| folder_path_for(data, saved_id);
     let mut req = request;
-    // History entries have no collection, so they keep the resolved auth.
-    req.auth = data.read(|d| request_auth(d, collection(d), &req.auth));
+    // History entries have no collection, so they keep the resolved auth
+    // and the headers their folders add.
+    data.read(|d| {
+        let at = at(d);
+        req.auth = request_auth(d, at.as_deref(), &req.auth);
+        let own = std::mem::take(&mut req.headers);
+        req.headers = with_inherited_headers(inherited_headers(d, at.as_deref()), own);
+    });
     let mut report = ScriptReport::default();
     // History keeps the request as written: its scripts run again when it
     // is sent from there.
@@ -83,13 +91,13 @@ pub async fn run_request(
     // copy of the request and variables, off the async thread; their
     // variable changes are applied before sending.
     let mut script_error = None;
-    let pre = data.read(|d| scripts_for(d, collection(d), &req, Phase::PreRequest));
+    let pre = data.read(|d| scripts_for(d, at(d).as_deref(), &req, Phase::PreRequest));
     if !pre.is_empty() {
-        let vars = data.read(|d| ScriptVars::from_app(d, collection(d)));
+        let vars = data.read(|d| ScriptVars::from_app(d, at(d).as_deref()));
         let run = run_scripts_async(Phase::PreRequest, pre, req.clone(), None, vars).await;
         data.write(|d| {
-            let c = collection(d);
-            apply_changes(d, c, &run.changes)
+            let c = at(d);
+            apply_changes(d, c.as_deref(), &run.changes)
         });
         if run.failed() {
             script_error = Some(run.report.errors.join("\n"));
@@ -99,7 +107,7 @@ pub async fn run_request(
         report.extend(run.report);
     }
 
-    let scope = data.read(|d| request_scope(d, collection(d)));
+    let scope = data.read(|d| request_scope(d, at(d).as_deref()));
     let sent = req.clone();
     let response = match script_error {
         Some(error) => SendError::Script(error).to_response(),
@@ -114,17 +122,17 @@ pub async fn run_request(
         Vec::new()
     } else {
         data.write(|d| {
-            let c = collection(d);
-            apply_captures(d, c, &sent.captures, &response)
+            let c = at(d);
+            apply_captures(d, c.as_deref(), &sent.captures, &response)
         })
     };
 
     // Post-response scripts, after captures so they can see and override
     // what the captures stored. Nothing to test when no response arrived.
     if response.status != 0 {
-        let post = data.read(|d| scripts_for(d, collection(d), &sent, Phase::PostResponse));
+        let post = data.read(|d| scripts_for(d, at(d).as_deref(), &sent, Phase::PostResponse));
         if !post.is_empty() {
-            let vars = data.read(|d| ScriptVars::from_app(d, collection(d)));
+            let vars = data.read(|d| ScriptVars::from_app(d, at(d).as_deref()));
             let run = run_scripts_async(
                 Phase::PostResponse,
                 post,
@@ -134,8 +142,8 @@ pub async fn run_request(
             )
             .await;
             data.write(|d| {
-                let c = collection(d);
-                apply_changes(d, c, &run.changes)
+                let c = at(d);
+                apply_changes(d, c.as_deref(), &run.changes)
             });
             report.extend(run.report);
         }
@@ -158,8 +166,9 @@ pub async fn run_request(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum VarOwner {
     Environment(String),
-    /// A top-level collection, by name.
-    Collection(String),
+    /// A collection or a folder in it, by the names on its path: the
+    /// collection's first.
+    Collection(Vec<String>),
 }
 
 /// A variable whose current value changed.
@@ -188,20 +197,95 @@ fn nth_of<T: PartialEq + Clone>(names: impl Iterator<Item = T>) -> Vec<(T, usize
 }
 
 fn var_lists(app: &AppData) -> Vec<(VarOwner, &Vec<EnvVariable>)> {
+    fn walk<'a>(
+        items: &'a [crate::models::CollectionItem],
+        path: &mut Vec<String>,
+        lists: &mut Vec<(VarOwner, &'a Vec<EnvVariable>)>,
+    ) {
+        for item in items {
+            if let crate::models::CollectionItem::Folder {
+                name,
+                variables,
+                items,
+                ..
+            } = item
+            {
+                path.push(name.clone());
+                lists.push((VarOwner::Collection(path.clone()), variables));
+                walk(items, path, lists);
+                path.pop();
+            }
+        }
+    }
     let mut lists: Vec<(VarOwner, &Vec<EnvVariable>)> = app
         .environments
         .iter()
         .map(|e| (VarOwner::Environment(e.name.clone()), &e.variables))
         .collect();
-    for item in &app.collections {
+    walk(&app.collections, &mut Vec::new(), &mut lists);
+    lists
+}
+
+/// The variables of the folder at the name `path`, its collection first.
+fn folder_vars_mut<'a>(
+    items: &'a mut [crate::models::CollectionItem],
+    path: &[String],
+) -> Vec<&'a mut Vec<EnvVariable>> {
+    let Some((first, rest)) = path.split_first() else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    for item in items {
         if let crate::models::CollectionItem::Folder {
-            name, variables, ..
+            name,
+            variables,
+            items,
+            ..
         } = item
         {
-            lists.push((VarOwner::Collection(name.clone()), variables));
+            if name != first {
+                continue;
+            }
+            if rest.is_empty() {
+                found.push(variables);
+            } else {
+                found.extend(folder_vars_mut(items, rest));
+            }
         }
     }
-    lists
+    found
+}
+
+/// The owner of the folder at index path `at`, and which of the folders
+/// with the same name path it is (see [`VarEdit::owner_nth`]).
+pub fn folder_owner(
+    items: &[crate::models::CollectionItem],
+    at: &[usize],
+) -> Option<(VarOwner, usize)> {
+    fn walk(
+        items: &[crate::models::CollectionItem],
+        index: &mut Vec<usize>,
+        names: &mut Vec<String>,
+        at: &[usize],
+        found: &mut Vec<(Vec<String>, bool)>,
+    ) {
+        for (i, item) in items.iter().enumerate() {
+            if let crate::models::CollectionItem::Folder { name, items, .. } = item {
+                index.push(i);
+                names.push(name.clone());
+                found.push((names.clone(), index.as_slice() == at));
+                walk(items, index, names, at, found);
+                names.pop();
+                index.pop();
+            }
+        }
+    }
+    let mut found = Vec::new();
+    walk(items, &mut Vec::new(), &mut Vec::new(), at, &mut found);
+    let pos = found.iter().position(|(_, here)| *here)?;
+    let names = found[pos].0.clone();
+    let nth = found[..pos].iter().filter(|(n, _)| *n == names).count();
+    Some((VarOwner::Collection(names), nth))
 }
 
 /// The variables whose current value is different in `after` than in
@@ -242,7 +326,7 @@ pub fn variable_edits(before: &AppData, after: &AppData) -> Vec<VarEdit> {
 }
 
 /// Applies [`variable_edits`] to `app`, adding variables that aren't
-/// there. Edits for an environment or collection that no longer exists are
+/// there. Edits for an environment or folder that no longer exists are
 /// dropped.
 pub fn apply_variable_edits(app: &mut AppData, edits: &[VarEdit]) {
     for edit in edits {
@@ -253,15 +337,8 @@ pub fn apply_variable_edits(app: &mut AppData, edits: &[VarEdit]) {
                 .filter(|e| e.name == *name)
                 .nth(edit.owner_nth)
                 .map(|e| &mut e.variables),
-            VarOwner::Collection(name) => app
-                .collections
-                .iter_mut()
-                .filter_map(|c| match c {
-                    crate::models::CollectionItem::Folder {
-                        name: n, variables, ..
-                    } if n == name => Some(variables),
-                    _ => None,
-                })
+            VarOwner::Collection(path) => folder_vars_mut(&mut app.collections, path)
+                .into_iter()
                 .nth(edit.owner_nth),
         };
         let Some(vars) = vars else { continue };
@@ -363,6 +440,7 @@ mod tests {
                 },
                 path: None,
                 scripts: Default::default(),
+                headers: Vec::new(),
             }],
             ..AppData::default()
         };
@@ -409,6 +487,51 @@ mod tests {
         assert!(out.response.body.contains("script failed"));
         assert!(!out.passed());
         assert!(data.borrow().history.is_empty());
+    }
+
+    #[test]
+    fn edits_to_a_sub_folder_variable_are_kept() {
+        let folder = |name: &str, items, variables| CollectionItem::Folder {
+            name: name.into(),
+            items,
+            source_url: None,
+            variables,
+            auth: AuthConfig::default(),
+            path: None,
+            scripts: Default::default(),
+            headers: Vec::new(),
+        };
+        let before = AppData {
+            collections: vec![folder(
+                "API",
+                vec![folder(
+                    "Auth",
+                    Vec::new(),
+                    vec![EnvVariable::new("token", "")],
+                )],
+                Vec::new(),
+            )],
+            ..AppData::default()
+        };
+        let mut after = before.clone();
+        let vars = folder_vars_mut(&mut after.collections, &["API".into(), "Auth".into()]);
+        vars.into_iter().next().unwrap()[0].current_value = "t-1".into();
+
+        let edits = variable_edits(&before, &after);
+        assert_eq!(
+            edits,
+            vec![VarEdit {
+                owner: VarOwner::Collection(vec!["API".into(), "Auth".into()]),
+                owner_nth: 0,
+                key: "token".into(),
+                nth: 0,
+                current_value: "t-1".into(),
+            }]
+        );
+        let mut fresh = before.clone();
+        apply_variable_edits(&mut fresh, &edits);
+        let vars = folder_vars_mut(&mut fresh.collections, &["API".into(), "Auth".into()]);
+        assert_eq!(vars.into_iter().next().unwrap()[0].current_value, "t-1");
     }
 
     fn env(name: &str, vars: &[(&str, &str)]) -> Environment {
@@ -458,5 +581,39 @@ mod tests {
         apply_variable_edits(&mut fresh, &edits);
         assert_eq!(fresh.environments[0].variables[0].current_value, "9");
         assert_eq!(fresh.environments[0].variables[1].current_value, "2");
+    }
+
+    #[test]
+    fn same_named_folders_are_told_apart() {
+        let folder = |name: &str, variables| CollectionItem::Folder {
+            name: name.into(),
+            items: Vec::new(),
+            source_url: None,
+            variables,
+            auth: AuthConfig::default(),
+            path: None,
+            scripts: Default::default(),
+            headers: Vec::new(),
+        };
+        let before = AppData {
+            collections: vec![
+                folder("API", vec![EnvVariable::new("a", "")]),
+                folder("API", vec![EnvVariable::new("a", "")]),
+            ],
+            ..AppData::default()
+        };
+        let mut after = before.clone();
+        if let CollectionItem::Folder { variables, .. } = &mut after.collections[1] {
+            variables[0].current_value = "x".into();
+        }
+        let edits = variable_edits(&before, &after);
+        assert_eq!(edits.len(), 1);
+        assert_eq!(
+            folder_owner(&before.collections, &[1]),
+            Some((edits[0].owner.clone(), edits[0].owner_nth))
+        );
+        let mut fresh = before.clone();
+        apply_variable_edits(&mut fresh, &edits);
+        assert_eq!(fresh, after);
     }
 }

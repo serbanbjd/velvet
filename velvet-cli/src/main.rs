@@ -226,7 +226,7 @@ struct AuthArgs {
     /// No auth
     #[arg(long, group = "auth_choice")]
     none: bool,
-    /// Use the collection's auth (requests only)
+    /// Use the auth of the request's folders or collection (requests only)
     #[arg(long, group = "auth_choice")]
     inherit: bool,
 }
@@ -873,7 +873,7 @@ fn run(cli: Cli) -> Result<i32> {
                     }
                 },
             ));
-            let edits = before.edits(&data.borrow(), folder.first().copied());
+            let edits = before.edits(&data.borrow(), Some(&folder), true);
             let saved = save_after_send(&mut store, |store| {
                 apply_edits(store, ws_name.as_deref(), &edits)?;
                 if edits.is_empty() {
@@ -978,7 +978,11 @@ fn run(cli: Cli) -> Result<i32> {
                 anyhow!("--as must be one of: curl, fetch, python, rust (got '{language}')")
             })?;
             let ws = store.workspace(ws_name.as_deref())?;
-            let request = tree::get_request(ws.collections, &path)?.clone();
+            let mut request = tree::get_request(ws.collections, &path)?.clone();
+            request.headers = engine::variables::with_inherited_headers(
+                tree::inherited_headers_for(ws.collections, &path),
+                request.headers,
+            );
             let collection_vars = tree::collection_variables_for(ws.collections, &path);
             let options = SendOptions {
                 env,
@@ -987,7 +991,7 @@ fn run(cli: Cli) -> Result<i32> {
                 fail: false,
                 timeout: None,
             };
-            let scope = pick_environment(ws.environments, collection_vars, &options)?;
+            let scope = pick_environment(ws.environments, &collection_vars, &options)?;
             // Like every other output, secrets are masked unless asked for.
             let scope = if reveal {
                 scope
@@ -1242,9 +1246,36 @@ fn execute(
         false,
     ));
     let after = data.into_inner();
-    let collection = engine::variables::collection_index_for(&after, saved_id.as_deref());
-    let edits = before.edits(&after, collection);
+    let at = engine::variables::folder_path_for(&after, saved_id.as_deref());
+    let edits = before.edits(&after, at.as_deref(), false);
     Ok((outcome, edits))
+}
+
+/// The first folder under the folder at `at` (depth first) that defines
+/// the variable `key`.
+fn folder_defining(
+    items: &[engine::models::CollectionItem],
+    at: &[usize],
+    key: &str,
+) -> Option<Vec<usize>> {
+    let engine::models::CollectionItem::Folder {
+        items: children, ..
+    } = collections::item_at(items, at)?
+    else {
+        return None;
+    };
+    children.iter().enumerate().find_map(|(i, child)| {
+        let engine::models::CollectionItem::Folder { variables, .. } = child else {
+            return None;
+        };
+        let mut path = at.to_vec();
+        path.push(i);
+        if variables.iter().any(|v| v.enabled && v.key == key) {
+            Some(path)
+        } else {
+            folder_defining(items, &path, key)
+        }
+    })
 }
 
 /// The workspace copy as it was before a run, to tell what the run changed.
@@ -1258,40 +1289,50 @@ impl RunBase {
     /// What captures and scripts changed, for [`apply_edits`]. A --var value
     /// is never saved unless a capture or script set it. The environment
     /// made up for --var is never saved either: what was stored in it goes
-    /// where it would have gone without --var, `collection` (the request's
-    /// collection, by index).
+    /// where it would have gone without --var, for a request in the folder
+    /// at `at` (an index path): the nearest folder defining the variable,
+    /// else the collection.
+    ///
+    /// With `below` (a collection run, where `at` is the folder run), a
+    /// folder under `at` defining the variable counts too, since the
+    /// requests that ran are in it.
     fn edits(
         &self,
         after: &engine::models::AppData,
-        collection: Option<usize>,
+        at: Option<&[usize]>,
+        below: bool,
     ) -> Vec<engine::pipeline::VarEdit> {
+        use engine::pipeline::VarOwner;
         let mut edits = engine::pipeline::variable_edits(&self.data, after);
         if !self.made_up_env {
             return edits;
         }
-        let collection = collection.and_then(|i| match after.collections.get(i) {
-            // Which of the same-named collections it is, counted like
-            // `variable_edits` does.
-            Some(engine::models::CollectionItem::Folder { name, .. }) => {
-                let nth = after.collections[..i]
-                    .iter()
-                    .filter(|c| {
-                        matches!(c, engine::models::CollectionItem::Folder { name: n, .. } if n == name)
-                    })
-                    .count();
-                Some((name.clone(), nth))
-            }
-            _ => None,
-        });
-        let made_up = engine::pipeline::VarOwner::Environment(CLI_ENV.to_string());
+        let mut without = after.clone();
+        without
+            .environments
+            .retain(|e| !(e.is_active && e.name == CLI_ENV));
+        let made_up = VarOwner::Environment(CLI_ENV.to_string());
         edits.retain_mut(|edit| {
             if edit.owner != made_up {
                 return true;
             }
-            match &collection {
-                Some((name, nth)) => {
-                    edit.owner = engine::pipeline::VarOwner::Collection(name.clone());
-                    edit.owner_nth = *nth;
+            let found = match engine::variables::lookup(&without, at, &edit.key).map(|v| v.source) {
+                Some(engine::variables::VarSource::Collection(path)) => Some(path),
+                _ => None,
+            };
+            let folder = found
+                .or_else(|| {
+                    let at = at.filter(|_| below)?;
+                    folder_defining(&after.collections, at, &edit.key)
+                })
+                .or_else(|| at.and_then(|at| at.first()).map(|&i| vec![i]));
+            match folder
+                .as_deref()
+                .and_then(|at| engine::pipeline::folder_owner(&after.collections, at))
+            {
+                Some((owner, nth)) => {
+                    edit.owner = owner;
+                    edit.owner_nth = nth;
                     true
                 }
                 None => false,

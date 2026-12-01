@@ -158,7 +158,7 @@ pub fn Sidebar(on_resize: EventHandler<MouseEvent>) -> Element {
                 on_close: move |_| is_creating_collection.set(false),
                 on_create: move |name: String| {
                     let new_idx = app_data.read().collections.len();
-                    app_data.write().collections.push(CollectionItem::Folder { name: name.clone(), items: vec![], source_url: None, variables: vec![], auth: Default::default(), path: None, scripts: Default::default() });
+                    app_data.write().collections.push(CollectionItem::Folder { name: name.clone(), items: vec![], source_url: None, variables: vec![], auth: Default::default(), path: None, scripts: Default::default(), headers: Vec::new() });
                     expanded_collections.write().insert(format!("{}:{}", new_idx, name));
                     is_creating_collection.set(false);
                 }
@@ -179,7 +179,7 @@ pub fn Sidebar(on_resize: EventHandler<MouseEvent>) -> Element {
                 button_label: "Create Folder".to_string(),
                 on_close: move |_| is_creating_nested_folder.set(None),
                 on_create: move |name: String| {
-                    let new_item = CollectionItem::Folder { name: name.clone(), items: vec![], source_url: None, variables: vec![], auth: Default::default(), path: None, scripts: Default::default() };
+                    let new_item = CollectionItem::Folder { name: name.clone(), items: vec![], source_url: None, variables: vec![], auth: Default::default(), path: None, scripts: Default::default(), headers: Vec::new() };
                     let mut data = app_data.write();
                     add_item_to_path(&mut data.collections, &nav_path_clone, "", new_item);
                     expanded_collections.write().insert(format!("{}/{}", state_key_clone, name));
