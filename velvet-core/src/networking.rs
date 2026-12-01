@@ -491,8 +491,11 @@ pub fn url_and_query(
 /// A URL query pair after its variables are filled in. A bare `{{common}}`
 /// whose value is query text (`page=1&limit=50`) is that text's pairs, as
 /// it was when the whole URL was filled in before splitting.
-pub fn query_text_pairs((key, value): (String, String)) -> Vec<(String, String)> {
-    if !value.is_empty() || !(key.contains('=') || key.contains('&')) {
+///
+/// `written` is the key as the URL has it, before variables: only a key
+/// that held a variable is split, so an encoded `%3D` in a plain key stays.
+pub fn query_text_pairs(written: &str, (key, value): (String, String)) -> Vec<(String, String)> {
+    if !value.is_empty() || !written.contains("{{") || !(key.contains('=') || key.contains('&')) {
         return vec![(key, value)];
     }
     key.split('&')
@@ -552,7 +555,7 @@ fn query_params(
         if k.is_empty() {
             continue;
         }
-        for pair in query_text_pairs(resolve_pair(k, v, active_env)?) {
+        for pair in query_text_pairs(k, resolve_pair(k, v, active_env)?) {
             // `pair.0` is decoded already; decoding again would turn a
             // `%2B` that became `+` into a space.
             if seen_keys.contains(&pair.0) {
@@ -890,6 +893,15 @@ mod tests {
         req.headers = kv(&[("X-Off", "1"), ("X-On", "2")]);
         req.headers[0].enabled = false;
         assert_eq!(header_pairs(&req, None).unwrap(), pairs(&[("X-On", "2")]));
+    }
+
+    #[test]
+    fn an_encoded_equals_in_a_plain_key_is_kept() {
+        let mut req = RequestState::new(HttpMethod::GET);
+        req.url = "https://x.dev/s?dG9rZW4%3D".into();
+        let opened = crate::models::normalize_request_url_params(req);
+        let (_, query) = url_and_query(&opened, None).unwrap();
+        assert_eq!(query, vec![("dG9rZW4=".to_string(), String::new())]);
     }
 
     #[test]
