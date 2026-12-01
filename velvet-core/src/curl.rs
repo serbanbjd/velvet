@@ -638,10 +638,8 @@ mod tests {
         )
         .unwrap();
         assert_eq!(req.url, "https://x.dev/api?a=1&b=2");
-        assert_eq!(
-            req.headers[0],
-            ("accept".to_string(), "application/json".to_string())
-        );
+        assert_eq!(req.headers[0].key, "accept");
+        assert_eq!(req.headers[0].value, "application/json");
         assert_eq!(req.body.raw_content, r#"{"n":1}"#);
     }
 
@@ -651,7 +649,7 @@ mod tests {
         assert!(req
             .headers
             .iter()
-            .any(|(k, v)| k == "Content-Type" && v == "application/x-www-form-urlencoded"));
+            .any(|h| h.key == "Content-Type" && h.value == "application/x-www-form-urlencoded"));
         let json = parse_curl(r#"curl https://x.dev -d '{"a":1}'"#).unwrap();
         assert!(json.headers.is_empty());
     }
