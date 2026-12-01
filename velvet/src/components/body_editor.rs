@@ -22,7 +22,7 @@ pub fn beautify_json(input: &str) -> Option<String> {
 }
 
 /// Replaces smart quotes that macOS text substitution inserts while typing.
-fn straighten_quotes(raw: &str) -> String {
+pub(crate) fn straighten_quotes(raw: &str) -> String {
     raw.replace(['\u{201C}', '\u{201D}'], "\"")
         .replace(['\u{2018}', '\u{2019}'], "'")
 }

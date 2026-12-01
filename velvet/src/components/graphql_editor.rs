@@ -1,3 +1,4 @@
+use crate::components::body_editor::straighten_quotes;
 use crate::components::workbench::update_active;
 use crate::engine::graphql::{errors_in, Schema, SchemaField, INTROSPECTION_QUERY};
 use crate::engine::models::{AppData, BodyType, Workspace};
@@ -16,6 +17,14 @@ fn set_textarea(id: &str, text: &str) {
     let js_value = serde_json::to_string(text).unwrap_or_else(|_| "\"\"".to_string());
     let _ = eval(&format!(
         "const ta = document.getElementById('{id}'); if (ta) ta.value = {js_value};"
+    ));
+}
+
+/// Writes straightened text back into a textarea, keeping the cursor.
+fn replace_textarea(id: &str, text: &str) {
+    let js_value = serde_json::to_string(text).unwrap_or_else(|_| "\"\"".to_string());
+    let _ = eval(&format!(
+        "const ta = document.getElementById('{id}'); if (ta) {{ const pos = ta.selectionStart; ta.value = {js_value}; ta.setSelectionRange(pos, pos); }}"
     ));
 }
 
@@ -100,6 +109,8 @@ pub fn GraphqlEditor(tab_id: usize, query: String, variables: String) -> Element
     let vars_for_mount = variables.clone();
     let query_mount_id = query_id.clone();
     let vars_mount_id = vars_id.clone();
+    let query_input_id = query_id.clone();
+    let vars_input_id = vars_id.clone();
     rsx! {
         div { class: "flex-1 min-h-[240px] flex gap-3",
             div { class: "flex-[3] min-w-0 flex flex-col rounded-lg border border-edge bg-panel overflow-hidden focus-within:border-accent/60",
@@ -123,8 +134,13 @@ pub fn GraphqlEditor(tab_id: usize, query: String, variables: String) -> Element
                     placeholder: "query {{\n  me {{ id name }}\n}}",
                     onmounted: move |_| set_textarea(&query_mount_id, &query_for_mount),
                     oninput: move |evt| {
-                        let text = evt.value();
+                        // macOS smart quotes would break the query.
+                        let raw = evt.value();
+                        let text = straighten_quotes(&raw);
                         update_active(workspace, |t| t.request.body.graphql_query = text.clone());
+                        if text != raw {
+                            replace_textarea(&query_input_id, &text);
+                        }
                     },
                 }
             }
@@ -145,8 +161,12 @@ pub fn GraphqlEditor(tab_id: usize, query: String, variables: String) -> Element
                         placeholder: "{{ \"id\": \"{{{{userId}}}}\" }}",
                         onmounted: move |_| set_textarea(&vars_mount_id, &vars_for_mount),
                         oninput: move |evt| {
-                            let text = evt.value();
+                            let raw = evt.value();
+                            let text = straighten_quotes(&raw);
                             update_active(workspace, |t| t.request.body.graphql_variables = text.clone());
+                            if text != raw {
+                                replace_textarea(&vars_input_id, &text);
+                            }
                         },
                     }
                 }
