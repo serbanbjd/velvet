@@ -62,6 +62,10 @@ pub struct ResponseData {
     /// memory only: saved tabs and history keep just the description.
     #[serde(skip)]
     pub binary: Option<std::sync::Arc<Vec<u8>>>,
+    /// Tells this response apart from others in memory, so views can cache
+    /// work per response. Set when it arrives; 0 for restored ones.
+    #[serde(skip)]
+    pub serial: u64,
     /// Milliseconds until the status line and headers arrived (time to
     /// first byte); the rest of `time_ms` is the body download. 0 when not
     /// measured.
@@ -126,6 +130,22 @@ impl ResponseData {
     }
 
     /// Whether the body could be shown as an image.
+    /// Whether this is a binary response whose bytes are gone: they live
+    /// in memory only, so a response restored after a restart keeps just
+    /// its description.
+    pub fn bytes_missing(&self) -> bool {
+        self.binary.is_none()
+            && (!is_text_body(&self.content_type, self.body.as_bytes())
+                // With no Content-Type, only the description tells.
+                || (self.content_type.is_empty() && self.body.starts_with(BINARY_DESCRIPTION)))
+    }
+
+    /// A serial number for a response that just arrived.
+    pub fn next_serial() -> u64 {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    }
+
     pub fn is_image(&self) -> bool {
         self.binary.is_some() && self.content_type.starts_with("image/")
     }
@@ -141,6 +161,10 @@ pub fn media_type(content_type: &str) -> String {
         .trim()
         .to_ascii_lowercase()
 }
+
+/// How the description of a binary response (see [`ResponseData::body`])
+/// starts.
+pub const BINARY_DESCRIPTION: &str = "Binary response (";
 
 /// Whether a response with this `Content-Type` and these bytes should be
 /// shown as text. Text, JSON, XML, JavaScript, YAML, CSV, forms and GraphQL
@@ -1526,6 +1550,31 @@ mod tests {
         };
         let json = serde_json::to_string(&response).unwrap();
         assert!(!json.contains("abc123"), "{json}");
+    }
+
+    #[test]
+    fn a_restored_binary_response_has_no_bytes() {
+        let res = ResponseData {
+            content_type: "application/pdf".into(),
+            body: "Binary response (3 bytes)".into(),
+            binary: Some(std::sync::Arc::new(vec![1, 2, 3])),
+            ..Default::default()
+        };
+        assert!(!res.bytes_missing());
+        let restored: ResponseData =
+            serde_json::from_str(&serde_json::to_string(&res).unwrap()).unwrap();
+        assert!(restored.bytes_missing());
+        let text = ResponseData {
+            content_type: "application/json".into(),
+            body: "{}".into(),
+            ..Default::default()
+        };
+        assert!(!text.bytes_missing());
+        let untyped = ResponseData {
+            body: format!("{BINARY_DESCRIPTION}binary data, 2 bytes), not shown as text."),
+            ..Default::default()
+        };
+        assert!(untyped.bytes_missing());
     }
 
     #[test]

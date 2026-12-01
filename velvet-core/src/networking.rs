@@ -329,6 +329,7 @@ pub async fn send_request(
                 headers,
                 headers_ms,
                 http_version,
+                serial: ResponseData::next_serial(),
                 ..response_from_bytes(status, status_text, content_type, bytes, time_ms)
             })
         }
@@ -391,7 +392,10 @@ fn response_from_bytes(
     ResponseData {
         status,
         status_text,
-        body: format!("Binary response ({kind}, {size_bytes} bytes), not shown as text."),
+        body: format!(
+            "{}{kind}, {size_bytes} bytes), not shown as text.",
+            crate::models::BINARY_DESCRIPTION
+        ),
         time_ms,
         size_bytes,
         content_type,
