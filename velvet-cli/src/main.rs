@@ -731,7 +731,7 @@ fn run(cli: Cli) -> Result<i32> {
             });
             return Ok(finish_send(
                 out,
-                &request.method,
+                &outcome.sent.method,
                 url.as_deref(),
                 &outcome,
                 send.fail,
@@ -795,7 +795,7 @@ fn run(cli: Cli) -> Result<i32> {
             }
             return Ok(finish_send(
                 out,
-                &request.method,
+                &outcome.sent.method,
                 url.as_deref(),
                 &outcome,
                 send.fail,
@@ -1264,7 +1264,17 @@ impl RunBase {
             return edits;
         }
         let collection = collection.and_then(|i| match after.collections.get(i) {
-            Some(engine::models::CollectionItem::Folder { name, .. }) => Some(name.clone()),
+            // Which of the same-named collections it is, counted like
+            // `variable_edits` does.
+            Some(engine::models::CollectionItem::Folder { name, .. }) => {
+                let nth = after.collections[..i]
+                    .iter()
+                    .filter(|c| {
+                        matches!(c, engine::models::CollectionItem::Folder { name: n, .. } if n == name)
+                    })
+                    .count();
+                Some((name.clone(), nth))
+            }
             _ => None,
         });
         let made_up = engine::pipeline::VarOwner::Environment(CLI_ENV.to_string());
@@ -1273,9 +1283,9 @@ impl RunBase {
                 return true;
             }
             match &collection {
-                Some(name) => {
+                Some((name, nth)) => {
                     edit.owner = engine::pipeline::VarOwner::Collection(name.clone());
-                    edit.owner_nth = 0;
+                    edit.owner_nth = *nth;
                     true
                 }
                 None => false,
