@@ -57,15 +57,7 @@ impl Schema {
             .map_err(|_| "The server's answer isn't JSON, so it isn't a GraphQL schema.")?;
         let schema = &json["data"]["__schema"];
         if !schema.is_object() {
-            let errors: Vec<&str> = json["errors"]
-                .as_array()
-                .map(|errors| {
-                    errors
-                        .iter()
-                        .filter_map(|e| e["message"].as_str())
-                        .collect()
-                })
-                .unwrap_or_default();
+            let errors = error_messages(&json);
             return Err(if errors.is_empty() {
                 "The server didn't send a schema. It may have introspection turned off.".into()
             } else {
@@ -142,6 +134,27 @@ fn type_name(t: &Value) -> String {
     }
 }
 
+/// The `message` of each entry of a GraphQL answer's `errors`.
+fn error_messages(json: &Value) -> Vec<&str> {
+    json["errors"]
+        .as_array()
+        .map(|errors| {
+            errors
+                .iter()
+                .filter_map(|e| e["message"].as_str())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The GraphQL error messages in a response body, one per line, if it has
+/// any.
+pub fn errors_in(body: &str) -> Option<String> {
+    let json: Value = serde_json::from_str(body).ok()?;
+    let errors = error_messages(&json);
+    (!errors.is_empty()).then(|| errors.join("\n"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -177,5 +190,15 @@ mod tests {
             .unwrap_err();
         assert_eq!(err, "introspection is off");
         assert!(Schema::from_response("<html>").is_err());
+    }
+
+    #[test]
+    fn errors_in_reads_graphql_error_messages() {
+        assert_eq!(
+            errors_in(r#"{"errors":[{"message":"not allowed"},{"message":"try later"}]}"#),
+            Some("not allowed\ntry later".to_string())
+        );
+        assert_eq!(errors_in("Forbidden"), None);
+        assert_eq!(errors_in(r#"{"errors":[]}"#), None);
     }
 }

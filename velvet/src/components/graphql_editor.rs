@@ -1,5 +1,5 @@
 use crate::components::workbench::update_active;
-use crate::engine::graphql::{Schema, SchemaField, INTROSPECTION_QUERY};
+use crate::engine::graphql::{errors_in, Schema, SchemaField, INTROSPECTION_QUERY};
 use crate::engine::models::{AppData, BodyType, Workspace};
 use crate::engine::networking::send_request;
 use crate::engine::variables::{
@@ -79,12 +79,15 @@ pub fn GraphqlEditor(tab_id: usize, query: String, variables: String) -> Element
         spawn(async move {
             let (request, scope) = request;
             let result = match send_request(&clients(), request, scope).await {
-                Ok(response) if response.status >= 400 => {
-                    Schema::from_response(&response.body).or(Err(format!(
-                        "The server answered {} {}.",
-                        response.status, response.status_text
-                    )))
-                }
+                Ok(response) if response.status >= 400 => Schema::from_response(&response.body)
+                    .map_err(|_| {
+                        errors_in(&response.body).unwrap_or_else(|| {
+                            format!(
+                                "The server answered {} {}.",
+                                response.status, response.status_text
+                            )
+                        })
+                    }),
                 Ok(response) => Schema::from_response(&response.body),
                 Err(err) => Err(err.to_string()),
             };
