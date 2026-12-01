@@ -442,6 +442,9 @@ pub struct AppData {
         skip_serializing_if = "crate::network::NetworkSettings::is_default"
     )]
     pub network: crate::network::NetworkSettings,
+    /// Look for a newer Velvet on GitHub at launch (gear menu).
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    pub check_for_updates: bool,
 }
 
 /// Accent palette for the UI. Both come from the Stitch design export; the
@@ -528,6 +531,7 @@ impl Default for AppData {
             next_tab_id: 0,
             color_scheme: ColorScheme::default(),
             network: crate::network::NetworkSettings::default(),
+            check_for_updates: true,
         }
     }
 }

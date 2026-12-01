@@ -9,6 +9,11 @@ use dioxus::prelude::*;
 #[derive(Clone, Copy)]
 pub struct NetworkError(pub Signal<Option<String>>);
 
+/// A newer Velvet, once the launch check finds one (see
+/// `engine::updates`).
+#[derive(Clone, Copy)]
+pub struct UpdateAvailable(pub Signal<Option<crate::engine::updates::Update>>);
+
 /// Timeout, proxy, trusted certificate authorities and client certificates for
 /// every request. A field is applied when it loses focus, so a path is not
 /// read while it is half typed.

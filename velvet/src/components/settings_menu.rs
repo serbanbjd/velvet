@@ -25,6 +25,8 @@ pub fn SettingsMenu() -> Element {
     let mut cookies_open = use_signal(|| false);
     let mut network_open = use_signal(|| false);
     let network_error = use_context::<crate::components::NetworkError>().0;
+    let update = use_context::<crate::components::UpdateAvailable>().0;
+    let check_for_updates = app_data.read().check_for_updates;
     let current = app_data.read().color_scheme;
 
     let schemes = [
@@ -40,10 +42,13 @@ pub fn SettingsMenu() -> Element {
     rsx! {
         div { class: "relative",
             button {
-                class: format!("{} {}", theme::ICON_BUTTON, if *is_open.read() { "bg-hover text-slate-100" } else { "" }),
+                class: format!("relative {} {}", theme::ICON_BUTTON, if *is_open.read() { "bg-hover text-slate-100" } else { "" }),
                 title: "Settings",
                 onclick: move |_| is_open.toggle(),
                 SettingsIcon { size: 18 }
+                if update.read().is_some() {
+                    span { class: "absolute top-1 right-1 size-2 rounded-full bg-accent ring-2 ring-canvas" }
+                }
             }
             if *is_open.read() {
                 div {
@@ -51,6 +56,21 @@ pub fn SettingsMenu() -> Element {
                     onclick: move |_| is_open.set(false),
                 }
                 div { class: "absolute right-0 top-full mt-2 w-80 z-50 {theme::MENU}",
+                    if let Some(found) = update.read().clone() {
+                        button {
+                            class: "{theme::MENU_ITEM} bg-accent/10",
+                            onclick: move |_| {
+                                open_external(&found.url);
+                                is_open.set(false);
+                            },
+                            Download { size: 16, class: "text-accent" }
+                            span { class: "flex-1 flex flex-col",
+                                span { class: "text-slate-100 font-medium", "Velvet {found.version} is available" }
+                                span { class: "text-xs text-slate-500", "See what's new and download it" }
+                            }
+                        }
+                        div { class: "border-t border-edge my-1" }
+                    }
                     div { class: "px-3 pt-2 pb-1.5 {theme::SECTION_LABEL}", "Color scheme" }
                     for (scheme, name, hint, swatch) in schemes {
                         button {
@@ -126,6 +146,15 @@ pub fn SettingsMenu() -> Element {
                                 span { class: "text-xs text-slate-500", "Opens an issue on GitHub" }
                             }
                         }
+                    }
+                    label { class: "border-t border-edge mt-1 px-3 py-2 flex items-center gap-2.5 text-xs text-slate-400 cursor-pointer",
+                        input {
+                            r#type: "checkbox",
+                            class: "size-3.5",
+                            checked: check_for_updates,
+                            onchange: move |e| app_data.write().check_for_updates = e.checked(),
+                        }
+                        "Check for updates when Velvet starts"
                     }
                     div { class: "border-t border-edge pt-2 pb-1.5 px-3 flex items-center justify-between text-xs",
                         span { class: "text-slate-500", "Velvet" }

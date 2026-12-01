@@ -234,6 +234,22 @@ fn App() -> Element {
             Err(e) => network_error.0.set(Some(e)),
         }
     });
+    // Once per launch, unless turned off in the gear menu.
+    let mut update = use_context_provider(|| components::UpdateAvailable(Signal::new(None)));
+    use_hook(move || {
+        if !app_data.peek().check_for_updates {
+            return;
+        }
+        let client = clients
+            .peek()
+            .for_url(velvet_core::updates::LATEST_RELEASE_URL)
+            .clone();
+        spawn(async move {
+            if let Ok(found) = velvet_core::updates::check(&client, env!("VELVET_VERSION")).await {
+                update.0.set(found);
+            }
+        });
+    });
     let live_control = live_control::use_live_control(app_data);
 
     use_effect(move || {
