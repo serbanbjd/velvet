@@ -867,7 +867,7 @@ fn run(cli: Cli) -> Result<i32> {
                     }
                 },
             ));
-            let edits = before.edits(&data.borrow(), Some(&folder));
+            let edits = before.edits(&data.borrow(), Some(&folder), true);
             let saved = save_after_send(&mut store, |store| {
                 apply_edits(store, ws_name.as_deref(), &edits)?;
                 if edits.is_empty() {
@@ -1210,6 +1210,17 @@ fn execute(
         }
         Ok(())
     })?;
+    // Replacing a saved request keeps its id: run as that request.
+    if let Some(path) = save_as {
+        let data = data.borrow();
+        if let Some(at) = tree::find_request(&data.collections, path)? {
+            if let Some(engine::models::CollectionItem::Request(_, saved)) =
+                collections::item_at(&data.collections, &at)
+            {
+                request.id = saved.id.clone();
+            }
+        }
+    }
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
@@ -1223,8 +1234,35 @@ fn execute(
     ));
     let after = data.into_inner();
     let at = engine::variables::folder_path_for(&after, saved_id.as_deref());
-    let edits = before.edits(&after, at.as_deref());
+    let edits = before.edits(&after, at.as_deref(), false);
     Ok((outcome, edits))
+}
+
+/// The first folder under the folder at `at` (depth first) that defines
+/// the variable `key`.
+fn folder_defining(
+    items: &[engine::models::CollectionItem],
+    at: &[usize],
+    key: &str,
+) -> Option<Vec<usize>> {
+    let engine::models::CollectionItem::Folder {
+        items: children, ..
+    } = collections::item_at(items, at)?
+    else {
+        return None;
+    };
+    children.iter().enumerate().find_map(|(i, child)| {
+        let engine::models::CollectionItem::Folder { variables, .. } = child else {
+            return None;
+        };
+        let mut path = at.to_vec();
+        path.push(i);
+        if variables.iter().any(|v| v.enabled && v.key == key) {
+            Some(path)
+        } else {
+            folder_defining(items, &path, key)
+        }
+    })
 }
 
 /// The workspace copy as it was before a run, to tell what the run changed.
@@ -1241,10 +1279,15 @@ impl RunBase {
     /// where it would have gone without --var, for a request in the folder
     /// at `at` (an index path): the nearest folder defining the variable,
     /// else the collection.
+    ///
+    /// With `below` (a collection run, where `at` is the folder run), a
+    /// folder under `at` defining the variable counts too, since the
+    /// requests that ran are in it.
     fn edits(
         &self,
         after: &engine::models::AppData,
         at: Option<&[usize]>,
+        below: bool,
     ) -> Vec<engine::pipeline::VarEdit> {
         use engine::pipeline::VarOwner;
         let mut edits = engine::pipeline::variable_edits(&self.data, after);
@@ -1272,11 +1315,16 @@ impl RunBase {
             if edit.owner != made_up {
                 return true;
             }
-            let folder = match engine::variables::lookup(&without, at, &edit.key).map(|v| v.source)
-            {
+            let found = match engine::variables::lookup(&without, at, &edit.key).map(|v| v.source) {
                 Some(engine::variables::VarSource::Collection(path)) => Some(path),
-                _ => at.and_then(|at| at.first()).map(|&i| vec![i]),
+                _ => None,
             };
+            let folder = found
+                .or_else(|| {
+                    let at = at.filter(|_| below)?;
+                    folder_defining(&after.collections, at, &edit.key)
+                })
+                .or_else(|| at.and_then(|at| at.first()).map(|&i| vec![i]));
             match folder.as_deref().and_then(names) {
                 Some(path) => {
                     edit.owner = VarOwner::Collection(path);
