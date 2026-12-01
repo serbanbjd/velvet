@@ -59,6 +59,12 @@ What changed in each Velvet release. Downloads for every version are on the
 
 ### Improved
 
+- **velvet-cli runs captures and scripts.** `run` and `send` now apply the
+  request's captures and run its pre-request and post-response scripts,
+  the same way the app does, and save the variables they change. Breaking
+  for scripts in CI: with `--fail`, a failed `test()` or a script error
+  now also exits 2, and `--json` output gains `tests`, `script_errors`,
+  `logs` and `captures`.
 - Collection files and OpenAPI YAML are read and written with
   `serde_norway`, a maintained fork of the archived `serde_yaml`. The file
   format is unchanged.
