@@ -77,19 +77,33 @@ pub fn parse(text: &str) -> Vec<(String, String)> {
     out
 }
 
-/// Makes sure the collection folder's `.gitignore` lists `.env`.
+/// Makes sure the collection folder's `.gitignore` lists `.env`. An
+/// existing file is only appended to, never rewritten, whatever its
+/// encoding; one that can't be read is left alone (the error is returned).
 pub fn ignore_in_git(dir: &Path) -> std::io::Result<()> {
+    use std::io::Write;
     let path = dir.join(".gitignore");
-    let text = std::fs::read_to_string(&path).unwrap_or_default();
-    if text.lines().any(|l| matches!(l.trim(), ".env" | "/.env")) {
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => return Err(e),
+    };
+    let listed = bytes
+        .split(|b| *b == b'\n')
+        .any(|line| matches!(line.trim_ascii(), b".env" | b"/.env"));
+    if listed {
         return Ok(());
     }
-    let mut text = text;
-    if !text.is_empty() && !text.ends_with('\n') {
-        text.push('\n');
+    let mut addition = String::new();
+    if !bytes.is_empty() && !bytes.ends_with(b"\n") {
+        addition.push('\n');
     }
-    text.push_str(".env\n");
-    std::fs::write(path, text)
+    addition.push_str(".env\n");
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)?
+        .write_all(addition.as_bytes())
 }
 
 #[cfg(test)]
@@ -128,6 +142,13 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(dir.join(".gitignore")).unwrap(),
             "target\n.env\n"
+        );
+        // Text that isn't UTF-8 is kept as it is.
+        std::fs::write(dir.join(".gitignore"), b"# Caf\xe9\nbuild").unwrap();
+        ignore_in_git(&dir).unwrap();
+        assert_eq!(
+            std::fs::read(dir.join(".gitignore")).unwrap(),
+            b"# Caf\xe9\nbuild\n.env\n"
         );
         std::fs::remove_dir_all(&dir).ok();
     }
