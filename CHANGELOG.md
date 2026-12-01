@@ -3,7 +3,7 @@
 What changed in each Velvet release. Downloads for every version are on the
 [releases page](https://github.com/serbanbjd/velvet/releases).
 
-## Unreleased
+## 0.11.0
 
 ### New
 
@@ -25,9 +25,6 @@ What changed in each Velvet release. Downloads for every version are on the
   time, tests and why it failed. velvet-cli has
   `run-collection <path> [--iterations] [--delay] [--bail] [--junit FILE]`,
   which exits 2 when a request fails.
-- **velvet-cli runs captures and scripts.** `run` and `send` now go through
-  the same steps as Send in the app, so captures store their values and
-  Rhai scripts and tests run; results print after the response.
 - **Save a response body to a file**, including images and other binary
   responses.
 - **Turn rows on and off.** Params, headers and form fields each have a
@@ -77,13 +74,11 @@ What changed in each Velvet release. Downloads for every version are on the
   can have a `.env` file beside it, used as `{{process.env.NAME}}` like in
   Bruno; Velvet adds it to the folder's `.gitignore` so it stays on your
   computer.
-
 - **GraphQL bodies.** Pick GraphQL on the Body tab to write a query and its
   variables side by side; Velvet sends them as JSON. Load schema asks the
   server for its queries and mutations, and clicking one types it into the
   query. Postman, Insomnia and Bruno GraphQL requests import as GraphQL, and
   Export to Postman keeps them.
-
 - **Drag and drop in the sidebar.** Drag a request or folder to reorder
   it, drop it on a folder to move it inside, or drag collections into a
   new order. Open tabs follow the request.
