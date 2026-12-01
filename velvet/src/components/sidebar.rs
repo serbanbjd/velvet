@@ -1,5 +1,5 @@
 use crate::components::collection_modal::CollectionModal;
-use crate::components::collection_tree::{CollectionEntry, TreeState};
+use crate::components::collection_tree::{CollectionEntry, TreeDrag, TreeState};
 use crate::components::environment_list::EnvironmentList;
 use crate::components::history_list::HistoryList;
 use crate::components::import_modal::ImportModal;
@@ -17,12 +17,13 @@ pub fn Sidebar(on_resize: EventHandler<MouseEvent>) -> Element {
     let mut app_data = use_context::<Signal<AppData>>();
     let collections = app_data.read().collections.clone();
     let mut workspace = use_context::<Signal<Workspace>>();
+    let runner = use_context::<crate::components::collection_runner::RunnerState>();
     let mut expanded_collections: Signal<std::collections::HashSet<String>> =
         use_signal(std::collections::HashSet::new);
     let mut is_creating_collection = use_signal(|| false);
     let mut is_collection_menu_open = use_signal(|| false);
     let mut is_importing_collection = use_signal(|| false);
-    let menu_open_collection = use_signal(|| Option::<String>::None);
+    let mut menu_open_collection = use_signal(|| Option::<String>::None);
     let mut item_to_delete = use_signal(|| Option::<Vec<usize>>::None);
     let mut renaming_item = use_signal(|| Option::<Vec<usize>>::None);
     let mut move_target = use_signal(|| Option::<Vec<usize>>::None);
@@ -31,6 +32,7 @@ pub fn Sidebar(on_resize: EventHandler<MouseEvent>) -> Element {
     let mut update_error = use_signal(|| Option::<String>::None);
     let mut is_creating_nested_folder = use_signal(|| Option::<(String, String)>::None);
     let mut is_creating_nested_request = use_signal(|| Option::<(String, String)>::None);
+    let mut drag = use_signal(TreeDrag::default);
     use_context_provider(|| TreeState {
         expanded_collections,
         menu_open_collection,
@@ -42,6 +44,7 @@ pub fn Sidebar(on_resize: EventHandler<MouseEvent>) -> Element {
         renaming_item,
         rename_value,
         move_target,
+        drag,
     });
     let active_view = workspace.read().active_view.clone();
 
@@ -314,7 +317,93 @@ pub fn Sidebar(on_resize: EventHandler<MouseEvent>) -> Element {
                     }
 
                     if collections_active {
-                        div { class: "flex flex-col gap-0.5 py-1",
+                        div {
+                            class: if drag.read().active { "flex flex-col gap-0.5 py-1 select-none cursor-grabbing" } else { "flex flex-col gap-0.5 py-1" },
+                            // Dragging: a press becomes a drag once the mouse
+                            // moves a few pixels; letting go drops it.
+                            onmousemove: move |e| {
+                                let start = match &drag.read().from {
+                                    Some((_, y)) if !drag.read().active => Some(*y),
+                                    _ => None,
+                                };
+                                if let Some(y) = start {
+                                    if !e.held_buttons().contains(dioxus::html::input_data::MouseButton::Primary) {
+                                        *drag.write() = TreeDrag::default();
+                                    } else if (e.client_coordinates().y - y).abs() > 4.0 {
+                                        drag.write().active = true;
+                                        menu_open_collection.set(None);
+                                    }
+                                }
+                            },
+                            onmouseup: move |_| {
+                                let current = drag.read().clone();
+                                let mut dropped = false;
+                                if let (true, Some((from, _)), Some((row, place))) =
+                                    (current.active, current.from, current.target)
+                                {
+                                    let (folder, index) = TreeDrag::destination(&row, place);
+                                    // An update in flight writes its collection back by
+                                    // position, so nothing moves until it's done.
+                                    let updating = is_updating_collection.read().is_some();
+                                    let before = crate::components::collection_tree::top_level_folders(
+                                        &app_data.read().collections,
+                                    );
+                                    let moved = if updating {
+                                        Err("Wait for the collection update to finish before moving items.".to_string())
+                                    } else {
+                                        crate::engine::collections::move_item_to(
+                                            &mut app_data.write().collections,
+                                            &from,
+                                            &folder,
+                                            index,
+                                        )
+                                        .map_err(|e| e.to_string())
+                                    };
+                                    match moved {
+                                        Ok(new_path) => {
+                                            use crate::components::collection_tree::{
+                                                folder_state_key, rekey_after_move,
+                                            };
+                                            use crate::engine::collections::path_after_move;
+                                            // Pages open on a folder keep showing it.
+                                            {
+                                                let mut ws = workspace.write();
+                                                if let Some(path) = ws.selected_folder.as_mut() {
+                                                    *path = path_after_move(path, &from, &new_path);
+                                                }
+                                                if let AppView::Runner(path) = &mut ws.active_view {
+                                                    *path = path_after_move(path, &from, &new_path);
+                                                }
+                                            }
+                                            let mut run_folder = runner.folder;
+                                            if !run_folder.read().is_empty() {
+                                                let moved = path_after_move(&run_folder.read(), &from, &new_path);
+                                                run_folder.set(moved);
+                                            }
+                                            let data = app_data.read();
+                                            let mut open = expanded_collections.write();
+                                            rekey_after_move(&mut open, &before, &data.collections);
+                                            // Dropped into a folder: it opens.
+                                            if place == crate::components::collection_tree::DropPlace::Into {
+                                                let parent = &new_path[..new_path.len().saturating_sub(1)];
+                                                if let Some(key) = folder_state_key(&data.collections, parent) {
+                                                    open.insert(key);
+                                                }
+                                            }
+                                        }
+                                        Err(e) => update_error.set(Some(e)),
+                                    }
+                                    dropped = true;
+                                } else if current.active {
+                                    dropped = true;
+                                }
+                                *drag.write() = TreeDrag { dropped, ..TreeDrag::default() };
+                            },
+                            onmouseleave: move |_| {
+                                if drag.read().from.is_some() {
+                                    *drag.write() = TreeDrag::default();
+                                }
+                            },
                             if collections.is_empty() {
                                 div { class: "mx-1 my-2 px-3 py-4 rounded-lg border border-dashed border-edge text-center",
                                     p { class: "text-xs text-slate-500 mb-2", "No collections yet" }

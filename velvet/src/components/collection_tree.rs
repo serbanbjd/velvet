@@ -29,6 +29,185 @@ pub struct TreeState {
     pub renaming_item: Signal<Option<Vec<usize>>>,
     pub rename_value: Signal<String>,
     pub move_target: Signal<Option<Vec<usize>>>,
+    pub drag: Signal<TreeDrag>,
+}
+
+/// Where a dragged item would land, next to or inside the row at `row`.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum DropPlace {
+    Before,
+    After,
+    Into,
+}
+
+/// A drag in the sidebar tree. It starts when an item is pressed and
+/// becomes `active` once the mouse moves a few pixels, so a click is still
+/// a click.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct TreeDrag {
+    /// The pressed item and the mouse's y position at the press.
+    pub from: Option<(Vec<usize>, f64)>,
+    pub active: bool,
+    pub target: Option<(Vec<usize>, DropPlace)>,
+    /// Set by a drop, so the click that ends it doesn't also open the row.
+    pub dropped: bool,
+}
+
+impl TreeDrag {
+    /// The folder and the position in it that dropping at `row`/`place`
+    /// means.
+    pub fn destination(row: &[usize], place: DropPlace) -> (Vec<usize>, usize) {
+        let (last, parent) = row.split_last().expect("a row has a path");
+        match place {
+            DropPlace::Before => (parent.to_vec(), *last),
+            DropPlace::After => (parent.to_vec(), last + 1),
+            DropPlace::Into => (row.to_vec(), usize::MAX),
+        }
+    }
+}
+
+/// The top-level folders (collections) as `(index, name)`, for
+/// [`rekey_after_move`].
+pub fn top_level_folders(items: &[CollectionItem]) -> Vec<(usize, String)> {
+    items
+        .iter()
+        .enumerate()
+        .filter_map(|(i, item)| match item {
+            CollectionItem::Folder { name, .. } => Some((i, name.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The open/closed key of the folder at `path`, as the tree names it: the
+/// collection's position and name, then each folder's name.
+pub fn folder_state_key(items: &[CollectionItem], path: &[usize]) -> Option<String> {
+    let mut key = String::new();
+    let mut level = items;
+    for (depth, &i) in path.iter().enumerate() {
+        let CollectionItem::Folder { name, items, .. } = level.get(i)? else {
+            return None;
+        };
+        if depth == 0 {
+            key = format!("{i}:{name}");
+        } else {
+            key.push('/');
+            key.push_str(name);
+        }
+        level = items;
+    }
+    Some(key)
+}
+
+/// Keys of open folders start with their collection's position, so a move
+/// that changes the top-level order moves those keys along: each
+/// collection (matched by name, and by which one of that name it is) keeps
+/// its open folders. A collection moved into another folder closes.
+pub fn rekey_after_move(
+    open: &mut std::collections::HashSet<String>,
+    before: &[(usize, String)],
+    after: &[CollectionItem],
+) {
+    let now = top_level_folders(after);
+    let new_index = |old: usize, name: &str| {
+        let nth = before.iter().filter(|(i, n)| n == name && *i < old).count();
+        now.iter()
+            .filter(|(_, n)| n == name)
+            .nth(nth)
+            .map(|(i, _)| *i)
+    };
+    let keys: Vec<String> = open.drain().collect();
+    for key in keys {
+        let owner = before.iter().find_map(|(i, name)| {
+            let prefix = format!("{i}:{name}");
+            let rest = key.strip_prefix(&prefix)?;
+            (rest.is_empty() || rest.starts_with('/')).then(|| (*i, name, rest.to_string()))
+        });
+        match owner {
+            Some((i, name, rest)) => {
+                if let Some(j) = new_index(i, name) {
+                    open.insert(format!("{j}:{name}{rest}"));
+                }
+            }
+            None => {
+                open.insert(key);
+            }
+        }
+    }
+}
+
+/// Classes that mark a row as the drop target.
+fn drop_mark(drag: &TreeDrag, row: &[usize]) -> &'static str {
+    match &drag.target {
+        Some((at, place)) if drag.active && at == row => match place {
+            DropPlace::Before => "shadow-[inset_0_2px_0_var(--color-accent)]",
+            DropPlace::After => "shadow-[inset_0_-2px_0_var(--color-accent)]",
+            DropPlace::Into => "bg-accent/15 ring-1 ring-accent/60",
+        },
+        _ => match &drag.from {
+            Some((from, _)) if drag.active && from == row => "opacity-40",
+            _ => "",
+        },
+    }
+}
+
+/// Invisible strips over a row while something is dragged: hovering one
+/// picks where the item would go. A folder has a middle strip for
+/// dropping into it. An expanded folder has no "after" strip: its children
+/// show below it, so the line would not be where the item lands.
+#[component]
+fn DropZones(index_path: Vec<usize>, folder_key: Option<String>, expanded: bool) -> Element {
+    let is_folder = folder_key.is_some();
+    let app_data = use_context::<Signal<AppData>>();
+    let TreeState { mut drag, .. } = use_context::<TreeState>();
+    if !drag.read().active {
+        return rsx! {};
+    }
+    let zones: &[(DropPlace, &str)] = if is_folder && expanded {
+        &[
+            (DropPlace::Before, "top-0 h-1/4"),
+            (DropPlace::Into, "top-1/4 h-3/4"),
+        ]
+    } else if is_folder {
+        &[
+            (DropPlace::Before, "top-0 h-1/4"),
+            (DropPlace::Into, "top-1/4 h-1/2"),
+            (DropPlace::After, "bottom-0 h-1/4"),
+        ]
+    } else {
+        &[
+            (DropPlace::Before, "top-0 h-1/2"),
+            (DropPlace::After, "bottom-0 h-1/2"),
+        ]
+    };
+    rsx! {
+        for (place, position) in zones.iter().copied() {
+            {
+                let row = index_path.clone();
+                rsx! {
+                    div {
+                        key: "{place:?}",
+                        class: "absolute inset-x-0 {position} z-30",
+                        onmouseenter: move |_| {
+                            let Some((from, _)) = drag.read().from.clone() else { return };
+                            let (folder, _) = TreeDrag::destination(&row, place);
+                            let allowed = crate::engine::collections::check_move(
+                                &app_data.read().collections,
+                                &from,
+                                &folder,
+                            )
+                            .is_ok()
+                                && !row.starts_with(&from);
+                            let target = allowed.then(|| (row.clone(), place));
+                            if drag.read().target != target {
+                                drag.write().target = target;
+                            }
+                        },
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// One folder or request in the sidebar's collection tree, with its
@@ -55,6 +234,7 @@ pub fn CollectionEntry(
         mut renaming_item,
         mut rename_value,
         mut move_target,
+        mut drag,
     } = use_context::<TreeState>();
     let statuses = use_context::<LinkStatuses>();
     match item {
@@ -149,6 +329,9 @@ pub fn CollectionEntry(
             let folder_name_display = folder_name.clone();
             let index_path_for_toggle_guard = index_path.clone();
             let is_renaming_this = renaming_item.read().as_ref() == Some(&index_path_for_display);
+            let folder_mark = drop_mark(&drag.read(), &index_path);
+            let index_path_for_drag = index_path.clone();
+            let index_path_for_zones = index_path.clone();
             let name_element: Element = if is_renaming_this {
                 rsx! {
                     input {
@@ -192,9 +375,22 @@ pub fn CollectionEntry(
             rsx! {
                 div { class: "flex flex-col",
                     div {
-                        class: "flex items-center gap-1.5 pr-1.5 h-8 cursor-pointer rounded-md text-sm text-slate-300 hover:bg-raised hover:text-slate-100 transition-colors group",
+                        class: "relative flex items-center gap-1.5 pr-1.5 h-8 cursor-pointer rounded-md text-sm text-slate-300 hover:bg-raised hover:text-slate-100 transition-colors group {folder_mark}",
                         style: "padding-left: {depth * 14 + 6}px",
+                        onmousedown: move |e| {
+                            if e.trigger_button() == Some(dioxus::html::input_data::MouseButton::Primary)
+                                && renaming_item.read().is_none()
+                            {
+                                *drag.write() = TreeDrag {
+                                    from: Some((index_path_for_drag.clone(), e.client_coordinates().y)),
+                                    ..TreeDrag::default()
+                                };
+                            }
+                        },
                         onclick: move |_| {
+                            if drag.read().dropped {
+                                return;
+                            }
                             if renaming_item.read().as_ref() != Some(&index_path_for_toggle_guard) {
                                 let mut exp = expanded_collections.write();
                                 if exp.contains(&sk_for_toggle) {
@@ -213,6 +409,7 @@ pub fn CollectionEntry(
                         }
                         {name_element}
                         {link_badge}
+                        DropZones { index_path: index_path_for_zones, folder_key: Some(state_key.clone()), expanded: is_exp }
 
                         div { class: "relative",
                             if is_updating {
@@ -580,19 +777,36 @@ pub fn CollectionEntry(
             let path_for_delete = index_path.clone();
             let name_for_rename = req_name.clone();
             let name_for_error = req_name.clone();
+            let request_mark = drop_mark(&drag.read(), &index_path);
+            let path_for_drag = index_path.clone();
+            let path_for_zones = index_path.clone();
 
             rsx! {
                 div {
                     key: "{req_name}",
-                    class: "relative flex items-center gap-2 pr-1.5 h-7 text-[13px] rounded-md cursor-pointer transition-colors group {row_class}",
+                    class: "relative flex items-center gap-2 pr-1.5 h-7 text-[13px] rounded-md cursor-pointer transition-colors group {row_class} {request_mark}",
                     style: "padding-left: {depth * 14 + 26}px",
+                    onmousedown: move |e| {
+                        if e.trigger_button() == Some(dioxus::html::input_data::MouseButton::Primary)
+                            && renaming_item.read().is_none()
+                        {
+                            *drag.write() = TreeDrag {
+                                from: Some((path_for_drag.clone(), e.client_coordinates().y)),
+                                ..TreeDrag::default()
+                            };
+                        }
+                    },
                     onclick: move |_| {
+                        if drag.read().dropped {
+                            return;
+                        }
                         if renaming_item.read().as_ref() != Some(&path_for_blur) {
                             let mut ws = workspace.write();
                             ws.add_tab(req.clone(), Some(req.id.clone()));
                             ws.active_view = AppView::Collections;
                         }
                     },
+                    DropZones { index_path: path_for_zones, folder_key: None, expanded: false }
                     span { class: "w-10 shrink-0 text-[10px] font-bold tracking-wide {method_class}", "{method_str}" }
                     if is_renaming_this {
                         input {
@@ -734,4 +948,47 @@ async fn export_to_postman(app_data: Signal<AppData>, path: Vec<usize>) -> Resul
         .write(json.as_bytes())
         .await
         .map_err(|e| format!("Could not export {name}: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn folder(name: &str, items: Vec<CollectionItem>) -> CollectionItem {
+        CollectionItem::Folder {
+            name: name.into(),
+            items,
+            source_url: None,
+            variables: Vec::new(),
+            auth: Default::default(),
+            path: None,
+            scripts: Default::default(),
+            headers: Vec::new(),
+            description: String::new(),
+        }
+    }
+
+    #[test]
+    fn open_folders_follow_their_collection_when_the_order_changes() {
+        let before = vec![
+            folder("A", vec![folder("Sub", Vec::new())]),
+            folder("B", Vec::new()),
+            folder("C", Vec::new()),
+        ];
+        let mut open: HashSet<String> = ["0:A", "0:A/Sub", "2:C"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        let old = top_level_folders(&before);
+        // C dragged before A.
+        let after = vec![before[2].clone(), before[0].clone(), before[1].clone()];
+        rekey_after_move(&mut open, &old, &after);
+        let mut keys: Vec<_> = open.iter().cloned().collect();
+        keys.sort();
+        assert_eq!(keys, vec!["0:C", "1:A", "1:A/Sub"]);
+        assert_eq!(
+            folder_state_key(&after, &[1, 0]).as_deref(),
+            Some("1:A/Sub")
+        );
+    }
 }

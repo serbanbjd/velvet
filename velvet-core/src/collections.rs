@@ -210,14 +210,26 @@ pub fn append_to_folder(
     folder_path: &[usize],
     item: CollectionItem,
 ) -> Option<Vec<usize>> {
+    insert_into_folder(items, folder_path, usize::MAX, item)
+}
+
+/// Like [`append_to_folder`], but puts `item` at `index` among the folder's
+/// items (or last, if `index` is past the end).
+fn insert_into_folder(
+    items: &mut Vec<CollectionItem>,
+    folder_path: &[usize],
+    index: usize,
+    item: CollectionItem,
+) -> Option<Vec<usize>> {
     let mut item = item;
     let mut taken = std::collections::HashSet::new();
     collect_ids(items, &mut taken);
     fresh_ids(&mut item, &mut taken);
     let children = folder_items_mut(items, folder_path)?;
-    children.push(item);
+    let index = index.min(children.len());
+    children.insert(index, item);
     let mut new_path = folder_path.to_vec();
-    new_path.push(children.len() - 1);
+    new_path.push(index);
     Some(new_path)
 }
 
@@ -307,6 +319,63 @@ pub fn move_item(
     }
     let to_folder = path_after_removal(to_folder, from);
     append_to_folder(items, &to_folder, item).ok_or(MoveError::InvalidPath)
+}
+
+/// Where the item at index path `path` is after the item at `from` moved
+/// to `to` (what [`move_item_to`] returned), so a page showing a folder
+/// keeps showing it.
+pub fn path_after_move(path: &[usize], from: &[usize], to: &[usize]) -> Vec<usize> {
+    if path.starts_with(from) {
+        let mut moved = to.to_vec();
+        moved.extend_from_slice(&path[from.len()..]);
+        return moved;
+    }
+    let mut path = path.to_vec();
+    // Taken out of its folder: later siblings (and what's in them) move up.
+    if let Some((&gone, parent)) = from.split_last() {
+        if path.len() > parent.len() && path.starts_with(parent) && path[parent.len()] > gone {
+            path[parent.len()] -= 1;
+        }
+    }
+    // Put in its new place: what was there and after it moves down.
+    if let Some((&at, parent)) = to.split_last() {
+        if path.len() > parent.len() && path.starts_with(parent) && path[parent.len()] >= at {
+            path[parent.len()] += 1;
+        }
+    }
+    path
+}
+
+/// Moves the item at `from` into the folder at `to_folder` (empty = top
+/// level), at `index` among that folder's items as they are before the
+/// move: what dragging an item to a place in the sidebar does. Returns the
+/// item's new index path.
+pub fn move_item_to(
+    items: &mut Vec<CollectionItem>,
+    from: &[usize],
+    to_folder: &[usize],
+    index: usize,
+) -> Result<Vec<usize>, MoveError> {
+    check_move(items, from, to_folder)?;
+    let same_folder = to_folder == &from[..from.len() - 1];
+    let from_index = from[from.len() - 1];
+    // Dropped right before or after itself: nothing moves.
+    if same_folder && (index == from_index || index == from_index + 1) {
+        return Ok(from.to_vec());
+    }
+    let mut item = remove_item(items, from).ok_or(MoveError::InvalidPath)?;
+    if let CollectionItem::Folder { path, .. } = &mut item {
+        if !to_folder.is_empty() {
+            *path = None;
+        }
+    }
+    let index = if same_folder && index > from_index {
+        index - 1
+    } else {
+        index
+    };
+    let to_folder = path_after_removal(to_folder, from);
+    insert_into_folder(items, &to_folder, index, item).ok_or(MoveError::InvalidPath)
 }
 
 /// Adjusts `path` for the removal of the item at `removed`: a later sibling
@@ -687,6 +756,51 @@ mod tests {
     }
 
     #[test]
+    fn move_to_reorders_within_a_folder() {
+        let mut items = tree();
+        let names = |items: &[CollectionItem], at: &[usize]| -> Vec<String> {
+            folder_items(items, at)
+                .unwrap()
+                .iter()
+                .map(|i| item_name(i).to_string())
+                .collect()
+        };
+        // Login after Users (index 2, past Users).
+        assert_eq!(move_item_to(&mut items, &[0, 0], &[0], 2), Ok(vec![0, 1]));
+        assert_eq!(names(&items, &[0]), vec!["Users", "Login"]);
+        // Dropping next to itself changes nothing.
+        assert_eq!(move_item_to(&mut items, &[0, 1], &[0], 2), Ok(vec![0, 1]));
+        assert_eq!(names(&items, &[0]), vec!["Users", "Login"]);
+        // Back to the top.
+        assert_eq!(move_item_to(&mut items, &[0, 1], &[0], 0), Ok(vec![0, 0]));
+        assert_eq!(names(&items, &[0]), vec!["Login", "Users"]);
+        // Collections reorder at the top level.
+        assert_eq!(move_item_to(&mut items, &[1], &[], 0), Ok(vec![0]));
+        assert_eq!(item_name(&items[0]), "Orders");
+    }
+
+    #[test]
+    fn move_to_puts_an_item_into_another_folder_at_a_place() {
+        let mut items = tree();
+        assert_eq!(
+            move_item_to(&mut items, &[1, 0], &[0, 1], 1),
+            Ok(vec![0, 1, 1])
+        );
+        let names: Vec<&str> = folder_items(&items, &[0, 1])
+            .unwrap()
+            .iter()
+            .map(item_name)
+            .collect();
+        assert_eq!(names, vec!["Get", "List", "Delete"]);
+        // A folder moved out of an earlier collection into a later one.
+        assert_eq!(move_item_to(&mut items, &[0, 1], &[1], 0), Ok(vec![1, 0]));
+        assert_eq!(
+            move_item_to(&mut items, &[0, 0], &[], 0),
+            Err(MoveError::RequestAtTopLevel)
+        );
+    }
+
+    #[test]
     fn move_rejects_invalid_targets() {
         let mut items = tree();
         assert_eq!(
@@ -890,6 +1004,47 @@ mod tests {
                 assert_eq!(variables[0].key, "id");
             }
             _ => unreachable!(),
+        }
+    }
+
+    #[test]
+    fn paths_follow_a_move() {
+        // Collection 1 moved above collection 0.
+        assert_eq!(path_after_move(&[0], &[1], &[0]), vec![1]);
+        assert_eq!(path_after_move(&[1, 2], &[1], &[0]), vec![0, 2]);
+        // A folder moved from collection 0 into collection 1.
+        assert_eq!(path_after_move(&[0, 3], &[0, 1], &[1, 0]), vec![0, 2]);
+        assert_eq!(path_after_move(&[1, 0], &[0, 1], &[1, 0]), vec![1, 1]);
+        assert_eq!(path_after_move(&[0, 1, 4], &[0, 1], &[1, 0]), vec![1, 0, 4]);
+        assert_eq!(path_after_move(&[2], &[0, 1], &[1, 0]), vec![2]);
+    }
+
+    #[test]
+    fn path_after_move_matches_move_item_to() {
+        let mut items = vec![
+            folder(
+                "A",
+                vec![req("a1"), folder("F", vec![req("f1")]), req("a2")],
+            ),
+            folder("B", vec![req("b1")]),
+        ];
+        let name_at = |items: &[CollectionItem], path: &[usize]| match item_at(items, path) {
+            Some(CollectionItem::Folder { name, .. }) => name.clone(),
+            Some(CollectionItem::Request(name, _)) => name.clone(),
+            None => String::new(),
+        };
+        let watched = [
+            vec![0],
+            vec![0, 1],
+            vec![0, 1, 0],
+            vec![0, 2],
+            vec![1],
+            vec![1, 0],
+        ];
+        let names: Vec<String> = watched.iter().map(|p| name_at(&items, p)).collect();
+        let to = move_item_to(&mut items, &[0, 1], &[1], 0).unwrap();
+        for (path, name) in watched.iter().zip(names) {
+            assert_eq!(name_at(&items, &path_after_move(path, &[0, 1], &to)), name);
         }
     }
 }

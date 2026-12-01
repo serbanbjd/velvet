@@ -84,6 +84,10 @@ What changed in each Velvet release. Downloads for every version are on the
   query. Postman, Insomnia and Bruno GraphQL requests import as GraphQL, and
   Export to Postman keeps them.
 
+- **Drag and drop in the sidebar.** Drag a request or folder to reorder
+  it, drop it on a folder to move it inside, or drag collections into a
+  new order. Open tabs follow the request.
+
 ### Improved
 
 - **velvet-cli runs captures and scripts.** `run` and `send` now apply the
