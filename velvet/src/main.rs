@@ -314,7 +314,7 @@ fn App() -> Element {
         let id = app_data.read().active_workspace_id.clone();
         if id != *run_workspace.peek() {
             run_workspace.set(id);
-            runner.stop();
+            runner.reset();
         }
     });
     collection_sync::use_collection_sync(app_data, workspace);
