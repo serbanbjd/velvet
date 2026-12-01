@@ -1223,6 +1223,30 @@ mod tests {
         assert!(err.to_string().contains("Settings tab"), "{err}");
     }
 
+    #[tokio::test]
+    async fn a_request_timeout_can_be_longer_than_the_network_one() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 2048];
+            let _ = stream.read(&mut buf).await;
+            // Slower than the network timeout (1 s), within the request's.
+            tokio::time::sleep(std::time::Duration::from_millis(1800)).await;
+            let _ = stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+                .await;
+        });
+        let mut req = RequestState::new(HttpMethod::GET);
+        req.url = url;
+        req.settings.timeout_secs = Some(10);
+        let res = send_request(&clients_with_timeout(1), req, None)
+            .await
+            .unwrap();
+        assert_eq!(res.body, "ok");
+    }
+
     #[test]
     fn timeout_defaults_and_zero_means_wait_forever() {
         use crate::network::NetworkSettings;
