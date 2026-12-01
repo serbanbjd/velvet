@@ -74,10 +74,9 @@ pub struct ScriptVars {
     pub environment: Option<Vec<EnvVariable>>,
     /// The request's collection variables; `None` for a draft.
     pub collection: Option<Vec<EnvVariable>>,
-    /// The variables of the folders between the collection and the
-    /// request, outermost first. Scripts read them through `{{name}}` but
-    /// set collection variables.
-    pub folders: Vec<EnvVariable>,
+    /// The variables of each folder between the collection and the
+    /// request, outermost first (see [`VarTarget::Folder`]).
+    pub folders: Vec<Vec<EnvVariable>>,
 }
 
 impl ScriptVars {
@@ -87,9 +86,12 @@ impl ScriptVars {
         let at = at.unwrap_or_default();
         let mut folders = Vec::new();
         for depth in 2..=at.len() {
-            if let Some(vars) = variables_of(app, &VarSource::Collection(at[..depth].to_vec())) {
-                folders.extend(vars.iter().cloned());
-            }
+            // One entry per depth, so [`VarTarget::Folder`] maps back to it.
+            folders.push(
+                variables_of(app, &VarSource::Collection(at[..depth].to_vec()))
+                    .cloned()
+                    .unwrap_or_default(),
+            );
         }
         Self {
             environment: app
@@ -106,6 +108,7 @@ impl ScriptVars {
         match target {
             VarTarget::Environment => self.environment.as_ref(),
             VarTarget::Collection => self.collection.as_ref(),
+            VarTarget::Folder(i) => self.folders.get(i),
         }
     }
 
@@ -113,6 +116,7 @@ impl ScriptVars {
         match target {
             VarTarget::Environment => self.environment.as_mut(),
             VarTarget::Collection => self.collection.as_mut(),
+            VarTarget::Folder(i) => self.folders.get_mut(i),
         }
     }
 
@@ -120,10 +124,12 @@ impl ScriptVars {
         find(self.list(target)?, name).map(EnvVariable::effective_value)
     }
 
-    /// Where `{{name}}` is defined: the environment first, like sending.
+    /// Where `{{name}}` is defined: the environment first, then the
+    /// nearest folder, then the collection, like sending.
     fn defined_in(&self, name: &str) -> Option<VarTarget> {
-        [VarTarget::Environment, VarTarget::Collection]
-            .into_iter()
+        std::iter::once(VarTarget::Environment)
+            .chain((0..self.folders.len()).rev().map(VarTarget::Folder))
+            .chain(std::iter::once(VarTarget::Collection))
             .find(|&t| self.get(t, name).is_some())
     }
 
@@ -135,7 +141,9 @@ impl ScriptVars {
         if let Some(list) = self.list(VarTarget::Collection) {
             scope.variables.extend(list.iter().cloned());
         }
-        scope.variables.extend(self.folders.iter().cloned());
+        scope
+            .variables
+            .extend(self.folders.iter().flatten().cloned());
         if let Some(list) = self.list(VarTarget::Environment) {
             scope.variables.extend(list.iter().cloned());
         }
@@ -152,6 +160,9 @@ fn find<'a>(vars: &'a [EnvVariable], name: &str) -> Option<&'a EnvVariable> {
 pub enum VarTarget {
     Environment,
     Collection,
+    /// A folder between the collection and the request, by its place in
+    /// [`ScriptVars::folders`] (0 is the outermost, at depth 2).
+    Folder(usize),
 }
 
 /// A variable a script set (`Some`) or unset (`None`).
@@ -194,6 +205,9 @@ pub fn apply_changes(app: &mut AppData, at: Option<&[usize]>, changes: &[VarChan
             VarTarget::Collection => at
                 .and_then(|at| at.first())
                 .map(|&i| VarSource::Collection(vec![i])),
+            VarTarget::Folder(i) => at
+                .filter(|at| at.len() >= i + 2)
+                .map(|at| VarSource::Collection(at[..i + 2].to_vec())),
         };
         if let Some(vars) = source.and_then(|s| variables_of_mut(app, &s)) {
             set_in(vars, &change.name, change.value.as_deref());
@@ -740,7 +754,9 @@ impl VarsApi {
         if vars.list(target).is_none() {
             return fail(match target {
                 VarTarget::Environment => "No environment is active",
-                VarTarget::Collection => "The request isn't saved in a collection",
+                VarTarget::Collection | VarTarget::Folder(_) => {
+                    "The request isn't saved in a collection"
+                }
             });
         }
         Ok(target)
@@ -1033,6 +1049,60 @@ mod tests {
                     value: None
                 },
             ]
+        );
+    }
+
+    #[test]
+    fn vars_reads_and_sets_the_nearest_folder_variable() {
+        let vars = ScriptVars {
+            environment: None,
+            collection: Some(vec![EnvVariable::new("token", "collection")]),
+            folders: vec![vec![EnvVariable::new("token", "")], Vec::new()],
+        };
+        let run = run_scripts(
+            Phase::PreRequest,
+            &[(
+                "Pre-request script".into(),
+                r#"vars.set("token", "t-" + vars.get("token").len())"#.into(),
+            )],
+            request(),
+            None,
+            vars,
+        );
+        assert!(!run.failed(), "{:?}", run.report);
+        assert_eq!(
+            run.changes,
+            vec![VarChange {
+                target: VarTarget::Folder(0),
+                name: "token".into(),
+                value: Some("t-0".into()),
+            }]
+        );
+        let mut app = AppData::default();
+        let folder = |name: &str, items, variables| CollectionItem::Folder {
+            name: name.into(),
+            items,
+            source_url: None,
+            variables,
+            auth: Default::default(),
+            path: None,
+            scripts: Default::default(),
+            headers: Vec::new(),
+            description: String::new(),
+        };
+        app.collections = vec![folder(
+            "API",
+            vec![folder(
+                "Auth",
+                Vec::new(),
+                vec![EnvVariable::new("token", "")],
+            )],
+            Vec::new(),
+        )];
+        apply_changes(&mut app, Some(&[0, 0]), &run.changes);
+        assert_eq!(
+            variables_of(&app, &VarSource::Collection(vec![0, 0])).unwrap()[0].current_value,
+            "t-0"
         );
     }
 
