@@ -773,11 +773,12 @@ fn run(cli: Cli) -> Result<i32> {
                 None
             };
             let saved = save_after_send(&mut store, |store| {
-                apply_edits(store, ws_name.as_deref(), &edits)?;
+                // Saved first: a capture may go into the collection it creates.
                 if let Some(p) = &save_as {
                     let ws = store.workspace(ws_name.as_deref())?;
                     save_request(ws.collections, p, request.clone(), true)?;
                 }
+                apply_edits(store, ws_name.as_deref(), &edits)?;
                 record(
                     store,
                     ws_name.as_deref(),
