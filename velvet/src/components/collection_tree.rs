@@ -390,23 +390,9 @@ pub fn CollectionEntry(
                                                                 match resp.text().await {
                                                                     Ok(text) => {
                                                                         match parse_openapi(&text, Some(url)) {
-                                                                            Ok(mut new_col) => {
+                                                                            Ok(new_col) => {
                                                                                 let mut data = app_data.write();
                                                                                 if idx < data.collections.len() {
-                                                                                    // Keep the user's collection variables;
-                                                                                    // only add ones the spec newly defines.
-                                                                                    if let (
-                                                                                        CollectionItem::Folder { variables: old_vars, .. },
-                                                                                        CollectionItem::Folder { variables: new_vars, .. },
-                                                                                    ) = (&data.collections[idx], &mut new_col) {
-                                                                                        let mut merged = old_vars.clone();
-                                                                                        for var in new_vars.drain(..) {
-                                                                                            if !merged.iter().any(|v| v.key == var.key) {
-                                                                                                merged.push(var);
-                                                                                            }
-                                                                                        }
-                                                                                        *new_vars = merged;
-                                                                                    }
                                                                                     replace_collection(&mut data.collections, &mut workspace.write().tabs, idx, new_col);
                                                                                 }
                                                                             }
