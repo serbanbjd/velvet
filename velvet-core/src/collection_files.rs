@@ -659,7 +659,35 @@ fn local_values(folder: &CollectionItem) -> Option<CollectionItem> {
             ..EnvVariable::default()
         })
         .collect();
-    let items: Vec<CollectionItem> = items.iter().filter_map(local_values).collect();
+    // Sibling folders that share a name are told apart by their order, so a
+    // namesake without values leaves an empty stand-in when a later one has
+    // some.
+    let kept: Vec<(&str, Option<CollectionItem>)> = items
+        .iter()
+        .filter(|item| matches!(item, CollectionItem::Folder { .. }))
+        .map(|item| (crate::collections::item_name(item), local_values(item)))
+        .collect();
+    let items: Vec<CollectionItem> = kept
+        .iter()
+        .enumerate()
+        .filter_map(|(i, (name, values))| match values {
+            Some(values) => Some(values.clone()),
+            None => kept[i + 1..]
+                .iter()
+                .any(|(later, values)| later == name && values.is_some())
+                .then(|| CollectionItem::Folder {
+                    name: name.to_string(),
+                    items: Vec::new(),
+                    source_url: None,
+                    variables: Vec::new(),
+                    auth: AuthConfig::default(),
+                    path: None,
+                    scripts: Default::default(),
+                    headers: Vec::new(),
+                    description: String::new(),
+                }),
+        })
+        .collect();
     (!variables.is_empty() || !items.is_empty()).then(|| CollectionItem::Folder {
         name: name.clone(),
         items,
@@ -696,12 +724,18 @@ fn keep_local_values(loaded: &mut CollectionItem, stub: &CollectionItem) {
                 var.current_value = value.current_value.clone();
             }
         }
-        for local_folder in local_items {
+        // The nth stub folder with a name goes to the nth loaded one.
+        for (i, local_folder) in local_items.iter().enumerate() {
             let name = crate::collections::item_name(local_folder);
-            if let Some(folder) = items.iter_mut().find(|item| {
+            let is_named = |item: &CollectionItem| {
                 matches!(item, CollectionItem::Folder { .. })
                     && crate::collections::item_name(item) == name
-            }) {
+            };
+            let nth = local_items[..i]
+                .iter()
+                .filter(|item| is_named(item))
+                .count();
+            if let Some(folder) = items.iter_mut().filter(|item| is_named(item)).nth(nth) {
                 keep_local_values(folder, local_folder);
             }
         }
@@ -1493,6 +1527,38 @@ auth:
         assert_eq!(variables[0].initial_value, "");
         let loaded = parse(&render(&original), &dir).unwrap();
         assert_eq!(with_local_values(loaded, &stub), original);
+    }
+
+    #[test]
+    fn same_named_folders_keep_their_own_local_values() {
+        let dir = temp_dir();
+        let folder = |value: &str| CollectionItem::Folder {
+            name: "v1".into(),
+            items: Vec::new(),
+            source_url: None,
+            variables: vec![EnvVariable {
+                current_value: value.into(),
+                ..EnvVariable::new("token", "")
+            }],
+            auth: AuthConfig::default(),
+            path: None,
+            scripts: Default::default(),
+            headers: Vec::new(),
+            description: String::new(),
+        };
+        for values in [["a", "b"], ["", "b"], ["a", ""]] {
+            let mut original = collection(&dir);
+            if let CollectionItem::Folder { items, .. } = &mut original {
+                items.push(folder(values[0]));
+                items.push(folder(values[1]));
+            }
+            let loaded = parse(&render(&original), &dir).unwrap();
+            assert_eq!(
+                with_local_values(loaded, &stub(&original)),
+                original,
+                "{values:?}"
+            );
+        }
     }
 
     #[test]
