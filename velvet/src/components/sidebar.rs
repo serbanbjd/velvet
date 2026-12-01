@@ -341,15 +341,23 @@ pub fn Sidebar(on_resize: EventHandler<MouseEvent>) -> Element {
                                     (current.active, current.from, current.target)
                                 {
                                     let (folder, index) = TreeDrag::destination(&row, place);
+                                    // An update in flight writes its collection back by
+                                    // position, so nothing moves until it's done.
+                                    let updating = is_updating_collection.read().is_some();
                                     let before = crate::components::collection_tree::top_level_folders(
                                         &app_data.read().collections,
                                     );
-                                    let moved = crate::engine::collections::move_item_to(
-                                        &mut app_data.write().collections,
-                                        &from,
-                                        &folder,
-                                        index,
-                                    );
+                                    let moved = if updating {
+                                        Err("Wait for the collection update to finish before moving items.".to_string())
+                                    } else {
+                                        crate::engine::collections::move_item_to(
+                                            &mut app_data.write().collections,
+                                            &from,
+                                            &folder,
+                                            index,
+                                        )
+                                        .map_err(|e| e.to_string())
+                                    };
                                     match moved {
                                         Ok(new_path) => {
                                             use crate::components::collection_tree::{
@@ -366,7 +374,7 @@ pub fn Sidebar(on_resize: EventHandler<MouseEvent>) -> Element {
                                                 }
                                             }
                                         }
-                                        Err(e) => update_error.set(Some(e.to_string())),
+                                        Err(e) => update_error.set(Some(e)),
                                     }
                                     dropped = true;
                                 } else if current.active {
