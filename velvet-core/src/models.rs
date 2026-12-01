@@ -1187,7 +1187,7 @@ fn normalize_request_url_params(mut request: RequestState) -> RequestState {
         if let Some(param) = request
             .params
             .iter_mut()
-            .find(|p| p.enabled && percent_decode(&p.key) == plain_key)
+            .find(|p| p.enabled && (p.key == plain_key || percent_decode(&p.key) == plain_key))
         {
             if param.value.is_empty() {
                 param.value = percent_decode(url_val);
@@ -1199,9 +1199,32 @@ fn normalize_request_url_params(mut request: RequestState) -> RequestState {
         }
     }
 
-    request.url = build_url_with_params(&base, &enabled_pairs(&request.params));
+    // The table may hold decoded text, so characters that would split the
+    // query differently are written escaped.
+    let url_pairs: Vec<(String, String)> = enabled_pairs(&request.params)
+        .iter()
+        .map(|(k, v)| (escape_query_text(k, true), escape_query_text(v, false)))
+        .collect();
+    request.url = build_url_with_params(&base, &url_pairs);
     request.path_params = sync_path_params(&request.url, &request.path_params);
     request
+}
+
+/// `text` from the params table, safe to put back in a URL's query: `&`,
+/// `#` and `+` (and `=` in a key) are escaped, so a decoded `a&b` stays one
+/// value. Other text, including `%XX` escapes typed in URL form, is kept.
+fn escape_query_text(text: &str, is_key: bool) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '&' => out.push_str("%26"),
+            '#' => out.push_str("%23"),
+            '+' => out.push_str("%2B"),
+            '=' if is_key => out.push_str("%3D"),
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 /// Re-derives the path-param list from the `{name}` tokens currently in
@@ -1743,6 +1766,21 @@ mod tests {
         assert_eq!(
             opened.params,
             vec![("filter[status]".to_string(), "active".to_string())]
+        );
+    }
+
+    #[test]
+    fn opening_an_imported_request_keeps_encoded_separators() {
+        let req = crate::curl::parse_curl("curl 'https://x.dev/s?q=a%26b&k%2Bey=1'").unwrap();
+        let opened = normalize_request_url_params(req);
+        assert_eq!(opened.url, "https://x.dev/s?q=a%26b&k%2Bey=1");
+        let (_, query) = crate::networking::url_and_query(&opened, None).unwrap();
+        assert_eq!(
+            query,
+            vec![
+                ("q".to_string(), "a&b".to_string()),
+                ("k+ey".to_string(), "1".to_string())
+            ]
         );
     }
 
