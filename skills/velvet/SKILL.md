@@ -105,6 +105,7 @@ Add `--json` to any command for machine-readable output. Errors go to stderr
 | `import <file-or-url> [--name]` | Import a spec as a new collection |
 | `import --curl '<curl command>' --name <path> [--force]` | Save a curl command (from docs or browser dev tools) as a request; `-` reads it from stdin |
 | `code <path> [--as curl\|fetch\|python\|rust] [--env NAME] [--var k=v] [--reveal]` | Print a saved request as code, with variables filled in (secret ones as `***` unless `--reveal`) |
+| `export <Collection[/Folder]> [-o FILE]` | Write a collection or folder as a Postman Collection v2.1 file (secret variables left empty) |
 
 Request flags (for `send` and `request add`): `-X METHOD`, `--url`,
 `-H 'Name: value'`, `-q key=value`, `--path-param name=value`, one body of

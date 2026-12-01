@@ -253,7 +253,7 @@ fn request(r: &Value, name: &str, graphql: bool, inherited: &Inherited) -> Reque
 /// Bruno's `:id` path parameters as Velvet's `{id}`. Only whole path
 /// segments that start with `:` are rewritten, so `http://host:8080` and
 /// `{{baseUrl}}` stay as they are.
-fn path_params_to_braces(url: &str) -> String {
+pub(crate) fn path_params_to_braces(url: &str) -> String {
     let (before_query, query) = match url.find(['?', '#']) {
         Some(i) => url.split_at(i),
         None => (url, ""),

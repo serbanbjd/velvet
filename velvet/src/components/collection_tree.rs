@@ -144,6 +144,7 @@ pub fn CollectionEntry(
             let index_path_for_auth = index_path.clone();
             let index_path_for_scripts = index_path.clone();
             let index_path_for_docs = index_path.clone();
+            let index_path_for_export = index_path.clone();
 
             let folder_name_display = folder_name.clone();
             let index_path_for_toggle_guard = index_path.clone();
@@ -355,6 +356,22 @@ pub fn CollectionEntry(
                                         },
                                         FolderInput { size: 14 }
                                         "Move to…"
+                                    }
+                                    button {
+                                        class: theme::MENU_ITEM,
+                                        title: "Save as a Postman Collection v2.1 file, which Postman, Insomnia, Bruno and others can import",
+                                        onclick: move |e| {
+                                            e.stop_propagation();
+                                            menu_open_collection.set(None);
+                                            let path = index_path_for_export.clone();
+                                            spawn(async move {
+                                                if let Err(e) = export_to_postman(app_data, path).await {
+                                                    update_error.set(Some(e));
+                                                }
+                                            });
+                                        },
+                                        Download { size: 14 }
+                                        "Export to Postman…"
                                     }
 
                                     if let Some(idx) = root_idx {
@@ -680,4 +697,41 @@ pub fn CollectionEntry(
             }
         }
     }
+}
+
+/// Asks where to save the collection or folder at `path` as a Postman
+/// collection, and writes it there.
+async fn export_to_postman(app_data: Signal<AppData>, path: Vec<usize>) -> Result<(), String> {
+    let (name, json) = {
+        let data = app_data.read();
+        let name = match crate::engine::collections::item_at(&data.collections, &path) {
+            Some(CollectionItem::Folder { name, .. }) => name.clone(),
+            _ => return Err("That folder no longer exists.".into()),
+        };
+        let json = crate::engine::postman_export::export_postman(&data.collections, &path)
+            .ok_or("That folder no longer exists.")?;
+        (name, json)
+    };
+    let file_name: String = name
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || c == ' ' || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let Some(handle) = rfd::AsyncFileDialog::new()
+        .set_file_name(format!("{}.postman_collection.json", file_name.trim()))
+        .add_filter("JSON", &["json"])
+        .save_file()
+        .await
+    else {
+        return Ok(());
+    };
+    handle
+        .write(json.as_bytes())
+        .await
+        .map_err(|e| format!("Could not export {name}: {e}"))
 }
