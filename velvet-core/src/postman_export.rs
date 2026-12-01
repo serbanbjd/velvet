@@ -246,6 +246,10 @@ fn export_body(req: &RequestState) -> Option<Value> {
                 .collect::<Vec<_>>(),
         }),
         BodyType::Binary => json!({ "mode": "file", "file": { "src": body.binary_file_path } }),
+        BodyType::GraphQL => json!({
+            "mode": "graphql",
+            "graphql": { "query": body.graphql_query, "variables": body.graphql_variables },
+        }),
     })
 }
 
@@ -534,6 +538,40 @@ mod tests {
         let upload = &v["item"][1]["request"];
         assert_eq!(upload["body"]["formdata"][0]["type"], "file");
         assert_eq!(upload["body"]["formdata"][0]["src"], "/tmp/a.png");
+    }
+
+    #[test]
+    fn graphql_round_trips_through_postman() {
+        let mut req = RequestState::new(HttpMethod::POST);
+        req.name = "Me".into();
+        req.url = "https://x.dev/graphql".into();
+        req.body.body_type = BodyType::GraphQL;
+        req.body.graphql_query = "{ me { id } }".into();
+        req.body.graphql_variables = "{\"a\": 1}".into();
+        let items = vec![CollectionItem::Folder {
+            name: "G".into(),
+            items: vec![CollectionItem::Request("Me".into(), req)],
+            source_url: None,
+            variables: vec![],
+            auth: Default::default(),
+            path: None,
+            scripts: Default::default(),
+            headers: vec![],
+            description: String::new(),
+        }];
+        let json = export_postman(&items, &[0]).unwrap();
+        let v: Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(v["item"][0]["request"]["body"]["mode"], "graphql");
+        let back = crate::postman::parse_postman(&json).unwrap();
+        let CollectionItem::Folder { items, .. } = &back else {
+            panic!("expected a folder");
+        };
+        let CollectionItem::Request(_, r) = &items[0] else {
+            panic!("expected a request");
+        };
+        assert_eq!(r.body.body_type, BodyType::GraphQL);
+        assert_eq!(r.body.graphql_query, "{ me { id } }");
+        assert_eq!(r.body.graphql_variables, "{\"a\": 1}");
     }
 
     #[test]

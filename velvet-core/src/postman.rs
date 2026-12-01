@@ -265,6 +265,16 @@ fn parse_body(body_val: &Value) -> RequestBody {
             body.body_type = BodyType::Raw;
             body.raw_content = body_val["raw"].as_str().unwrap_or("").to_string();
         }
+        "graphql" => {
+            body.body_type = BodyType::GraphQL;
+            let graphql = &body_val["graphql"];
+            body.graphql_query = graphql["query"].as_str().unwrap_or("").to_string();
+            body.graphql_variables = match &graphql["variables"] {
+                Value::String(text) => text.trim().to_string(),
+                Value::Null => String::new(),
+                other => serde_json::to_string_pretty(other).unwrap_or_default(),
+            };
+        }
         "urlencoded" => {
             body.body_type = BodyType::UrlEncoded;
             if let Some(fields) = body_val["urlencoded"].as_array() {
