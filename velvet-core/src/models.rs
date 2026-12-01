@@ -908,7 +908,7 @@ impl Workspace {
 //   - URL-only params (no matching key in req.params) are appended to req.params.
 //   - req.params entries whose value is empty get their value from the URL query string.
 //   - req.url is rebuilt from the base URL + the final merged params list.
-fn normalize_request_url_params(mut request: RequestState) -> RequestState {
+pub(crate) fn normalize_request_url_params(mut request: RequestState) -> RequestState {
     let (base, url_params) = split_url(&request.url);
 
     // Fill in empty req.params values and append URL-only keys. Keys match
