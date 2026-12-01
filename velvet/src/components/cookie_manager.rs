@@ -60,7 +60,7 @@ pub fn CookieManager(on_close: EventHandler<()>) -> Element {
                             }
                             tbody {
                                 for cookie in cookies.iter().cloned() {
-                                    CookieRow { key: "{cookie.domain}{cookie.path}{cookie.name}", cookie, on_removed: move |_| *changes.write() += 1 }
+                                    CookieRow { key: "{cookie_key(&cookie)}", cookie, on_removed: move |_| *changes.write() += 1 }
                                 }
                             }
                         }
@@ -88,14 +88,21 @@ pub fn CookieManager(on_close: EventHandler<()>) -> Element {
 #[component]
 fn CookieRow(cookie: CookieInfo, on_removed: EventHandler<()>) -> Element {
     let jar = use_context::<Arc<CookieJar>>();
-    let expiry = if cookie.persistent { "" } else { " (session)" };
+    // Built with format! rather than "{path}" in rsx: release builds turn
+    // all-interpolation strings into `String + &String`, which stops compiling once
+    // smartstring (via rhai) adds a second `Add` impl for String.
+    let path = if cookie.persistent {
+        cookie.path.clone()
+    } else {
+        format!("{} (session)", cookie.path)
+    };
     let target = cookie.clone();
     rsx! {
         tr { class: "border-b border-edge-soft align-top",
             td { class: "px-6 py-2 font-mono text-slate-300 break-all", "{cookie.domain}" }
             td { class: "px-3 py-2 font-mono text-slate-100 break-all", "{cookie.name}" }
             td { class: "px-3 py-2 font-mono text-slate-400 break-all select-text", "{cookie.value}" }
-            td { class: "px-3 py-2 font-mono text-slate-500", "{cookie.path}{expiry}" }
+            td { class: "px-3 py-2 font-mono text-slate-500", "{path}" }
             td { class: "px-3 py-1 text-right",
                 button {
                     class: theme::ICON_BUTTON,
@@ -109,4 +116,9 @@ fn CookieRow(cookie: CookieInfo, on_removed: EventHandler<()>) -> Element {
             }
         }
     }
+}
+
+/// A stable key for a cookie row: domain, path and name identify a cookie.
+fn cookie_key(cookie: &CookieInfo) -> String {
+    format!("{}{}{}", cookie.domain, cookie.path, cookie.name)
 }
