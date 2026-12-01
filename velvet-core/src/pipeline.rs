@@ -177,8 +177,25 @@ pub enum VarOwner {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VarEdit {
     pub owner: VarOwner,
+    /// Which of the lists with that owner name, counting from 0, in case two
+    /// environments or collections share a name.
+    pub owner_nth: usize,
     pub key: String,
+    /// Which of the variables with that key in the list, counting from 0.
+    pub nth: usize,
     pub current_value: String,
+}
+
+/// Numbers each item by how many earlier items share its name.
+fn nth_of<T: PartialEq + Clone>(names: impl Iterator<Item = T>) -> Vec<(T, usize)> {
+    let mut seen: Vec<T> = Vec::new();
+    names
+        .map(|name| {
+            let n = seen.iter().filter(|s| **s == name).count();
+            seen.push(name.clone());
+            (name, n)
+        })
+        .collect()
 }
 
 fn var_lists(app: &AppData) -> Vec<(VarOwner, &Vec<EnvVariable>)> {
@@ -214,24 +231,64 @@ fn var_lists(app: &AppData) -> Vec<(VarOwner, &Vec<EnvVariable>)> {
 
 /// The variables of the folder at the name `path`, its collection first.
 fn folder_vars_mut<'a>(
-    mut items: &'a mut [crate::models::CollectionItem],
+    items: &'a mut [crate::models::CollectionItem],
     path: &[String],
-) -> Option<&'a mut Vec<EnvVariable>> {
-    let (last, parents) = path.split_last()?;
-    for name in parents {
-        items = items.iter_mut().find_map(|item| match item {
-            crate::models::CollectionItem::Folder { name: n, items, .. } if n == name => {
-                Some(items.as_mut_slice())
+) -> Vec<&'a mut Vec<EnvVariable>> {
+    let Some((first, rest)) = path.split_first() else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    for item in items {
+        if let crate::models::CollectionItem::Folder {
+            name,
+            variables,
+            items,
+            ..
+        } = item
+        {
+            if name != first {
+                continue;
             }
-            _ => None,
-        })?;
+            if rest.is_empty() {
+                found.push(variables);
+            } else {
+                found.extend(folder_vars_mut(items, rest));
+            }
+        }
     }
-    items.iter_mut().find_map(|item| match item {
-        crate::models::CollectionItem::Folder {
-            name: n, variables, ..
-        } if n == last => Some(variables),
-        _ => None,
-    })
+    found
+}
+
+/// The owner of the folder at index path `at`, and which of the folders
+/// with the same name path it is (see [`VarEdit::owner_nth`]).
+pub fn folder_owner(
+    items: &[crate::models::CollectionItem],
+    at: &[usize],
+) -> Option<(VarOwner, usize)> {
+    fn walk(
+        items: &[crate::models::CollectionItem],
+        index: &mut Vec<usize>,
+        names: &mut Vec<String>,
+        at: &[usize],
+        found: &mut Vec<(Vec<String>, bool)>,
+    ) {
+        for (i, item) in items.iter().enumerate() {
+            if let crate::models::CollectionItem::Folder { name, items, .. } = item {
+                index.push(i);
+                names.push(name.clone());
+                found.push((names.clone(), index.as_slice() == at));
+                walk(items, index, names, at, found);
+                names.pop();
+                index.pop();
+            }
+        }
+    }
+    let mut found = Vec::new();
+    walk(items, &mut Vec::new(), &mut Vec::new(), at, &mut found);
+    let pos = found.iter().position(|(_, here)| *here)?;
+    let names = found[pos].0.clone();
+    let nth = found[..pos].iter().filter(|(n, _)| *n == names).count();
+    Some((VarOwner::Collection(names), nth))
 }
 
 /// The variables whose current value is different in `after` than in
@@ -239,15 +296,30 @@ fn folder_vars_mut<'a>(
 /// scripts did to the data file even when the file changed meanwhile.
 pub fn variable_edits(before: &AppData, after: &AppData) -> Vec<VarEdit> {
     let old = var_lists(before);
+    let old_ids = nth_of(old.iter().map(|(o, _)| o.clone()));
+    let new = var_lists(after);
+    let new_ids = nth_of(new.iter().map(|(o, _)| o.clone()));
     let mut edits = Vec::new();
-    for (owner, vars) in var_lists(after) {
-        let previous = old.iter().find(|(o, _)| *o == owner).map(|(_, v)| *v);
-        for var in vars {
-            let was = previous.and_then(|p| p.iter().rev().find(|v| v.key == var.key));
+    for ((_, vars), (owner, owner_nth)) in new.iter().zip(new_ids) {
+        let previous = old_ids
+            .iter()
+            .position(|id| id.0 == owner && id.1 == owner_nth)
+            .map(|i| old[i].1);
+        let was_keys = previous.map(|p| nth_of(p.iter().map(|v| v.key.as_str())));
+        for (var, (key, nth)) in vars.iter().zip(nth_of(vars.iter().map(|v| v.key.as_str()))) {
+            let was = match (previous, &was_keys) {
+                (Some(p), Some(keys)) => keys
+                    .iter()
+                    .position(|k| k.0 == key && k.1 == nth)
+                    .map(|i| &p[i]),
+                _ => None,
+            };
             if was.map(|w| &w.current_value) != Some(&var.current_value) {
                 edits.push(VarEdit {
                     owner: owner.clone(),
+                    owner_nth,
                     key: var.key.clone(),
+                    nth,
                     current_value: var.current_value.clone(),
                 });
             }
@@ -265,13 +337,16 @@ pub fn apply_variable_edits(app: &mut AppData, edits: &[VarEdit]) {
             VarOwner::Environment(name) => app
                 .environments
                 .iter_mut()
-                .find(|e| e.name == *name)
+                .filter(|e| e.name == *name)
+                .nth(edit.owner_nth)
                 .map(|e| &mut e.variables),
-            VarOwner::Collection(path) => folder_vars_mut(&mut app.collections, path),
+            VarOwner::Collection(path) => folder_vars_mut(&mut app.collections, path)
+                .into_iter()
+                .nth(edit.owner_nth),
             VarOwner::Globals => Some(&mut app.globals),
         };
         let Some(vars) = vars else { continue };
-        match vars.iter_mut().rev().find(|v| v.key == edit.key) {
+        match vars.iter_mut().filter(|v| v.key == edit.key).nth(edit.nth) {
             Some(var) => var.current_value = edit.current_value.clone(),
             None => vars.push(EnvVariable {
                 current_value: edit.current_value.clone(),
@@ -395,7 +470,9 @@ mod tests {
             edits,
             vec![VarEdit {
                 owner: VarOwner::Environment("dev".into()),
+                owner_nth: 0,
                 key: "token".into(),
+                nth: 0,
                 current_value: "t-42".into(),
             }]
         );
@@ -444,20 +521,106 @@ mod tests {
         };
         let mut after = before.clone();
         let vars = folder_vars_mut(&mut after.collections, &["API".into(), "Auth".into()]);
-        vars.unwrap()[0].current_value = "t-1".into();
+        vars.into_iter().next().unwrap()[0].current_value = "t-1".into();
 
         let edits = variable_edits(&before, &after);
         assert_eq!(
             edits,
             vec![VarEdit {
                 owner: VarOwner::Collection(vec!["API".into(), "Auth".into()]),
+                owner_nth: 0,
                 key: "token".into(),
+                nth: 0,
                 current_value: "t-1".into(),
             }]
         );
         let mut fresh = before.clone();
         apply_variable_edits(&mut fresh, &edits);
         let vars = folder_vars_mut(&mut fresh.collections, &["API".into(), "Auth".into()]);
-        assert_eq!(vars.unwrap()[0].current_value, "t-1");
+        assert_eq!(vars.into_iter().next().unwrap()[0].current_value, "t-1");
+    }
+
+    fn env(name: &str, vars: &[(&str, &str)]) -> Environment {
+        Environment {
+            name: name.into(),
+            variables: vars
+                .iter()
+                .map(|(k, v)| EnvVariable {
+                    current_value: v.to_string(),
+                    ..EnvVariable::new(k.to_string(), "")
+                })
+                .collect(),
+            is_active: false,
+        }
+    }
+
+    #[test]
+    fn same_named_environments_keep_their_own_values() {
+        let before = AppData {
+            environments: vec![env("dev", &[("a", "1")]), env("dev", &[("a", "2")])],
+            ..Default::default()
+        };
+        let mut after = before.clone();
+        after.environments[1].variables[0].current_value = "3".into();
+        let edits = variable_edits(&before, &after);
+        assert_eq!(edits.len(), 1);
+        assert_eq!(edits[0].owner_nth, 1);
+        let mut fresh = before.clone();
+        apply_variable_edits(&mut fresh, &edits);
+        assert_eq!(fresh.environments[0].variables[0].current_value, "1");
+        assert_eq!(fresh.environments[1].variables[0].current_value, "3");
+    }
+
+    #[test]
+    fn a_duplicate_key_is_not_an_edit_unless_it_changed() {
+        let before = AppData {
+            environments: vec![env("dev", &[("a", "1"), ("a", "2")])],
+            ..Default::default()
+        };
+        assert!(variable_edits(&before, &before.clone()).is_empty());
+        let mut after = before.clone();
+        after.environments[0].variables[0].current_value = "9".into();
+        let edits = variable_edits(&before, &after);
+        assert_eq!(edits.len(), 1);
+        assert_eq!(edits[0].nth, 0);
+        let mut fresh = before.clone();
+        apply_variable_edits(&mut fresh, &edits);
+        assert_eq!(fresh.environments[0].variables[0].current_value, "9");
+        assert_eq!(fresh.environments[0].variables[1].current_value, "2");
+    }
+
+    #[test]
+    fn same_named_folders_are_told_apart() {
+        let folder = |name: &str, variables| CollectionItem::Folder {
+            name: name.into(),
+            items: Vec::new(),
+            source_url: None,
+            variables,
+            auth: AuthConfig::default(),
+            path: None,
+            scripts: Default::default(),
+            headers: Vec::new(),
+            description: String::new(),
+        };
+        let before = AppData {
+            collections: vec![
+                folder("API", vec![EnvVariable::new("a", "")]),
+                folder("API", vec![EnvVariable::new("a", "")]),
+            ],
+            ..AppData::default()
+        };
+        let mut after = before.clone();
+        if let CollectionItem::Folder { variables, .. } = &mut after.collections[1] {
+            variables[0].current_value = "x".into();
+        }
+        let edits = variable_edits(&before, &after);
+        assert_eq!(edits.len(), 1);
+        assert_eq!(
+            folder_owner(&before.collections, &[1]),
+            Some((edits[0].owner.clone(), edits[0].owner_nth))
+        );
+        let mut fresh = before.clone();
+        apply_variable_edits(&mut fresh, &edits);
+        assert_eq!(fresh, after);
     }
 }
