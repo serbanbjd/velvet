@@ -133,7 +133,7 @@ fn iso_timestamp(millis: i64) -> String {
 /// byte span (start, end) and name. `{{name}}` env-var blocks (see
 /// `resolve_variables`) are skipped entirely so the two syntaxes never
 /// collide.
-fn scan_path_param_tokens(url: &str) -> Vec<(usize, usize, String)> {
+pub(crate) fn scan_path_param_tokens(url: &str) -> Vec<(usize, usize, String)> {
     let bytes = url.as_bytes();
     let mut tokens = Vec::new();
     let mut i = 0;
