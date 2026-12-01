@@ -8,7 +8,9 @@
 //! - raw, URL-encoded, multipart and file bodies;
 //! - follow-redirects and TLS-check settings (`protocolProfileBehavior`);
 //! - auth on the collection, folders and requests (no auth on a request
-//!   means it inherits, as in Velvet);
+//!   means it inherits, as in Velvet). Tokens, passwords, API key values
+//!   and client secrets are left empty unless they are a `{{variable}}`,
+//!   since Velvet keeps them in the keychain, not in shared files;
 //! - collection and folder variables (initial values; secret ones are
 //!   marked secret and left empty, so a shared file doesn't carry them).
 //!
@@ -237,6 +239,19 @@ fn raw_language(req: &RequestState) -> Option<&'static str> {
 
 /// Postman auth. `None` for Inherit, which is Postman's default.
 fn export_auth(auth: &AuthConfig) -> Option<Value> {
+    // Secrets Velvet keeps in the keychain are left out of a file meant for
+    // sharing, unless they are only a {{variable}} reference.
+    let secret = |v: &'_ str| -> String {
+        if v.contains("{{") {
+            v.to_string()
+        } else {
+            String::new()
+        }
+    };
+    let bearer_token = secret(&auth.bearer_token);
+    let basic_password = secret(&auth.basic_password);
+    let api_key_value = secret(&auth.api_key_value);
+    let client_secret = secret(&auth.cc_client_secret);
     let fields = |pairs: &[(&str, &str)]| -> Value {
         Value::Array(
             pairs
@@ -254,20 +269,20 @@ fn export_auth(auth: &AuthConfig) -> Option<Value> {
         AuthType::None => json!({ "type": "noauth" }),
         AuthType::Bearer => json!({
             "type": "bearer",
-            "bearer": fields(&[("token", &auth.bearer_token)]),
+            "bearer": fields(&[("token", &bearer_token)]),
         }),
         AuthType::Basic => json!({
             "type": "basic",
             "basic": fields(&[
                 ("username", &auth.basic_username),
-                ("password", &auth.basic_password),
+                ("password", &basic_password),
             ]),
         }),
         AuthType::ApiKey => json!({
             "type": "apikey",
             "apikey": fields(&[
                 ("key", &auth.api_key_name),
-                ("value", &auth.api_key_value),
+                ("value", &api_key_value),
                 ("in", match auth.api_key_in {
                     ApiKeyLocation::Query => "query",
                     _ => "header",
@@ -280,7 +295,7 @@ fn export_auth(auth: &AuthConfig) -> Option<Value> {
                 ("grant_type", "client_credentials"),
                 ("accessTokenUrl", &auth.cc_token_url),
                 ("clientId", &auth.cc_client_id),
-                ("clientSecret", &auth.cc_client_secret),
+                ("clientSecret", &client_secret),
                 ("scope", &auth.cc_scope),
                 ("audience", &auth.cc_audience),
                 ("client_authentication", client_auth),
@@ -293,7 +308,7 @@ fn export_auth(auth: &AuthConfig) -> Option<Value> {
                 ("authUrl", &auth.ac_auth_url),
                 ("accessTokenUrl", &auth.cc_token_url),
                 ("clientId", &auth.cc_client_id),
-                ("clientSecret", &auth.cc_client_secret),
+                ("clientSecret", &client_secret),
                 ("scope", &auth.cc_scope),
                 ("client_authentication", client_auth),
             ]),
@@ -427,6 +442,26 @@ mod tests {
             headers: vec![KeyValue::new("Accept", "application/json")],
             description: "The shop.".into(),
         }]
+    }
+
+    #[test]
+    fn auth_secrets_are_left_out_unless_they_are_variables() {
+        let bearer = AuthConfig {
+            auth_type: AuthType::Bearer,
+            bearer_token: "s3cr3t".into(),
+            ..AuthConfig::default()
+        };
+        let out = export_auth(&bearer).unwrap();
+        assert_eq!(out["bearer"][0]["value"], "");
+        let basic = AuthConfig {
+            auth_type: AuthType::Basic,
+            basic_username: "ana".into(),
+            basic_password: "{{password}}".into(),
+            ..AuthConfig::default()
+        };
+        let out = export_auth(&basic).unwrap();
+        assert_eq!(out["basic"][0]["value"], "ana");
+        assert_eq!(out["basic"][1]["value"], "{{password}}");
     }
 
     #[test]
