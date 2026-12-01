@@ -684,6 +684,7 @@ fn local_values(folder: &CollectionItem) -> Option<CollectionItem> {
                     path: None,
                     scripts: Default::default(),
                     headers: Vec::new(),
+                    description: String::new(),
                 }),
         })
         .collect();
@@ -1539,6 +1540,7 @@ auth:
             path: None,
             scripts: Default::default(),
             headers: Vec::new(),
+            description: String::new(),
         };
         for values in [["a", "b"], ["", "b"], ["a", ""]] {
             let mut original = collection(&dir);
