@@ -115,6 +115,10 @@ struct Parts {
     timeout: Option<std::time::Duration>,
     cookies: Option<Arc<CookieJar>>,
     identities: Vec<(ClientCertificate, Identity)>,
+    /// Clients built for requests with their own settings, by those
+    /// settings and the client certificate used, so each keeps its
+    /// connection pool from send to send.
+    custom: std::sync::Mutex<std::collections::HashMap<(SendSettings, Option<usize>), Client>>,
 }
 
 impl Parts {
@@ -135,18 +139,18 @@ impl Parts {
         builder
     }
 
-    fn identity_for(&self, url: &str) -> Option<&Identity> {
+    /// Which client certificate goes with `url`, by position.
+    fn identity_for(&self, url: &str) -> Option<usize> {
         let url = Url::parse(url).ok()?;
         self.identities
             .iter()
-            .find(|(cert, _)| cert.matches(&url))
-            .map(|(_, identity)| identity)
+            .position(|(cert, _)| cert.matches(&url))
     }
 }
 
 /// How one request is sent, where it differs from the app's network
 /// settings. The default sends like any other request.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SendSettings {
     /// Follow `3xx` redirects (up to 10), as browsers do.
     pub follow_redirects: bool,
@@ -229,6 +233,7 @@ impl Clients {
             timeout: settings.timeout(),
             cookies,
             identities,
+            custom: Default::default(),
         };
         let default = parts
             .builder()
@@ -270,9 +275,14 @@ impl Clients {
             Some(parts) if *settings != SendSettings::default() => parts,
             _ => return Ok(self.for_url(url).clone()),
         };
+        let identity = parts.identity_for(url);
+        let key = (*settings, identity);
+        if let Some(client) = parts.custom.lock().ok().and_then(|c| c.get(&key).cloned()) {
+            return Ok(client);
+        }
         let mut builder = parts.builder();
-        if let Some(identity) = parts.identity_for(url) {
-            builder = builder.identity(identity.clone());
+        if let Some(i) = identity {
+            builder = builder.identity(parts.identities[i].1.clone());
         }
         if !settings.follow_redirects {
             builder = builder.redirect(reqwest::redirect::Policy::none());
@@ -286,9 +296,13 @@ impl Clients {
         if let Some(timeout) = settings.timeout {
             builder = builder.connect_timeout(timeout).read_timeout(timeout);
         }
-        builder
+        let client = builder
             .build()
-            .map_err(|e| format!("could not set up the HTTP client: {e}"))
+            .map_err(|e| format!("could not set up the HTTP client: {e}"))?;
+        if let Ok(mut custom) = parts.custom.lock() {
+            custom.insert(key, client.clone());
+        }
+        Ok(client)
     }
 }
 
