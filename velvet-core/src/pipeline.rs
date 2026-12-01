@@ -424,6 +424,7 @@ mod tests {
             path: None,
             scripts: Default::default(),
             headers: Vec::new(),
+            description: String::new(),
         };
         let before = AppData {
             collections: vec![folder(
