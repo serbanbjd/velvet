@@ -95,7 +95,9 @@ pub fn UrlBar(
                             });
                         },
                         for m in ["GET", "POST", "PUT", "PATCH", "DELETE"] {
-                            option { key: "{m}", value: "{m}", class: "bg-raised text-slate-200", "{m}" }
+                            // `selected` too: a fresh select (one per tab) gets its
+                            // value before its options exist.
+                            option { key: "{m}", value: "{m}", selected: m == method_value, class: "bg-raised text-slate-200", "{m}" }
                         }
                     }
                     ChevronDown { size: 14, class: "absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none {method_text}" }
