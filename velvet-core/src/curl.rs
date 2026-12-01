@@ -508,19 +508,37 @@ fn split_words(command: &str) -> Result<Vec<String>, String> {
     // every quote as `^"`. In such a command `^x` is `x`, and `^` before a
     // line break continues the line.
     let unescaped;
-    let command = if command.contains("^\"") || command.contains("^\n") || command.contains("^\r") {
+    let trimmed = command.trim_start();
+    let cmd_style = trimmed.starts_with("curl ^\"")
+        || trimmed.starts_with("curl.exe ^\"")
+        || command.contains(" ^\n")
+        || command.contains(" ^\r\n");
+    let command = if cmd_style {
         let mut out = String::with_capacity(command.len());
         let mut chars = command.chars().peekable();
+        let take_break = |chars: &mut std::iter::Peekable<std::str::Chars>| -> bool {
+            let mut took = false;
+            if chars.peek() == Some(&'\r') {
+                chars.next();
+                took = true;
+            }
+            if chars.peek() == Some(&'\n') {
+                chars.next();
+                took = true;
+            }
+            took
+        };
         while let Some(c) = chars.next() {
             match (c, chars.peek()) {
                 ('^', Some('\r' | '\n')) => {
-                    if chars.peek() == Some(&'\r') {
-                        chars.next();
+                    take_break(&mut chars);
+                    // `^` and two line breaks is a newline inside a value;
+                    // `^` and one is a line continuation.
+                    if take_break(&mut chars) {
+                        out.push('\n');
+                    } else {
+                        out.push(' ');
                     }
-                    if chars.peek() == Some(&'\n') {
-                        chars.next();
-                    }
-                    out.push(' ');
                 }
                 ('^', Some(_)) => out.push(chars.next().unwrap_or('^')),
                 (c, _) => out.push(c),
@@ -641,6 +659,15 @@ mod tests {
         assert_eq!(req.headers[0].key, "accept");
         assert_eq!(req.headers[0].value, "application/json");
         assert_eq!(req.body.raw_content, r#"{"n":1}"#);
+    }
+
+    #[test]
+    fn carets_in_a_posix_command_are_kept() {
+        let req = parse_curl(r#"curl 'https://x.dev/c?q=a^b' -d '{"op":"^"}'"#).unwrap();
+        assert_eq!(req.url, "https://x.dev/c?q=a^b");
+        assert_eq!(req.body.raw_content, r#"{"op":"^"}"#);
+        let req = parse_curl("curl ^\"https://x.dev^\" --data-raw ^\"line1^\n\nline2^\"").unwrap();
+        assert_eq!(req.body.raw_content, "line1\nline2");
     }
 
     #[test]
