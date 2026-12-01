@@ -731,7 +731,7 @@ fn run(cli: Cli) -> Result<i32> {
             });
             return Ok(finish_send(
                 out,
-                &request.method,
+                &outcome.sent.method,
                 url.as_deref(),
                 &outcome,
                 send.fail,
@@ -795,7 +795,7 @@ fn run(cli: Cli) -> Result<i32> {
             }
             return Ok(finish_send(
                 out,
-                &request.method,
+                &outcome.sent.method,
                 url.as_deref(),
                 &outcome,
                 send.fail,
