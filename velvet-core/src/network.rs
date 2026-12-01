@@ -155,6 +155,10 @@ pub struct SendSettings {
     pub verify_tls: bool,
     /// Speak only HTTP/1.1, for servers whose HTTP/2 is broken.
     pub http1_only: bool,
+    /// The request's own timeout. It replaces the network settings'
+    /// connect and read timeouts, which could otherwise end a request
+    /// before its longer timeout is up.
+    pub timeout: Option<std::time::Duration>,
 }
 
 impl Default for SendSettings {
@@ -163,6 +167,7 @@ impl Default for SendSettings {
             follow_redirects: true,
             verify_tls: true,
             http1_only: false,
+            timeout: None,
         }
     }
 }
@@ -277,6 +282,9 @@ impl Clients {
         }
         if settings.http1_only {
             builder = builder.http1_only();
+        }
+        if let Some(timeout) = settings.timeout {
+            builder = builder.connect_timeout(timeout).read_timeout(timeout);
         }
         builder
             .build()

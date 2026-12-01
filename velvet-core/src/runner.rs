@@ -377,6 +377,8 @@ mod tests {
                     ..ResponseData::default()
                 },
                 capture_results: Vec::new(),
+                sent: crate::models::RequestState::new(HttpMethod::GET),
+                scope: None,
                 report: crate::models::ScriptReport {
                     tests: test_error
                         .map(|e| {

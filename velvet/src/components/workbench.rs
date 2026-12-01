@@ -103,6 +103,12 @@ document.addEventListener('mousedown', down, true);
 #[derive(Clone, Copy)]
 pub struct RunningSends(pub Signal<std::collections::HashMap<usize, Task>>);
 
+/// How many Ctrl/Cmd+Enter presses (`Workspace::send_requests`) have been
+/// handled. Provided by the app root, so a press made on another page,
+/// which opens the workbench, is still sent once the workbench mounts.
+#[derive(Clone, Copy)]
+pub struct HandledSends(pub Signal<u64>);
+
 const SUB_TABS: [&str; 9] = [
     "Params", "Path", "Auth", "Headers", "Body", "Capture", "Scripts", "Docs", "Settings",
 ];
@@ -229,7 +235,7 @@ pub fn Workbench() -> Element {
             None => {}
         }
     });
-    let mut handled_send_requests = use_signal(|| workspace.peek().send_requests);
+    let HandledSends(mut handled_send_requests) = use_context::<HandledSends>();
     use_effect(move || {
         let requested = workspace.read().send_requests;
         if requested != *handled_send_requests.peek() {
