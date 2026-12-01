@@ -254,7 +254,17 @@ fn App() -> Element {
     // switching to another view.
     use_context_provider(|| components::workbench::RunningSends(Signal::new(Default::default())));
     // The collection runner's progress, so a run survives switching views.
-    use_context_provider(components::collection_runner::RunnerState::new);
+    let runner = use_context_provider(components::collection_runner::RunnerState::new);
+    // A run reads and writes the live data, so it stops when another
+    // workspace (or data folder) is loaded in its place.
+    let mut run_workspace = use_signal(|| app_data.peek().active_workspace_id.clone());
+    use_effect(move || {
+        let id = app_data.read().active_workspace_id.clone();
+        if id != *run_workspace.peek() {
+            run_workspace.set(id);
+            runner.stop();
+        }
+    });
     collection_sync::use_collection_sync(app_data, workspace);
 
     dioxus::desktop::use_muda_event_handler(move |event| {
