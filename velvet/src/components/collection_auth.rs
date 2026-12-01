@@ -84,6 +84,7 @@ pub fn CollectionAuth() -> Element {
                     AuthEditor {
                         auth,
                         allow_inherit: !is_collection,
+                        allow_none: is_collection,
                         at: Some(path.clone()),
                         on_edit: move |f: AuthEdit| {
                             if let Some(CollectionItem::Folder { auth, .. }) = item_at_mut(&mut app_data.write().collections, &path_for_auth) {
