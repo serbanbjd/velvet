@@ -63,7 +63,11 @@ Add `--json` to any command for machine-readable output. Errors go to stderr
    The method and final URL are printed first (to stderr, or as `method`
    and `url` with `--json`), so you can see exactly what was sent. Secret
    variables in it show as `***`. `--fail`
-   exits with code 2 on a 4xx/5xx status, handy in scripts.
+   exits with code 2 on a 4xx/5xx status or a failed script test, handy in scripts.
+   `run` and `send` work like Send in the app: the request's captures store
+   values (a login can save `{{token}}` for the next request) and its Rhai
+   scripts and tests run, with results on stderr (or in `--json`). Captured
+   values are never printed, only whether each capture worked.
 5. **If the API publishes a spec, import it** instead of typing requests:
    `velvet-cli import https://example.com/openapi.json` (OpenAPI 2/3,
    Postman, Insomnia and Bruno JSON files or URLs, or a Bruno collection
