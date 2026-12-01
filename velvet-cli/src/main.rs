@@ -1063,6 +1063,14 @@ fn execute(
             request.id = collections::new_id();
         }
         save_request(&mut copy.collections, path, request.clone(), true)?;
+        // Replacing a saved request keeps its id: run as that request.
+        if let Some(at) = tree::find_request(&copy.collections, path)? {
+            if let Some(engine::models::CollectionItem::Request(_, saved)) =
+                collections::item_at(&copy.collections, &at)
+            {
+                request.id = saved.id.clone();
+            }
+        }
     }
     if let Some(name) = &send.env {
         if !copy.environments.iter().any(|e| e.name == *name) {
