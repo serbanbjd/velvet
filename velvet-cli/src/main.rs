@@ -700,8 +700,14 @@ fn run(cli: Cli) -> Result<i32> {
                 let (k, v) = q
                     .split_once('=')
                     .ok_or_else(|| anyhow!("--query '{}' must look like key=value", q))?;
-                // Giving a param on the command line also turns it on.
-                match request.params.iter_mut().find(|row| row.key == k) {
+                // Giving a param on the command line also turns it on. An
+                // enabled row with the key is the one to change.
+                let row = request
+                    .params
+                    .iter()
+                    .position(|row| row.enabled && row.key == k)
+                    .or_else(|| request.params.iter().position(|row| row.key == k));
+                match row.map(|i| &mut request.params[i]) {
                     Some(row) => {
                         row.value = v.to_string();
                         row.enabled = true;
