@@ -224,6 +224,7 @@ pub fn Sidebar(on_resize: EventHandler<MouseEvent>) -> Element {
             | AppView::CollectionVariables
             | AppView::CollectionAuth
             | AppView::CollectionScripts
+            | AppView::Runner(_)
     );
 
     rsx! {

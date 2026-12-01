@@ -10,7 +10,8 @@
 
 use crate::capture::apply_captures;
 use crate::models::{
-    record_history, AppData, CaptureResult, EnvVariable, RequestState, ResponseData, ScriptReport,
+    record_history, AppData, CaptureResult, EnvVariable, Environment, RequestState, ResponseData,
+    ScriptReport,
 };
 use crate::network::Clients;
 use crate::networking::{send_request, SendError};
@@ -43,6 +44,11 @@ pub struct RunOutcome {
     pub capture_results: Vec<CaptureResult>,
     /// Test results, logs and errors of the scripts.
     pub report: ScriptReport,
+    /// The request as it went out: auth resolved and pre-request scripts
+    /// applied (the request as written when a script failed).
+    pub sent: RequestState,
+    /// The variables it was sent with, after the pre-request scripts.
+    pub scope: Option<Environment>,
 }
 
 impl RunOutcome {
@@ -105,7 +111,7 @@ pub async fn run_request(
     let sent = req.clone();
     let response = match script_error {
         Some(error) => SendError::Script(error).to_response(),
-        None => match send_request(clients, req, scope).await {
+        None => match send_request(clients, req, scope.clone()).await {
             Ok(response) => response,
             Err(err) => err.to_response(),
         },
@@ -150,6 +156,8 @@ pub async fn run_request(
         response,
         capture_results,
         report,
+        sent,
+        scope,
     }
 }
 
@@ -158,8 +166,9 @@ pub async fn run_request(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum VarOwner {
     Environment(String),
-    /// A top-level collection, by name.
-    Collection(String),
+    /// A collection or a folder in it, by the names on its path: the
+    /// collection's first.
+    Collection(Vec<String>),
 }
 
 /// A variable whose current value changed.
@@ -171,20 +180,55 @@ pub struct VarEdit {
 }
 
 fn var_lists(app: &AppData) -> Vec<(VarOwner, &Vec<EnvVariable>)> {
+    fn walk<'a>(
+        items: &'a [crate::models::CollectionItem],
+        path: &mut Vec<String>,
+        lists: &mut Vec<(VarOwner, &'a Vec<EnvVariable>)>,
+    ) {
+        for item in items {
+            if let crate::models::CollectionItem::Folder {
+                name,
+                variables,
+                items,
+                ..
+            } = item
+            {
+                path.push(name.clone());
+                lists.push((VarOwner::Collection(path.clone()), variables));
+                walk(items, path, lists);
+                path.pop();
+            }
+        }
+    }
     let mut lists: Vec<(VarOwner, &Vec<EnvVariable>)> = app
         .environments
         .iter()
         .map(|e| (VarOwner::Environment(e.name.clone()), &e.variables))
         .collect();
-    for item in &app.collections {
-        if let crate::models::CollectionItem::Folder {
-            name, variables, ..
-        } = item
-        {
-            lists.push((VarOwner::Collection(name.clone()), variables));
-        }
-    }
+    walk(&app.collections, &mut Vec::new(), &mut lists);
     lists
+}
+
+/// The variables of the folder at the name `path`, its collection first.
+fn folder_vars_mut<'a>(
+    mut items: &'a mut [crate::models::CollectionItem],
+    path: &[String],
+) -> Option<&'a mut Vec<EnvVariable>> {
+    let (last, parents) = path.split_last()?;
+    for name in parents {
+        items = items.iter_mut().find_map(|item| match item {
+            crate::models::CollectionItem::Folder { name: n, items, .. } if n == name => {
+                Some(items.as_mut_slice())
+            }
+            _ => None,
+        })?;
+    }
+    items.iter_mut().find_map(|item| match item {
+        crate::models::CollectionItem::Folder {
+            name: n, variables, ..
+        } if n == last => Some(variables),
+        _ => None,
+    })
 }
 
 /// The variables whose current value is different in `after` than in
@@ -210,7 +254,7 @@ pub fn variable_edits(before: &AppData, after: &AppData) -> Vec<VarEdit> {
 }
 
 /// Applies [`variable_edits`] to `app`, adding variables that aren't
-/// there. Edits for an environment or collection that no longer exists are
+/// there. Edits for an environment or folder that no longer exists are
 /// dropped.
 pub fn apply_variable_edits(app: &mut AppData, edits: &[VarEdit]) {
     for edit in edits {
@@ -220,12 +264,7 @@ pub fn apply_variable_edits(app: &mut AppData, edits: &[VarEdit]) {
                 .iter_mut()
                 .find(|e| e.name == *name)
                 .map(|e| &mut e.variables),
-            VarOwner::Collection(name) => app.collections.iter_mut().find_map(|c| match c {
-                crate::models::CollectionItem::Folder {
-                    name: n, variables, ..
-                } if n == name => Some(variables),
-                _ => None,
-            }),
+            VarOwner::Collection(path) => folder_vars_mut(&mut app.collections, path),
         };
         let Some(vars) = vars else { continue };
         match vars.iter_mut().rev().find(|v| v.key == edit.key) {
@@ -371,5 +410,48 @@ mod tests {
         assert!(out.response.body.contains("script failed"));
         assert!(!out.passed());
         assert!(data.borrow().history.is_empty());
+    }
+
+    #[test]
+    fn edits_to_a_sub_folder_variable_are_kept() {
+        let folder = |name: &str, items, variables| CollectionItem::Folder {
+            name: name.into(),
+            items,
+            source_url: None,
+            variables,
+            auth: AuthConfig::default(),
+            path: None,
+            scripts: Default::default(),
+            headers: Vec::new(),
+        };
+        let before = AppData {
+            collections: vec![folder(
+                "API",
+                vec![folder(
+                    "Auth",
+                    Vec::new(),
+                    vec![EnvVariable::new("token", "")],
+                )],
+                Vec::new(),
+            )],
+            ..AppData::default()
+        };
+        let mut after = before.clone();
+        let vars = folder_vars_mut(&mut after.collections, &["API".into(), "Auth".into()]);
+        vars.unwrap()[0].current_value = "t-1".into();
+
+        let edits = variable_edits(&before, &after);
+        assert_eq!(
+            edits,
+            vec![VarEdit {
+                owner: VarOwner::Collection(vec!["API".into(), "Auth".into()]),
+                key: "token".into(),
+                current_value: "t-1".into(),
+            }]
+        );
+        let mut fresh = before.clone();
+        apply_variable_edits(&mut fresh, &edits);
+        let vars = folder_vars_mut(&mut fresh.collections, &["API".into(), "Auth".into()]);
+        assert_eq!(vars.unwrap()[0].current_value, "t-1");
     }
 }
