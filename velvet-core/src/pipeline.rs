@@ -73,6 +73,19 @@ pub async fn run_request(
     record: bool,
 ) -> RunOutcome {
     let at = |data: &AppData| folder_path_for(data, saved_id);
+    if request.is_websocket() {
+        let response = SendError::Body(
+            "this is a WebSocket request. Open it in Velvet and press Connect.".to_string(),
+        )
+        .to_response();
+        return RunOutcome {
+            response,
+            capture_results: Vec::new(),
+            report: ScriptReport::default(),
+            sent: request,
+            scope: None,
+        };
+    }
     let mut req = request;
     // History entries have no collection, so they keep the resolved auth
     // and the headers their folders add.

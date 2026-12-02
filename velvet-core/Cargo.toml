@@ -8,7 +8,7 @@ description = "Velvet's engine, shared by the desktop app and velvet-cli"
 # velvet-core` must build without the desktop libraries.
 [dependencies]
 anyhow = "1"
-tokio = { version = "1", features = ["fs", "net", "io-util", "time", "rt"] }
+tokio = { version = "1", features = ["fs", "net", "io-util", "time", "rt", "sync", "macros"] }
 reqwest = { version = "0.13.2", default-features = false, features = ["json", "rustls", "query", "multipart", "form", "cookies", "http2", "gzip", "brotli", "deflate", "zstd"] }
 # Same versions reqwest's `cookies` feature uses, for the per-workspace jar.
 cookie_store = "0.22"
@@ -32,6 +32,12 @@ keyring = { version = "3", features = ["apple-native", "windows-native", "sync-s
 # Pre-request and post-response scripts (see scripting.rs): pure Rust and
 # sandboxed, with operation and size limits.
 rhai = { version = "1.27", features = ["serde"] }
+
+# WebSocket requests (see websocket.rs): the handshake goes through the
+# reqwest clients (proxy, certificates, cookies), then tungstenite speaks
+# the protocol over the upgraded connection.
+tokio-tungstenite = { version = "0.28", default-features = false, features = ["handshake"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread"] }

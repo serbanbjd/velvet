@@ -836,6 +836,10 @@ pub struct RequestState {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub id: String,
     pub name: String,
+    /// An HTTP request, or a WebSocket connection. For a WebSocket the
+    /// method is not used: the handshake is always a `GET`.
+    #[serde(default, skip_serializing_if = "RequestKind::is_http")]
+    pub kind: RequestKind,
     pub method: HttpMethod,
     pub url: String,
     #[serde(default)]
@@ -859,6 +863,13 @@ pub struct RequestState {
     /// settings (the Settings tab).
     #[serde(default, skip_serializing_if = "RequestSettings::is_default")]
     pub settings: RequestSettings,
+    /// The message composer and saved messages of a WebSocket request.
+    #[serde(default, skip_serializing_if = "WebSocketMessages::is_empty")]
+    pub websocket: WebSocketMessages,
+    /// The live connection of a WebSocket request: its state and the
+    /// messages sent and received. Only kept while the app runs.
+    #[serde(skip)]
+    pub ws_log: crate::websocket::WsLog,
     pub response: Option<ResponseData>,
     /// What the captures did on the last response, for the Capture tab.
     #[serde(skip)]
@@ -1013,6 +1024,7 @@ impl RequestState {
         Self {
             id: String::new(),
             name: "Untitled Request".to_string(),
+            kind: RequestKind::Http,
             method,
             url: String::new(),
             params: Vec::new(),
@@ -1029,8 +1041,65 @@ impl RequestState {
             is_loading: false,
             sent_at: None,
             settings: Default::default(),
+            websocket: WebSocketMessages::default(),
+            ws_log: Default::default(),
         }
     }
+
+    /// A new, empty WebSocket request.
+    pub fn websocket() -> Self {
+        Self {
+            name: "Untitled WebSocket".to_string(),
+            kind: RequestKind::WebSocket,
+            ..Self::new(HttpMethod::GET)
+        }
+    }
+
+    pub fn is_websocket(&self) -> bool {
+        self.kind == RequestKind::WebSocket
+    }
+}
+
+/// What a request is. Saved as `kind: websocket`; HTTP requests leave it out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum RequestKind {
+    #[default]
+    #[serde(rename = "http")]
+    Http,
+    #[serde(rename = "websocket")]
+    WebSocket,
+}
+
+impl RequestKind {
+    pub fn is_http(&self) -> bool {
+        *self == RequestKind::Http
+    }
+}
+
+/// The messages kept with a WebSocket request: what is in the composer,
+/// and messages saved under a name to send again.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WebSocketMessages {
+    /// The composer's text. `{{variables}}` in it are filled in on send.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub message: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub saved: Vec<SavedMessage>,
+}
+
+impl WebSocketMessages {
+    pub fn is_empty(&self) -> bool {
+        self.message.is_empty() && self.saved.is_empty()
+    }
+}
+
+/// A WebSocket message saved under a name.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SavedMessage {
+    pub name: String,
+    pub text: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1306,11 +1375,15 @@ pub fn sync_path_params(url: &str, existing: &[(String, String)]) -> Vec<(String
         .collect()
 }
 
+/// The tabs as a workspace keeps them while another one is open: without
+/// responses, and with WebSocket connections shown as closed (switching
+/// workspace closes them).
 pub fn strip_responses(tabs: &[Tab]) -> Vec<Tab> {
     tabs.iter()
         .map(|t| {
             let mut tab = t.clone();
             tab.request.response = None;
+            tab.request.ws_log = Default::default();
             tab
         })
         .collect()
