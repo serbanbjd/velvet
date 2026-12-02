@@ -125,7 +125,7 @@ pub fn connect(
             Err(err) => report(&mut |r| {
                 let log = &mut r.ws_log;
                 log.state = WsState::Disconnected;
-                log.handshake = err.response.clone();
+                log.handshake = err.response.as_deref().cloned();
                 log.push(WsDirection::Error, err.message.clone(), false, 0);
             }),
         }
