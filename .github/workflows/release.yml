@@ -49,6 +49,15 @@ jobs:
       ref: refs/tags/${{ needs.prepare.outputs.tag }}
     secrets: inherit
 
+  # Signed .pkg to App Store Connect; skipped until its secrets exist. It
+  # doesn't hold up the website downloads below.
+  app-store:
+    needs: prepare
+    uses: ./.github/workflows/app-store.yml
+    with:
+      tag: ${{ needs.prepare.outputs.tag }}
+    secrets: inherit
+
   publish:
     needs: [prepare, build]
     runs-on: ubuntu-latest

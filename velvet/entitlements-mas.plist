@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Entitlements for the Mac App Store build (app-store.yml). The App Sandbox
+  is required there. CI adds com.apple.application-identifier and
+  com.apple.developer.team-identifier from APPLE_TEAM_ID, to match the
+  provisioning profile. The direct download uses entitlements.plist instead.
+-->
+<plist version="1.0">
+<dict>
+    <key>com.apple.security.app-sandbox</key>
+    <true/>
+    <!-- Sending requests. -->
+    <key>com.apple.security.network.client</key>
+    <true/>
+    <!-- Import/export and collection folders picked in an open or save panel. -->
+    <key>com.apple.security.files.user-selected.read-write</key>
+    <true/>
+</dict>
+</plist>
