@@ -3,6 +3,18 @@
 What changed in each Velvet release. Downloads for every version are on the
 [releases page](https://github.com/serbanbjd/velvet/releases).
 
+## Unreleased
+
+### New
+
+- **WebSocket requests.** Pick **WS** in the method menu (or the plug button
+  next to New Request), press Connect, and send messages from the Message
+  tab; the response pane lists every message sent and received, newest
+  first, with JSON pretty-printed. The handshake uses the request's params,
+  headers, auth, variables and the network settings like any request.
+  Messages can be saved with the request. See
+  [docs/websockets.md](docs/websockets.md).
+
 ## 0.11.0
 
 ### New
