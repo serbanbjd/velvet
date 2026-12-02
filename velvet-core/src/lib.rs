@@ -6,6 +6,7 @@
 pub mod bru;
 pub mod bruno;
 pub mod capture;
+pub mod channel;
 pub mod collection_files;
 pub mod collections;
 pub mod control;

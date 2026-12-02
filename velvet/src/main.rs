@@ -63,13 +63,25 @@ fn build_menu_bar() -> Menu {
                 true,
                 Some(Accelerator::new(Some(CMD_OR_CTRL), Code::KeyW)),
             ),
-            &PredefinedMenuItem::separator(),
-            &MenuItem::with_id(
-                INSTALL_CLI_MENU_ID,
-                "Install Command Line Tool…",
-                true,
-                None,
-            ),
+        ])
+        .unwrap();
+    // A sandboxed (store) build can't put anything on the PATH, and doesn't
+    // ship velvet-cli.
+    if !crate::engine::channel::Channel::current().store_managed() {
+        window_menu
+            .append_items(&[
+                &PredefinedMenuItem::separator(),
+                &MenuItem::with_id(
+                    INSTALL_CLI_MENU_ID,
+                    "Install Command Line Tool…",
+                    true,
+                    None,
+                ),
+            ])
+            .unwrap();
+    }
+    window_menu
+        .append_items(&[
             &PredefinedMenuItem::separator(),
             &PredefinedMenuItem::quit(None),
         ])
@@ -237,7 +249,10 @@ fn App() -> Element {
     // Once per launch, unless turned off in the gear menu.
     let mut update = use_context_provider(|| components::UpdateAvailable(Signal::new(None)));
     use_hook(move || {
-        if !app_data.peek().check_for_updates {
+        // Store builds are updated by the store.
+        if !app_data.peek().check_for_updates
+            || crate::engine::channel::Channel::current().store_managed()
+        {
             return;
         }
         let client = clients
