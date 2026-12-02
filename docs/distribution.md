@@ -183,3 +183,83 @@ Known limits of the sandboxed build, tracked in #158:
   reachable until Velvet quits; after a relaunch the sandbox needs a
   security-scoped bookmark to reach it again, which Velvet doesn't save yet.
   Data in the default data folder is not affected.
+
+## Windows
+
+There are two independent things here, and you can do either or both:
+
+- **Signing the download** removes "Unknown publisher" and, once the signature
+  has built up reputation, the SmartScreen "Windows protected your PC" screen.
+  It needs a code-signing certificate; `build.yml` uses **Azure Artifact
+  Signing** (formerly *Trusted Signing*, about $10 a month).
+- **The Microsoft Store** needs no certificate of your own if you submit the
+  MSIX package that `build.yml` makes: the Store signs it, and Store installs
+  never show SmartScreen. Registering as an individual developer is free.
+
+### Who can use Azure Artifact Signing
+
+Public-trust certificates are issued to organizations in the USA, Canada, the
+EU and the UK, and to **individual developers in the USA and Canada** only.
+If neither fits, the Store route still works, and for the direct download the
+alternative is an OV code-signing certificate from a commercial CA (for example
+Certum's open-source developer certificate); `build.yml` would then need a
+`signtool` step instead of the Azure one.
+
+### Set up Artifact Signing
+
+1. In the [Azure portal](https://portal.azure.com), create a subscription if
+   you have none, then search **Artifact Signing accounts** → **Create**. Pick
+   a region (its endpoint, e.g. `https://weu.codesigning.azure.net/` for West
+   Europe, is on the account's **Overview** page) and the Basic tier.
+2. In the account → **Identity validations** → **New** → *Public* → fill in
+   your organization (or individual) details and finish the verification
+   (Microsoft may ask for documents; it can take days).
+3. **Certificate profiles** → **Create** → *Public Trust* → pick the validated
+   identity → name it, e.g. `velvet`.
+4. Create a login for GitHub: **Microsoft Entra ID** → **App registrations** →
+   **New registration** → name `velvet-ci` → **Register**. Note the
+   **Application (client) ID** and **Directory (tenant) ID**. Then
+   **Certificates & secrets** → **New client secret** → copy the **Value**.
+5. Back in the signing account → **Access control (IAM)** → **Add role
+   assignment** → role **Artifact Signing Certificate Profile Signer** → member
+   `velvet-ci`.
+6. Add to GitHub:
+
+| Name | Kind | Value |
+| --- | --- | --- |
+| `AZURE_TENANT_ID` | secret | Directory (tenant) ID |
+| `AZURE_CLIENT_ID` | secret | Application (client) ID |
+| `AZURE_CLIENT_SECRET` | secret | The client secret's value (it expires; renew it before then) |
+| `AZURE_SIGNING_ENDPOINT` | variable | The account's endpoint URL |
+| `AZURE_SIGNING_ACCOUNT` | variable | The signing account's name |
+| `AZURE_CERTIFICATE_PROFILE` | variable | The certificate profile's name |
+
+The next release signs `velvet.exe` and the installer. SmartScreen reputation
+grows with downloads, so the warning can still appear for the first days after
+signing starts.
+
+### Microsoft Store
+
+1. Sign up at [Partner Center](https://partner.microsoft.com/dashboard/registration)
+   as an individual (free) or company developer.
+2. **Apps and games** → **New product** → **MSIX or PWA app** → reserve the name
+   `Velvet` (or a variant if it is taken).
+3. In the product → **Product management** → **Product identity**, copy three
+   values into GitHub **variables**:
+
+| Variable | Partner Center field |
+| --- | --- |
+| `MSSTORE_IDENTITY_NAME` | Package/Identity/Name |
+| `MSSTORE_PUBLISHER` | Package/Identity/Publisher (starts with `CN=`) |
+| `MSSTORE_PUBLISHER_DISPLAY_NAME` | Package/Properties/PublisherDisplayName |
+
+4. The next tagged release attaches `msstore-Velvet-x86_64.msix` to its GitHub
+   release (it is not put on the website, because only the Store can install it).
+5. In Partner Center → **Start your submission**: upload that `.msix` under
+   **Packages**, fill in pricing (free), properties (category *Developer
+   tools*), age rating, and the store listing (description, at least one
+   screenshot), then **Submit**. For later versions, create a new submission
+   and upload the new `.msix`.
+
+Inside the Store package Velvet hides its own update check and **Install
+Command Line Tool**, the same as the Mac App Store build.
