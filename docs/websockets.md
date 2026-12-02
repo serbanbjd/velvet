@@ -65,7 +65,8 @@ added to the history, with the server's answer to the handshake.
 
 ## Not supported yet
 
-- Scripts and captures don't run for WebSocket requests, and the collection runner and
-  velvet-cli skip them.
+- Scripts and captures don't run for WebSocket requests. The collection runner (in the
+  app and in velvet-cli) skips them, and sending one with velvet-cli says to open it in
+  Velvet instead.
 - Messages are sent as text; there is no way to send a binary message.
 - Postman and Insomnia WebSocket requests aren't imported yet.
