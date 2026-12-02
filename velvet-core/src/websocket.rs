@@ -218,10 +218,15 @@ pub fn now_ms() -> u64 {
 /// becomes `https://` (any case). Other URLs are left as they are, so an
 /// `https://` URL works too.
 pub fn handshake_url(url: &str) -> String {
-    let lower = url.get(..6).unwrap_or_default().to_ascii_lowercase();
-    if lower.starts_with("wss://") {
+    // On bytes: the host may start with a multi-byte character.
+    let starts = |prefix: &str| {
+        url.as_bytes()
+            .get(..prefix.len())
+            .is_some_and(|p| p.eq_ignore_ascii_case(prefix.as_bytes()))
+    };
+    if starts("wss://") {
         format!("https://{}", &url[6..])
-    } else if lower.starts_with("ws://") {
+    } else if starts("ws://") {
         format!("http://{}", &url[5..])
     } else {
         url.to_string()
@@ -576,6 +581,11 @@ mod tests {
         assert_eq!(handshake_url("wss://a.b"), "https://a.b");
         assert_eq!(handshake_url("WSS://a.b"), "https://a.b");
         assert_eq!(handshake_url("https://a.b"), "https://a.b");
+        assert_eq!(
+            handshake_url("ws://münchen.example/s"),
+            "http://münchen.example/s"
+        );
+        assert_eq!(handshake_url("ws"), "ws");
     }
 
     #[tokio::test]
