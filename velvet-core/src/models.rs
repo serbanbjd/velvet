@@ -1375,11 +1375,15 @@ pub fn sync_path_params(url: &str, existing: &[(String, String)]) -> Vec<(String
         .collect()
 }
 
+/// The tabs as a workspace keeps them while another one is open: without
+/// responses, and with WebSocket connections shown as closed (switching
+/// workspace closes them).
 pub fn strip_responses(tabs: &[Tab]) -> Vec<Tab> {
     tabs.iter()
         .map(|t| {
             let mut tab = t.clone();
             tab.request.response = None;
+            tab.request.ws_log = Default::default();
             tab
         })
         .collect()
