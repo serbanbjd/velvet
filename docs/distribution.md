@@ -91,3 +91,95 @@ The release log's *Package (macOS)* step ends with `spctl` printing
 spctl --assess --type open --context context:primary-signature -v Velvet-macos-arm64.dmg
 xcrun stapler validate Velvet-macos-arm64.dmg
 ```
+
+## Mac App Store
+
+`app-store.yml` builds a separate, sandboxed copy of the release (entitlements in
+`velvet/entitlements-mas.plist`), signs it with your **Apple Distribution**
+certificate, wraps it in a `.pkg` signed with your **Mac Installer
+Distribution** certificate, and uploads it to App Store Connect. It runs on every
+`v*` tag from `release.yml`, or by hand from **Actions → Mac App Store → Run
+workflow** (untick *upload* to only build and check). The upload lands under
+**TestFlight**; submitting a version for review is still done by hand in App
+Store Connect.
+
+In the sandboxed build Velvet hides its own update check (the App Store updates
+it) and **Install Command Line Tool** (a sandboxed app can't write to
+`/usr/local/bin`), and doesn't ship `velvet-cli`.
+
+| Secret | What it is |
+| --- | --- |
+| `MAS_CERTIFICATE` | Apple Distribution **and** Mac Installer Distribution certificates with their private keys, in one base64 `.p12` |
+| `MAS_CERTIFICATE_PASSWORD` | The `.p12` password |
+| `MAS_PROVISIONING_PROFILE` | The Mac App Store provisioning profile, base64 |
+| `APPLE_TEAM_ID` | As above |
+| `APP_STORE_CONNECT_API_KEY`, `_KEY_ID`, `_ISSUER_ID` | As above; without them the build is signed but not uploaded |
+
+### 1. Register the bundle ID
+
+[Identifiers](https://developer.apple.com/account/resources/identifiers/list) →
+**+** → **App IDs** → **App** → Description `Velvet`, **Explicit** Bundle ID
+`com.serban.velvet` (the `identifier` in `velvet/Dioxus.toml`). No extra
+capabilities are needed. **Register**.
+
+### 2. Create the app in App Store Connect
+
+[App Store Connect](https://appstoreconnect.apple.com) → **Apps** → **+** →
+**New App** → platform **macOS**, name `Velvet`, primary language, bundle ID
+`com.serban.velvet`, SKU `velvet`. The name must be free on the store; if it is
+taken, use something like "Velvet API Client" (the app itself stays "Velvet").
+
+### 3. Create the two certificates
+
+Make a new certificate signing request as in *macOS: direct download*, step 2.1
+(you can reuse one request for both). Then at
+[Certificates](https://developer.apple.com/account/resources/certificates/list)
+→ **+**, create and download each of:
+
+- **Apple Distribution**
+- **Mac Installer Distribution**
+
+Double-click both `.cer` files so they land in your **login** keychain.
+
+### 4. Export both into one `.p12`
+
+1. Keychain Access → **login** → **My Certificates**. Check that
+   **Apple Distribution: …** and **3rd Party Mac Developer Installer: …** (the
+   Installer certificate's name in the keychain) each have a private key.
+2. Select **both** (⌘-click) → right-click → **Export 2 items…** → `.p12` →
+   save as `mas.p12` → set a password.
+3. ```bash
+   base64 -i mas.p12 | pbcopy    # → MAS_CERTIFICATE
+   ```
+   and the password → `MAS_CERTIFICATE_PASSWORD`. Delete `mas.p12` afterwards.
+
+### 5. Create the provisioning profile
+
+[Profiles](https://developer.apple.com/account/resources/profiles/list) → **+**
+→ **Distribution: Mac App Store Connect** → App ID **com.serban.velvet** →
+certificate: the **Apple Distribution** one from step 3 → name
+`Velvet Mac App Store` → **Download**.
+
+```bash
+base64 -i Velvet_Mac_App_Store.provisionprofile | pbcopy   # → MAS_PROVISIONING_PROFILE
+```
+
+When the Apple Distribution certificate expires (yearly), make a new one,
+regenerate this profile with it, and update both secrets.
+
+### 6. Run it and submit
+
+Run **Actions → Mac App Store** with the latest tag. When it is green, the build
+appears in App Store Connect under **TestFlight** after Apple processes it
+(usually 10–30 minutes; you get an email). Fill in the store listing
+(screenshots at 1280×800 or larger, description, privacy policy URL, the App
+Privacy questionnaire: Velvet collects no data), pick the build under the macOS
+version, and **Add for Review**.
+
+Known limits of the sandboxed build, tracked in #158:
+
+- It is Apple silicon only (the App Store accepts that from macOS 11).
+- A collection folder or a custom data folder chosen in an open panel is
+  reachable until Velvet quits; after a relaunch the sandbox needs a
+  security-scoped bookmark to reach it again, which Velvet doesn't save yet.
+  Data in the default data folder is not affected.
