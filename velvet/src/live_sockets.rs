@@ -18,10 +18,13 @@ use dioxus::prelude::*;
 use std::collections::HashMap;
 use tokio::sync::mpsc::UnboundedSender;
 
-/// The senders of the open connections, by tab id, plus the workspace they
-/// were opened in. Provided by the app root.
+/// The open connections, by tab id. Provided by the app root.
 #[derive(Clone, Copy)]
-pub struct LiveSockets(pub Signal<HashMap<usize, (String, UnboundedSender<WsCommand>)>>);
+pub struct LiveSockets(pub Signal<HashMap<usize, LiveSocket>>);
+
+/// An open connection: the workspace it was opened in, an id of its own,
+/// and its sender.
+pub type LiveSocket = (String, u64, UnboundedSender<WsCommand>);
 
 /// Applies `f` to the request of tab `tab_id`, if that tab is still open.
 fn with_request(
@@ -80,6 +83,11 @@ pub fn connect(
             with_request(workspace, tab_id, f);
         }
     };
+    // This connection's task, set once it is spawned: the task removes its
+    // own entries only, since a tab of another workspace may have the same
+    // id and its own entries by now.
+    let me = std::rc::Rc::new(std::cell::Cell::new(None::<dioxus::core::Task>));
+    let me_inside = me.clone();
     let task = spawn_forever(async move {
         let result = connect_request(
             &AppDataSignal(app_data),
@@ -92,7 +100,10 @@ pub fn connect(
         match result {
             Ok(connection) => {
                 let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-                live.write().insert(tab_id, (workspace_id, tx));
+                // Not the sender: holding one would keep the connection open.
+                static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+                let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                live.write().insert(tab_id, (workspace_id, id, tx));
                 let handshake = connection.handshake.clone();
                 report(&mut |r| {
                     let log = &mut r.ws_log;
@@ -120,7 +131,13 @@ pub fn connect(
                     });
                 })
                 .await;
-                live.write().remove(&tab_id);
+                let ours = live
+                    .peek()
+                    .get(&tab_id)
+                    .is_some_and(|(_, entry, _)| *entry == id);
+                if ours {
+                    live.write().remove(&tab_id);
+                }
             }
             Err(err) => report(&mut |r| {
                 let log = &mut r.ws_log;
@@ -129,8 +146,13 @@ pub fn connect(
                 log.push(WsDirection::Error, err.message.clone(), false, 0);
             }),
         }
-        tasks.write().remove(&tab_id);
+        let ours =
+            me_inside.get().is_some() && tasks.peek().get(&tab_id).copied() == me_inside.get();
+        if ours {
+            tasks.write().remove(&tab_id);
+        }
     });
+    me.set(Some(task));
     tasks.write().insert(tab_id, task);
 }
 
@@ -143,7 +165,7 @@ pub fn disconnect(
 ) {
     let LiveSockets(live) = sockets;
     let RunningSends(mut tasks) = running;
-    if let Some((_, sender)) = live.peek().get(&tab_id) {
+    if let Some((_, _, sender)) = live.peek().get(&tab_id) {
         if sender.send(WsCommand::Close).is_ok() {
             with_request(workspace, tab_id, |r| r.ws_log.state = WsState::Closing);
             return;
@@ -184,7 +206,7 @@ pub fn send_message(
         request_scope(&data, at.as_deref())
     };
     let resolved = resolve_message(&text, scope.as_ref());
-    let sender = sockets.0.peek().get(&tab_id).map(|(_, s)| s.clone());
+    let sender = sockets.0.peek().get(&tab_id).map(|(_, _, s)| s.clone());
     match (resolved, sender) {
         (Ok(text), Some(sender)) => {
             if sender.send(WsCommand::Send(text)).is_err() {
@@ -227,7 +249,7 @@ pub fn close_orphans(
     let orphans: Vec<usize> = live
         .read()
         .iter()
-        .filter(|(id, (ws, _))| !open.contains(id) || *ws != workspace_id)
+        .filter(|(id, (ws, _, _))| !open.contains(id) || *ws != workspace_id)
         .map(|(id, _)| *id)
         .collect();
     if !orphans.is_empty() {
