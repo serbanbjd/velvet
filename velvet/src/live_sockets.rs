@@ -97,7 +97,12 @@ pub fn connect(
             true,
         )
         .await;
+        // Its workspace was closed while connecting: dropping the
+        // connection closes it, and the open workspace's same-id tab is
+        // left alone.
+        let moved_on = app_data.peek().active_workspace_id != workspace_id;
         match result {
+            Ok(_) if moved_on => {}
             Ok(connection) => {
                 let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
                 // Not the sender: holding one would keep the connection open.
