@@ -130,7 +130,10 @@ fn resolve_request_url(
     Ok(resolved_url)
 }
 
-fn resolve_or_error(value: &str, active_env: Option<&Environment>) -> Result<String, SendError> {
+pub(crate) fn resolve_or_error(
+    value: &str,
+    active_env: Option<&Environment>,
+) -> Result<String, SendError> {
     let resolved = resolve_variables(value, active_env).map_err(SendError::MissingVariables)?;
     // Only what the request actually sends gets here, so a missing secret
     // it doesn't use never stops it.
@@ -443,12 +446,19 @@ fn resolve_pair(
 }
 
 /// Everything needed to send `req`, with variables resolved and files read.
-async fn build_request(
+/// A WebSocket request's `ws://`/`wss://` URL is sent as `http://`/`https://`
+/// (its handshake is a plain HTTP request).
+pub(crate) async fn build_request(
     clients: &Clients,
     req: &RequestState,
     active_env: Option<&Environment>,
 ) -> Result<reqwest::RequestBuilder, SendError> {
     let (base_url, query) = url_and_query(req, active_env)?;
+    let base_url = if req.is_websocket() {
+        crate::websocket::handshake_url(&base_url)
+    } else {
+        base_url
+    };
     let client = clients
         .for_request(&base_url, &req.settings.send_settings())
         .map_err(|message| SendError::Network {

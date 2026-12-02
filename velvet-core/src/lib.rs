@@ -33,3 +33,4 @@ pub mod secrets;
 pub mod snippet;
 pub mod updates;
 pub mod variables;
+pub mod websocket;

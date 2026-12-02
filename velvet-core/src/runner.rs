@@ -86,10 +86,13 @@ impl RunnerStep {
 }
 
 /// The requests under `items`, depth first, in the order they're listed.
+/// WebSocket requests are left out: they hold a connection open rather than
+/// getting one response.
 pub fn requests_in(items: &[CollectionItem]) -> Vec<RunnerItem> {
     fn walk(items: &[CollectionItem], prefix: &str, out: &mut Vec<RunnerItem>) {
         for item in items {
             match item {
+                CollectionItem::Request(_, request) if request.is_websocket() => {}
                 CollectionItem::Request(name, request) => out.push(RunnerItem {
                     path: format!("{prefix}{name}"),
                     request: request.clone(),
@@ -299,6 +302,8 @@ mod tests {
                 description: String::new(),
             },
             CollectionItem::Request("C".into(), request("c", "")),
+            // WebSocket requests aren't run.
+            CollectionItem::Request("Socket".into(), RequestState::websocket()),
         ];
         let paths: Vec<String> = requests_in(&items).into_iter().map(|i| i.path).collect();
         assert_eq!(paths, vec!["A", "Users/B", "C"]);

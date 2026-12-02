@@ -29,7 +29,8 @@
 
 use crate::models::{
     AuthConfig, BodyType, CollectionItem, EnvVariable, HttpMethod, KeyValue, MultipartField,
-    RequestBody, RequestScripts, RequestSettings, RequestState, ResponseCapture,
+    RequestBody, RequestKind, RequestScripts, RequestSettings, RequestState, ResponseCapture,
+    WebSocketMessages,
 };
 use once_cell::sync::Lazy;
 use serde::{Deserialize, Serialize};
@@ -1040,6 +1041,9 @@ struct RequestFile {
     id: String,
     #[serde(default)]
     name: String,
+    /// `websocket` for a WebSocket request; HTTP requests leave it out.
+    #[serde(default, skip_serializing_if = "RequestKind::is_http")]
+    kind: RequestKind,
     method: HttpMethod,
     #[serde(default)]
     url: String,
@@ -1062,6 +1066,9 @@ struct RequestFile {
     docs: String,
     #[serde(default, skip_serializing_if = "RequestSettings::is_default")]
     settings: RequestSettings,
+    /// A WebSocket request's message composer and saved messages.
+    #[serde(default, skip_serializing_if = "WebSocketMessages::is_empty")]
+    websocket: WebSocketMessages,
 }
 
 impl RequestFile {
@@ -1069,6 +1076,7 @@ impl RequestFile {
         Self {
             id: request.id.clone(),
             name: name.to_string(),
+            kind: request.kind,
             method: request.method.clone(),
             url: request.url.clone(),
             params: row_pairs(&request.params),
@@ -1080,6 +1088,7 @@ impl RequestFile {
             scripts: request.scripts.clone(),
             docs: request.description.clone(),
             settings: request.settings.clone(),
+            websocket: request.websocket.clone(),
         }
     }
 
@@ -1096,6 +1105,7 @@ impl RequestFile {
         RequestState {
             id: self.id,
             name,
+            kind: self.kind,
             method: self.method,
             url: self.url,
             params: pair_rows(self.params),
@@ -1112,6 +1122,8 @@ impl RequestFile {
             sent_at: None,
             description: self.docs,
             settings: self.settings,
+            websocket: self.websocket,
+            ws_log: Default::default(),
         }
     }
 }
@@ -1405,6 +1417,31 @@ auth:
             collection.contains("scripts:\n  pre_request: print(\"collection\")\n"),
             "{collection}"
         );
+        assert_eq!(parse(&files, &dir).unwrap(), without_local_values(original));
+    }
+
+    #[test]
+    fn websocket_requests_survive_their_files() {
+        let dir = temp_dir();
+        let mut original = collection(&dir);
+        if let CollectionItem::Folder { items, .. } = &mut original {
+            let mut socket = RequestState::websocket();
+            socket.id = "ws-1".into();
+            socket.name = "Chat".into();
+            socket.url = "wss://chat.example.com/{{room}}".into();
+            socket.websocket = WebSocketMessages {
+                message: "{\"type\": \"ping\"}".into(),
+                saved: vec![crate::models::SavedMessage {
+                    name: "Join".into(),
+                    text: "{\"type\": \"join\"}".into(),
+                }],
+            };
+            items.push(CollectionItem::Request("Chat".into(), socket));
+        }
+        let files = render(&original);
+        let text = String::from_utf8(files[Path::new("Chat.yaml")].clone()).unwrap();
+        assert!(text.contains("kind: websocket\n"), "{text}");
+        assert!(text.contains("websocket:\n  message: "), "{text}");
         assert_eq!(parse(&files, &dir).unwrap(), without_local_values(original));
     }
 
