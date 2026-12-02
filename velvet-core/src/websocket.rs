@@ -248,7 +248,8 @@ impl std::fmt::Debug for WsConnection {
 pub struct ConnectError {
     pub message: String,
     /// The server's answer, when it answered but didn't switch protocols.
-    pub response: Option<ResponseData>,
+    /// Boxed: a response is large, and this is the error of every connect.
+    pub response: Option<Box<ResponseData>>,
 }
 
 impl From<SendError> for ConnectError {
@@ -341,18 +342,18 @@ pub async fn connect(
                 "Could not connect: the server answered {} {} instead of switching to WebSocket.",
                 answer.status, answer.status_text
             ),
-            response: Some(answer),
+            response: Some(Box::new(answer)),
         });
     }
     if accept.as_deref() != Some(derive_accept_key(key.as_bytes()).as_str()) {
         return Err(ConnectError {
             message: "Could not connect: the server's Sec-WebSocket-Accept header doesn't match the key Velvet sent, so it isn't a WebSocket server.".to_string(),
-            response: Some(answer),
+            response: Some(Box::new(answer)),
         });
     }
     let upgraded = response.upgrade().await.map_err(|err| ConnectError {
         message: format!("Could not connect: {}", error_chain(&err)),
-        response: Some(answer.clone()),
+        response: Some(Box::new(answer.clone())),
     })?;
     let stream = WebSocketStream::from_raw_socket(upgraded, Role::Client, None).await;
     Ok(WsConnection {
@@ -402,12 +403,16 @@ pub async fn connect_request(
     if record {
         let response = match &result {
             Ok(conn) => conn.handshake.clone(),
-            Err(err) => err.response.clone().unwrap_or_else(|| ResponseData {
-                status: 0,
-                status_text: "Error".to_string(),
-                body: err.message.clone(),
-                ..ResponseData::default()
-            }),
+            Err(err) => err
+                .response
+                .as_deref()
+                .cloned()
+                .unwrap_or_else(|| ResponseData {
+                    status: 0,
+                    status_text: "Error".to_string(),
+                    body: err.message.clone(),
+                    ..ResponseData::default()
+                }),
         };
         let mut entry = req;
         entry.ws_log = WsLog::default();
