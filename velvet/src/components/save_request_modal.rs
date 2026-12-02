@@ -74,6 +74,8 @@ pub fn SaveRequestModal(on_close: EventHandler<()>) -> Element {
         request.name = request_name.clone();
         request.response = None;
         request.is_loading = false;
+        // A connection's messages stay with the tab.
+        request.ws_log = Default::default();
         append_to_folder(
             &mut data.collections,
             &folder_path,

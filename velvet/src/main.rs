@@ -12,6 +12,7 @@ mod icons;
 mod json_highlight;
 mod links;
 mod live_control;
+mod live_sockets;
 mod theme;
 
 use crate::components::collection_auth::CollectionAuth;
@@ -305,6 +306,11 @@ fn App() -> Element {
     // switching to another view.
     use_context_provider(|| components::workbench::RunningSends(Signal::new(Default::default())));
     use_context_provider(|| components::workbench::HandledSends(Signal::new(0)));
+    // Open WebSocket connections. Closing a tab, or opening another
+    // workspace, closes its connection.
+    let sockets =
+        use_context_provider(|| live_sockets::LiveSockets(Signal::new(Default::default())));
+    use_effect(move || live_sockets::close_orphans(workspace, app_data, sockets));
     // The collection runner's progress, so a run survives switching views.
     let runner = use_context_provider(components::collection_runner::RunnerState::new);
     // A run reads and writes the live data, so it stops when another
@@ -462,6 +468,12 @@ fn App() -> Element {
     });
 
     let active_view = workspace.read().active_view.clone();
+    let active_is_websocket = {
+        let ws = workspace.read();
+        ws.tabs
+            .iter()
+            .any(|t| t.id == ws.active_tab_id && t.request.is_websocket())
+    };
     let data_theme = app_data.read().color_scheme.data_theme();
 
     rsx! {
@@ -496,13 +508,25 @@ fn App() -> Element {
                         }
                     }
                     Workbench {}
-                    ResponseViewer {
-                        on_resize: move |e: MouseEvent| {
-                            let h = workspace.read().response_height;
-                            resizing_state.set(ResizingState::Response {
-                                initial_y: e.client_coordinates().y,
-                                initial_height: h
-                            });
+                    if active_is_websocket {
+                        components::websocket_log::WebSocketLog {
+                            on_resize: move |e: MouseEvent| {
+                                let h = workspace.read().response_height;
+                                resizing_state.set(ResizingState::Response {
+                                    initial_y: e.client_coordinates().y,
+                                    initial_height: h
+                                });
+                            }
+                        }
+                    } else {
+                        ResponseViewer {
+                            on_resize: move |e: MouseEvent| {
+                                let h = workspace.read().response_height;
+                                resizing_state.set(ResizingState::Response {
+                                    initial_y: e.client_coordinates().y,
+                                    initial_height: h
+                                });
+                            }
                         }
                     }
                 } else if active_view == AppView::Environments {

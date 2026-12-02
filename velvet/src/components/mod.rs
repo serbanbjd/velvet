@@ -45,6 +45,8 @@ pub mod top_bar;
 pub mod url_bar;
 pub mod variable_popover;
 pub mod variable_table;
+pub mod websocket_composer;
+pub mod websocket_log;
 pub mod workbench;
 pub mod workspace_switcher;
 

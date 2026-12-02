@@ -17,8 +17,7 @@ pub fn TabList(on_new_tab: EventHandler<()>) -> Element {
                         } else {
                             "text-slate-400 hover:text-slate-200 hover:bg-raised"
                         };
-                        let method_str = theme::method_short(&tab.request.method);
-                        let method_class = theme::method_text_class(&tab.request.method);
+                        let (method_str, method_class) = theme::request_badge(&tab.request);
                         let label = if !tab.request.name.is_empty() && tab.request.name != "Untitled Request" {
                             tab.request.name.clone()
                         } else {

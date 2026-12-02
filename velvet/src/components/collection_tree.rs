@@ -752,8 +752,7 @@ pub fn CollectionEntry(
             }
         }
         CollectionItem::Request(req_name, req) => {
-            let method_str = theme::method_short(&req.method);
-            let method_class = theme::method_text_class(&req.method);
+            let (method_str, method_class) = theme::request_badge(&req);
             let is_open = {
                 let ws = workspace.read();
                 ws.tabs.iter().any(|t| {

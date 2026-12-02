@@ -1,7 +1,7 @@
 //! Shared styling helpers: class strings and small formatters used by several
 //! components, so the look stays consistent across the app.
 
-use crate::engine::models::HttpMethod;
+use crate::engine::models::{HttpMethod, RequestState};
 
 /// Standard text input on a dark surface.
 pub const INPUT: &str = "bg-canvas border border-edge text-slate-200 placeholder:text-slate-500 rounded-md px-3 py-2 text-sm outline-none transition-colors focus:border-accent focus:ring-2 focus:ring-accent/20";
@@ -104,6 +104,24 @@ pub fn method_bg_class(method: &HttpMethod) -> &'static str {
         HttpMethod::OPTIONS => "bg-slate-500/10",
     }
 }
+
+/// The short label and text color of a request's badge in tabs, the tree
+/// and the history: its method, or `WS` for a WebSocket request.
+pub fn request_badge(request: &RequestState) -> (&'static str, &'static str) {
+    if request.is_websocket() {
+        ("WS", WEBSOCKET_TEXT)
+    } else {
+        (
+            method_short(&request.method),
+            method_text_class(&request.method),
+        )
+    }
+}
+
+/// The WebSocket badge color, apart from every method's.
+pub const WEBSOCKET_TEXT: &str = "text-pink-400";
+/// Background tint matching [`WEBSOCKET_TEXT`].
+pub const WEBSOCKET_BG: &str = "bg-pink-500/10";
 
 /// Stable color dot for an environment, derived from its name.
 pub fn env_dot_class(name: &str) -> &'static str {
