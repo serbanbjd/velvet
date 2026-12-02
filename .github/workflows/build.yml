@@ -154,9 +154,38 @@ jobs:
           echo "Bundled app: $APP"
           DMG="Velvet-${{ matrix.label }}.dmg"
 
+          # A drag-to-install window: Velvet.app next to an Applications
+          # shortcut. create-dmg lays out the window through Finder; if that
+          # fails on the runner, fall back to a plain dmg that still has the
+          # shortcut, just without the icon positions.
+          make_dmg() {
+            STAGE="$RUNNER_TEMP/dmg"
+            rm -rf "$STAGE" "$DMG"
+            mkdir -p "$STAGE"
+            ditto "$APP" "$STAGE/Velvet.app"
+            brew install --quiet create-dmg >/dev/null 2>&1 || true
+            if command -v create-dmg >/dev/null && create-dmg \
+                --volname "Velvet" \
+                --volicon velvet/assets/icon.icns \
+                --window-pos 200 120 \
+                --window-size 560 360 \
+                --icon-size 128 \
+                --icon "Velvet.app" 150 170 \
+                --hide-extension "Velvet.app" \
+                --app-drop-link 410 170 \
+                --no-internet-enable \
+                "$DMG" "$STAGE"; then
+              return 0
+            fi
+            echo "::warning::create-dmg failed; building the dmg without a window layout."
+            rm -f "$DMG"
+            ln -s /Applications "$STAGE/Applications"
+            hdiutil create -volname "Velvet" -srcfolder "$STAGE" -ov -format UDZO "$DMG"
+          }
+
           if [ "$HAS_MACOS_CERTIFICATE" != "true" ]; then
             echo "::warning::MACOS_CERTIFICATE is not set: $DMG is unsigned and not notarized, so Gatekeeper will block it. See docs/distribution.md."
-            hdiutil create -volname "Velvet" -srcfolder "$APP" -ov -format UDZO "$DMG"
+            make_dmg
             exit 0
           fi
 
@@ -174,7 +203,7 @@ jobs:
             "$APP"
           codesign --verify --strict --deep --verbose=2 "$APP"
 
-          hdiutil create -volname "Velvet" -srcfolder "$APP" -ov -format UDZO "$DMG"
+          make_dmg
           codesign --sign "$IDENTITY" --timestamp "$DMG"
 
           if [ -n "$ASC_API_KEY" ] && [ -n "$ASC_KEY_ID" ] && [ -n "$ASC_ISSUER_ID" ]; then
