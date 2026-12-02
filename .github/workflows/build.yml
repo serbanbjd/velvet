@@ -38,6 +38,9 @@ jobs:
       "windows-x86_64": "windows-latest",
       "linux-x86_64": "ubuntu-latest"}')[matrix.label] }}
     timeout-minutes: 60
+    env:
+      # Signing steps skip cleanly when their secrets aren't set up yet.
+      HAS_MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE != '' }}
 
     steps:
       - uses: actions/checkout@v4
@@ -110,7 +113,10 @@ jobs:
           cp "$BUNDLE" "Velvet-${{ matrix.label }}.AppImage"
 
       - name: Import certificate (macOS)
-        if: runner.os == 'macOS'
+        # Without the Developer ID certificate (forks, or before the secrets
+        # are set up) the app is left unsigned and the next step says so.
+        # See docs/distribution.md for creating the secrets.
+        if: runner.os == 'macOS' && env.HAS_MACOS_CERTIFICATE == 'true'
         env:
           MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
           MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
@@ -131,36 +137,76 @@ jobs:
         if: runner.os == 'macOS'
         env:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          # Notarization: an App Store Connect API key is preferred (it is
+          # also what the Mac App Store upload uses); an Apple ID with an
+          # app-specific password still works.
+          ASC_API_KEY: ${{ secrets.APP_STORE_CONNECT_API_KEY }}
+          ASC_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
         shell: bash
         run: |
-          APP=$(find -L . -name "Velvet.app" -type d 2>/dev/null | head -1)
+          set -eu
+          APP=$(find -L . -name "Velvet.app" -type d -not -path "*/node_modules/*" 2>/dev/null | head -1)
           echo "Bundled app: $APP"
+          DMG="Velvet-${{ matrix.label }}.dmg"
+
+          if [ "$HAS_MACOS_CERTIFICATE" != "true" ]; then
+            echo "::warning::MACOS_CERTIFICATE is not set: $DMG is unsigned and not notarized, so Gatekeeper will block it. See docs/distribution.md."
+            hdiutil create -volname "Velvet" -srcfolder "$APP" -ov -format UDZO "$DMG"
+            exit 0
+          fi
 
           IDENTITY=$(security find-identity -v -p codesigning "$RUNNER_TEMP/build.keychain" \
-            | grep "Developer ID Application" | awk '{print $2}')
+            | grep "Developer ID Application" | head -1 | awk '{print $2}')
+          if [ -z "$IDENTITY" ]; then
+            echo "::error::MACOS_CERTIFICATE has no 'Developer ID Application' identity. Export that certificate with its private key (docs/distribution.md)."
+            exit 1
+          fi
           echo "Signing identity: $IDENTITY"
 
           codesign --sign "$IDENTITY" \
-            --deep --force --options runtime \
+            --deep --force --options runtime --timestamp \
             --entitlements velvet/entitlements.plist \
             "$APP"
+          codesign --verify --strict --deep --verbose=2 "$APP"
 
-          hdiutil create -volname "Velvet" -srcfolder "$APP" -ov -format UDZO \
-            "Velvet-${{ matrix.label }}.dmg"
+          hdiutil create -volname "Velvet" -srcfolder "$APP" -ov -format UDZO "$DMG"
+          codesign --sign "$IDENTITY" --timestamp "$DMG"
 
-          xcrun notarytool submit "Velvet-${{ matrix.label }}.dmg" \
-            --apple-id "$APPLE_ID" \
-            --password "$APPLE_APP_SPECIFIC_PASSWORD" \
-            --team-id "$APPLE_TEAM_ID" \
-            --wait
+          if [ -n "$ASC_API_KEY" ] && [ -n "$ASC_KEY_ID" ] && [ -n "$ASC_ISSUER_ID" ]; then
+            KEY="$RUNNER_TEMP/AuthKey_$ASC_KEY_ID.p8"
+            printf '%s\n' "$ASC_API_KEY" > "$KEY"
+            AUTH=(--key "$KEY" --key-id "$ASC_KEY_ID" --issuer "$ASC_ISSUER_ID")
+          elif [ -n "$APPLE_ID" ] && [ -n "$APPLE_APP_SPECIFIC_PASSWORD" ] && [ -n "$APPLE_TEAM_ID" ]; then
+            AUTH=(--apple-id "$APPLE_ID" --password "$APPLE_APP_SPECIFIC_PASSWORD" --team-id "$APPLE_TEAM_ID")
+          else
+            echo "::warning::No notarization credentials (APP_STORE_CONNECT_API_KEY or APPLE_ID): $DMG is signed but not notarized, so Gatekeeper will warn. See docs/distribution.md."
+            exit 0
+          fi
 
-          xcrun stapler staple "Velvet-${{ matrix.label }}.dmg"
+          # Judge the result by its status, not notarytool's exit code.
+          xcrun notarytool submit "$DMG" "${AUTH[@]}" --wait --output-format json \
+            > "$RUNNER_TEMP/notary.json" || true
+          cat "$RUNNER_TEMP/notary.json"
+          STATUS=$(plutil -extract status raw -o - "$RUNNER_TEMP/notary.json" || echo unknown)
+          if [ "$STATUS" != "Accepted" ]; then
+            ID=$(plutil -extract id raw -o - "$RUNNER_TEMP/notary.json" || true)
+            [ -n "$ID" ] && xcrun notarytool log "$ID" "${AUTH[@]}" || true
+            echo "::error::Notarization finished with status '$STATUS'."
+            exit 1
+          fi
+
+          xcrun stapler staple "$DMG"
+          # The same check Gatekeeper runs when a user opens the download.
+          spctl --assess --type open --context context:primary-signature --verbose=2 "$DMG"
 
       - name: Clean up keychain (macOS)
         if: always() && runner.os == 'macOS'
-        run: security delete-keychain "$RUNNER_TEMP/build.keychain" || true
+        run: |
+          rm -f "$RUNNER_TEMP"/AuthKey_*.p8
+          security delete-keychain "$RUNNER_TEMP/build.keychain" 2>/dev/null || true
 
       - name: Install NSIS
         if: runner.os == 'Windows'
