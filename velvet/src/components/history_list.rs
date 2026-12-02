@@ -38,8 +38,7 @@ pub fn HistoryList() -> Element {
                             }
                             for (i, req) in history.iter().enumerate() {
                                 {
-                                    let method_str = theme::method_short(&req.method);
-                                    let method_class = theme::method_text_class(&req.method);
+                                    let (method_str, method_class) = theme::request_badge(req);
                                     let label = if !req.name.is_empty() && req.name != "Untitled Request" {
                                         req.name.as_str()
                                     } else if req.url.is_empty() {

@@ -11,6 +11,7 @@ use crate::components::save_request_modal::SaveRequestModal;
 use crate::components::script_editor::ScriptEditor;
 use crate::components::url_bar::UrlBar;
 use crate::components::variable_popover::{go_to_variable, VarHover, VariablePopover};
+use crate::components::websocket_composer::WebSocketComposer;
 use crate::engine::collections::{find_request, replace_request};
 use crate::engine::models::{
     enabled_pairs, AppData, AppView, AuthConfig, AuthType, BodyType, CollectionItem, KeyValue,
@@ -22,7 +23,9 @@ use crate::engine::resolver::is_dynamic_variable;
 use crate::engine::variables::{
     folder_path_for, inherited_auth_source, inherited_headers, lookup, request_auth, request_scope,
 };
+use crate::engine::websocket::WsState;
 use crate::icons::{Info, SendIcon};
+use crate::live_sockets::{self, LiveSockets};
 use crate::theme;
 use crate::theme::VarState;
 use dioxus::core::{spawn_forever, Task};
@@ -113,6 +116,12 @@ const SUB_TABS: [&str; 9] = [
     "Params", "Path", "Auth", "Headers", "Body", "Capture", "Scripts", "Docs", "Settings",
 ];
 
+/// The sub-tabs of a WebSocket request: no body, captures or scripts, and
+/// the message composer first.
+const WEBSOCKET_SUB_TABS: [&str; 7] = [
+    "Message", "Params", "Path", "Auth", "Headers", "Docs", "Settings",
+];
+
 #[component]
 pub fn Workbench() -> Element {
     let mut workspace = use_context::<Signal<Workspace>>();
@@ -120,7 +129,19 @@ pub fn Workbench() -> Element {
     let clients = use_context::<Signal<crate::engine::network::Clients>>();
     let mut is_save_open = use_signal(|| false);
     let mut just_saved = use_signal(|| false);
-    let mut active_sub_tab = use_signal(|| "Params");
+    // A WebSocket request opens on its message; an HTTP one on its params.
+    let mut active_sub_tab = use_signal(|| {
+        let ws = workspace.peek();
+        let websocket = ws
+            .tabs
+            .iter()
+            .any(|t| t.id == ws.active_tab_id && t.request.is_websocket());
+        if websocket {
+            "Message"
+        } else {
+            "Params"
+        }
+    });
     let raw_format = use_signal(|| (usize::MAX, None::<bool>));
     let ws_read = workspace.read();
     let selected_tab = ws_read
@@ -151,7 +172,37 @@ pub fn Workbench() -> Element {
     });
 
     let mut running = use_context::<RunningSends>();
+    let sockets = use_context::<LiveSockets>();
+    // A WebSocket request connects, or sends its message once connected.
+    let websocket_action = move |tab_id: usize| -> bool {
+        let state = {
+            let ws = workspace.read();
+            ws.tabs
+                .iter()
+                .find(|t| t.id == tab_id && t.request.is_websocket())
+                .map(|t| (t.request.ws_log.state, t.request.websocket.message.clone()))
+        };
+        match state {
+            None => false,
+            Some((WsState::Disconnected, _)) => {
+                live_sockets::connect(workspace, app_data, clients, sockets, running, tab_id);
+                true
+            }
+            Some((WsState::Connected, message)) => {
+                if !message.trim().is_empty() {
+                    live_sockets::send_message(workspace, app_data, sockets, tab_id, message);
+                }
+                true
+            }
+            Some(_) => true,
+        }
+    };
     let send = use_callback(move |_: ()| {
+        // Not inline: the read must end before the action writes.
+        let active_id = workspace.read().active_tab_id;
+        if websocket_action(active_id) {
+            return;
+        }
         let req = {
             let mut ws = workspace.write();
             let active_id = ws.active_tab_id;
@@ -193,6 +244,15 @@ pub fn Workbench() -> Element {
     // changed stays; the tab shows that the request was cancelled.
     let cancel = use_callback(move |_: ()| {
         let tab_id = workspace.read().active_tab_id;
+        let is_websocket = workspace
+            .read()
+            .tabs
+            .iter()
+            .any(|t| t.id == tab_id && t.request.is_websocket());
+        if is_websocket {
+            live_sockets::disconnect(workspace, sockets, running, tab_id);
+            return;
+        }
         if let Some(task) = running.0.write().remove(&tab_id) {
             task.cancel();
         }
@@ -209,10 +269,12 @@ pub fn Workbench() -> Element {
     let save = use_callback(move |_: ()| {
         let saved = {
             let ws = workspace.read();
-            ws.tabs
-                .iter()
-                .find(|t| t.id == ws.active_tab_id)
-                .map(|t| (t.saved_id.clone(), t.request.clone()))
+            ws.tabs.iter().find(|t| t.id == ws.active_tab_id).map(|t| {
+                let mut request = t.request.clone();
+                // A connection's messages stay with the tab.
+                request.ws_log = Default::default();
+                (t.saved_id.clone(), request)
+            })
         };
         match saved {
             Some((Some(id), request)) => {
@@ -325,6 +387,23 @@ pub fn Workbench() -> Element {
         )
     };
     let is_loading = tab.request.is_loading;
+    let is_websocket = tab.request.is_websocket();
+    let ws_state = is_websocket.then_some(tab.request.ws_log.state);
+    let sub_tabs: &[&'static str] = if is_websocket {
+        &WEBSOCKET_SUB_TABS
+    } else {
+        &SUB_TABS
+    };
+    // The picked sub-tab, or the first one when this kind of request has
+    // no such tab (Body on a WebSocket, Message on HTTP).
+    let picked: &'static str = *active_sub_tab.read();
+    let current_sub: &'static str = if sub_tabs.contains(&picked) {
+        picked
+    } else if is_websocket {
+        "Message"
+    } else {
+        "Params"
+    };
 
     let param_count = tab.request.params.iter().filter(|p| p.enabled).count();
     let path_count = tab.request.path_params.len();
@@ -350,6 +429,7 @@ pub fn Workbench() -> Element {
                 url: tab.request.url.clone(),
                 url_html,
                 is_loading,
+                ws_state,
                 is_saved,
                 just_saved: *just_saved.read(),
                 on_send: send,
@@ -374,9 +454,9 @@ pub fn Workbench() -> Element {
 
             // Request section tabs
             div { class: "flex items-end gap-1 px-5 border-b border-edge",
-                for sub in SUB_TABS {
+                for &sub in sub_tabs {
                     {
-                        let is_active = *active_sub_tab.read() == sub;
+                        let is_active = current_sub == sub;
                         let tab_class = if is_active {
                             "border-accent text-slate-100"
                         } else {
@@ -418,7 +498,16 @@ pub fn Workbench() -> Element {
             }
 
             div { class: "flex-1 min-h-0 overflow-y-auto px-5 py-4 text-sm text-slate-400",
-                match *active_sub_tab.read() {
+                match current_sub {
+                    "Message" => rsx! {
+                        WebSocketComposer {
+                            key: "{tab_id}",
+                            tab_id,
+                            messages: tab.request.websocket.clone(),
+                            connected: ws_state == Some(WsState::Connected),
+                            on_send: move |text: String| live_sockets::send_message(workspace, app_data, sockets, tab_id, text),
+                        }
+                    },
                     "Params" => rsx! { QueryParams { params: tab.request.params.clone() } },
                     "Path" => rsx! { PathParams { path_params: tab.request.path_params.clone() } },
                     "Auth" => {

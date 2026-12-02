@@ -574,3 +574,73 @@ pub fn BookOpen(props: IconProps) -> Element {
         },
     )
 }
+
+/// A message Velvet sent over a WebSocket.
+#[component]
+pub fn ArrowUpRight(props: IconProps) -> Element {
+    svg_wrap(
+        props.size,
+        props.class,
+        rsx! {
+            path { d: "M7 7h10v10" }
+            path { d: "M7 17 17 7" }
+        },
+    )
+}
+
+/// A message received over a WebSocket.
+#[component]
+pub fn ArrowDownLeft(props: IconProps) -> Element {
+    svg_wrap(
+        props.size,
+        props.class,
+        rsx! {
+            path { d: "M17 7 7 17" }
+            path { d: "M17 17H7V7" }
+        },
+    )
+}
+
+/// WebSocket connections: Connect and new WebSocket requests.
+#[component]
+pub fn Plug(props: IconProps) -> Element {
+    svg_wrap(
+        props.size,
+        props.class,
+        rsx! {
+            path { d: "M12 22v-5" }
+            path { d: "M9 8V2" }
+            path { d: "M15 8V2" }
+            path { d: "M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z" }
+        },
+    )
+}
+
+/// Disconnect a WebSocket.
+#[component]
+pub fn Unplug(props: IconProps) -> Element {
+    svg_wrap(
+        props.size,
+        props.class,
+        rsx! {
+            path { d: "m19 5 3-3" }
+            path { d: "m2 22 3-3" }
+            path { d: "M6.3 20.3a2.4 2.4 0 0 0 3.4 0L12 18l-6-6-2.3 2.3a2.4 2.4 0 0 0 0 3.4Z" }
+            path { d: "M7.5 13.5 10 11" }
+            path { d: "M10.5 16.5 13 14" }
+            path { d: "m12 6 6 6 2.3-2.3a2.4 2.4 0 0 0 0-3.4l-2.6-2.6a2.4 2.4 0 0 0-3.4 0Z" }
+        },
+    )
+}
+
+/// Saved WebSocket messages.
+#[component]
+pub fn Bookmark(props: IconProps) -> Element {
+    svg_wrap(
+        props.size,
+        props.class,
+        rsx! {
+            path { d: "m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z" }
+        },
+    )
+}

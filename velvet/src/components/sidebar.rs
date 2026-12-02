@@ -439,9 +439,9 @@ pub fn Sidebar(on_resize: EventHandler<MouseEvent>) -> Element {
                     HistoryList {}
                 }
 
-                div { class: "p-3 border-t border-edge shrink-0",
+                div { class: "p-3 border-t border-edge shrink-0 flex gap-2",
                     button {
-                        class: "w-full {theme::BUTTON_PRIMARY}",
+                        class: "flex-1 {theme::BUTTON_PRIMARY}",
                         onclick: move |_| {
                             let mut ws = workspace.write();
                             ws.add_tab(RequestState::new(HttpMethod::GET), None);
@@ -449,6 +449,16 @@ pub fn Sidebar(on_resize: EventHandler<MouseEvent>) -> Element {
                         },
                         Plus { size: 16 }
                         "New Request"
+                    }
+                    button {
+                        class: "{theme::BUTTON_SECONDARY} !px-3",
+                        title: "New WebSocket request",
+                        onclick: move |_| {
+                            let mut ws = workspace.write();
+                            ws.add_tab(RequestState::websocket(), None);
+                            ws.active_view = AppView::Collections;
+                        },
+                        Plug { size: 16 }
                     }
                 }
             }
