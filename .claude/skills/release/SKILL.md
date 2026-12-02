@@ -11,6 +11,7 @@ description: Use when asked to cut, make, or publish a new Velvet release (e.g. 
   1. `prepare` creates a **draft** GitHub release with generated notes.
   2. `build` (reusable `build.yml`) builds macOS / Windows / Linux bundles from the tag and attaches them to the draft.
   3. `publish` uploads every `Velvet-*` asset to Cloudflare R2 (`velvet-downloads/<tag>/` and `velvet-downloads/latest/`) and purges the Cloudflare cache for `latest/`.
+  4. `app-store` (`app-store.yml`) builds the sandboxed Mac App Store version and uploads it to App Store Connect (TestFlight). Windows tag builds also attach `msstore-Velvet-x86_64.msix` for the Microsoft Store. Signing, notarization and both stores skip with a warning until their secrets exist; see `docs/distribution.md`. Submitting a store version for review is done by hand.
 - The app version shown in the settings menu comes from the tag (`velvet/build.rs`), falling back to `velvet/Cargo.toml`.
 - The website (`velvet-site`, deployed by Railway from `main` via `Dockerfile`) links to
   `https://downloads.velvetapp.dev/latest/Velvet-*?v={VERSION}`, where `VERSION` is
