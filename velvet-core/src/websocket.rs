@@ -701,6 +701,17 @@ mod tests {
     }
 
     #[test]
+    fn a_workspace_put_aside_forgets_its_connections() {
+        let mut req = RequestState::websocket();
+        req.ws_log.state = WsState::Connected;
+        req.ws_log
+            .push(WsDirection::Received, "hi".into(), false, 2);
+        let tabs = vec![crate::models::Tab::new(1, req, None)];
+        let kept = crate::models::strip_responses(&tabs);
+        assert_eq!(kept[0].request.ws_log, WsLog::default());
+    }
+
+    #[test]
     fn binary_messages_show_as_hex() {
         let (text, binary, size) = describe(&Message::binary(vec![0u8, 255, 16]));
         assert_eq!((text.as_str(), binary, size), ("00 ff 10", true, 3));
