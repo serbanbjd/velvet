@@ -1,6 +1,7 @@
 use dioxus::prelude::*;
 
 use super::AppWindow;
+use crate::assets::asset;
 use crate::icons::Check;
 
 #[component]
@@ -12,7 +13,7 @@ pub fn Showcase() -> Element {
                 title: "One request, every environment",
                 body: "Keep shared initial values separate from the current values on your machine, mark keys as secret, and switch environments from the top bar.",
                 points: ["Initial and current values", "Masked secrets", "Postman-compatible export"],
-                image: asset!("/assets/screenshots/environments.png"),
+                image: asset("screenshots/environments.png"),
                 alt: "The environment editor with base_url, api_key and active_user_id variables",
                 flip: false,
             }
@@ -21,7 +22,7 @@ pub fn Showcase() -> Element {
                 title: "Make it yours",
                 body: "Velvet ships with two color schemes built on the same design system. Pick the one you like from the settings menu.",
                 points: ["Velvet violet or Nord blue", "Consistent across every screen", "Switches instantly"],
-                image: asset!("/assets/screenshots/nord-theme.png"),
+                image: asset("screenshots/nord-theme.png"),
                 alt: "Velvet in the Nord blue theme with the environment switcher open",
                 flip: true,
             }
@@ -35,7 +36,7 @@ fn ShowcaseRow(
     title: &'static str,
     body: &'static str,
     points: [&'static str; 3],
-    image: Asset,
+    image: String,
     alt: &'static str,
     flip: bool,
 ) -> Element {

@@ -2,7 +2,7 @@ use dioxus::prelude::*;
 
 /// A screenshot of the app in a desktop window frame.
 #[component]
-pub fn AppWindow(src: Asset, alt: &'static str, #[props(default)] glow: bool) -> Element {
+pub fn AppWindow(src: String, alt: &'static str, #[props(default)] glow: bool) -> Element {
     rsx! {
         div { class: "relative",
             if glow {
