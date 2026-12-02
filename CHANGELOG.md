@@ -3,7 +3,7 @@
 What changed in each Velvet release. Downloads for every version are on the
 [releases page](https://github.com/serbanbjd/velvet/releases).
 
-## Unreleased
+## 0.12.0
 
 ### New
 
@@ -14,6 +14,20 @@ What changed in each Velvet release. Downloads for every version are on the
   headers, auth, variables and the network settings like any request.
   Messages can be saved with the request. See
   [docs/websockets.md](docs/websockets.md).
+
+### Improved
+
+- **Easier install on macOS.** The .dmg now opens with an Applications
+  shortcut next to Velvet, so you install it by dragging one onto the
+  other.
+- **Getting ready for the app stores.** Release builds can now be signed
+  and uploaded to the Mac App Store (sandboxed build) and packaged as an
+  MSIX for the Microsoft Store, and Windows builds can be signed so
+  SmartScreen stops warning about them. Each step switches on once its
+  signing secrets are set up (see
+  [docs/distribution.md](docs/distribution.md)); store builds hide the
+  update check and the CLI installer, since the store handles updates.
+  macOS notarization can now use an App Store Connect API key.
 
 ## 0.11.0
 

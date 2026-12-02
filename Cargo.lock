@@ -6620,7 +6620,7 @@ checksum = "accd4ea62f7bb7a82fe23066fb0957d48ef677f6eeb8215f372f52e48bb32426"
 
 [[package]]
 name = "velvet"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "base64",
  "dioxus",
@@ -6640,7 +6640,7 @@ dependencies = [
 
 [[package]]
 name = "velvet-cli"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -6652,7 +6652,7 @@ dependencies = [
 
 [[package]]
 name = "velvet-core"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "anyhow",
  "base64",
@@ -6679,7 +6679,7 @@ dependencies = [
 
 [[package]]
 name = "velvet-site"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "dioxus",
  "getrandom 0.4.2",
