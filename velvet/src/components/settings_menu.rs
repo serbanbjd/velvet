@@ -27,6 +27,8 @@ pub fn SettingsMenu() -> Element {
     let network_error = use_context::<crate::components::NetworkError>().0;
     let update = use_context::<crate::components::UpdateAvailable>().0;
     let check_for_updates = app_data.read().check_for_updates;
+    // Store builds are updated by the store, so they don't offer the check.
+    let store_managed = crate::engine::channel::Channel::current().store_managed();
     let current = app_data.read().color_scheme;
 
     let schemes = [
@@ -147,14 +149,16 @@ pub fn SettingsMenu() -> Element {
                             }
                         }
                     }
-                    label { class: "border-t border-edge mt-1 px-3 py-2 flex items-center gap-2.5 text-xs text-slate-400 cursor-pointer",
-                        input {
-                            r#type: "checkbox",
-                            class: "size-3.5",
-                            checked: check_for_updates,
-                            onchange: move |e| app_data.write().check_for_updates = e.checked(),
+                    if !store_managed {
+                        label { class: "border-t border-edge mt-1 px-3 py-2 flex items-center gap-2.5 text-xs text-slate-400 cursor-pointer",
+                            input {
+                                r#type: "checkbox",
+                                class: "size-3.5",
+                                checked: check_for_updates,
+                                onchange: move |e| app_data.write().check_for_updates = e.checked(),
+                            }
+                            "Check for updates when Velvet starts"
                         }
-                        "Check for updates when Velvet starts"
                     }
                     div { class: "border-t border-edge pt-2 pb-1.5 px-3 flex items-center justify-between text-xs",
                         span { class: "text-slate-500", "Velvet" }
