@@ -3,8 +3,9 @@ name = "velvet-site"
 version = "0.12.0"
 edition = "2021"
 
-[dependencies]
-dioxus = { version = "0.7.9", features = ["web"] }
+# The site is pre-rendered: `cargo run -p velvet-site --release -- <out dir>`
+# writes plain HTML plus fingerprinted assets, and nginx serves them. No WASM
+# is shipped, so the page shows (and is indexable) before any script runs.
 
-[target.'cfg(target_arch = "wasm32")'.dependencies]
-getrandom = { version = "0.4.2", features = ["wasm_js"] }
+[dependencies]
+dioxus = { version = "0.7.9", default-features = false, features = ["macro", "html", "signals", "hooks", "ssr"] }

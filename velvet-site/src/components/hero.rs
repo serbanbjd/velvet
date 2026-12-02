@@ -1,6 +1,7 @@
 use dioxus::prelude::*;
 
 use super::{AppWindow, REPO_URL};
+use crate::assets::asset;
 use crate::icons::{ArrowRight, GitHub};
 
 #[component]
@@ -43,7 +44,7 @@ pub fn Hero() -> Element {
                 p { class: "mt-5 text-xs text-slate-500", "macOS · Windows · Linux" }
                 div { class: "mt-16 sm:mt-20 text-left",
                     AppWindow {
-                        src: asset!("/assets/screenshots/workbench.png"),
+                        src: asset("screenshots/workbench.png"),
                         alt: "Velvet showing a GET request with query parameters and a formatted JSON response",
                         glow: true,
                     }

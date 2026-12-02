@@ -42,19 +42,25 @@ agent's skills folder) that teaches them this workflow.
 
 ## Website (`velvet-site`)
 
-The landing page / marketing site, built as a Dioxus web app.
+The landing page / marketing site. It is written with Dioxus components but
+pre-rendered to plain HTML at build time (Dioxus SSR), so it ships no WASM or
+JavaScript: the content is in the page the browser and search engines receive.
 
-**Run in development:**
+**Build and preview:**
 ```bash
-cd velvet-site
-dx serve
+cargo run -p velvet-site -- velvet-site/dist
+python3 -m http.server -d velvet-site/dist 8080
 ```
 
-**Build for release:**
+After changing classes in `velvet-site/src`, regenerate the stylesheet
+(`npm ci` once first):
 ```bash
 cd velvet-site
-dx bundle --web --release
+./node_modules/.bin/tailwindcss -i tailwind.css -o assets/tailwind.css
 ```
+
+Railway deploys it from `main` with the root `Dockerfile` (which regenerates the
+stylesheet, renders the page and serves it with nginx).
 
 
 ## Release Builds
