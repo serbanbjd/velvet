@@ -113,7 +113,6 @@ jobs:
         env:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           MAS_PROVISIONING_PROFILE: ${{ secrets.MAS_PROVISIONING_PROFILE }}
-          BUILD_NUMBER: ${{ github.run_number }}.${{ github.run_attempt }}
         shell: bash
         run: |
           set -eu
@@ -130,7 +129,9 @@ jobs:
               || /usr/libexec/PlistBuddy -c "Add :$1 $2 $3" "$PLIST"
           }
           plist_set CFBundleShortVersionString string "${TAG#v}"
-          # Must grow with every upload of the same version.
+          # Must grow with every upload. A UTC timestamp (date.time-of-day)
+          # does, whether release.yml or a manual run uploads.
+          BUILD_NUMBER="$(date -u +%Y%m%d).$((10#$(date -u +%H%M%S)))"
           plist_set CFBundleVersion string "$BUILD_NUMBER"
           plist_set LSApplicationCategoryType string public.app-category.developer-tools
           # Velvet only uses the encryption built into macOS (HTTPS), which is exempt.
