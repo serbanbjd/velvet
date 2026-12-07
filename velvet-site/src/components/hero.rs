@@ -25,7 +25,7 @@ pub fn Hero() -> Element {
                     span { class: "bg-gradient-to-r from-accent-ink to-accent bg-clip-text text-transparent", "stays out of your way" }
                 }
                 p { class: "mx-auto mt-6 max-w-xl text-base sm:text-lg leading-relaxed text-slate-400",
-                    "Velvet is a native desktop app for building and testing HTTP requests. Built in Rust, with no Electron and no browser engine underneath."
+                    "Velvet is a native desktop app for building and testing HTTP, GraphQL and WebSocket APIs, and a lighter alternative to Postman and Insomnia. Built in Rust, with no Electron and no browser engine underneath."
                 }
                 div { class: "mt-10 flex flex-col sm:flex-row gap-3 justify-center",
                     a {

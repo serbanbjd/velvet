@@ -8,7 +8,7 @@ pub fn Nav() -> Element {
     rsx! {
         header { class: "sticky top-0 z-50 border-b border-edge-soft/80 bg-canvas/75 backdrop-blur-md",
             nav { class: "max-w-6xl mx-auto flex items-center justify-between px-6 h-16",
-                a { href: "#", class: "flex items-center gap-2.5",
+                a { href: "/", "aria-label": "Velvet home", class: "flex items-center gap-2.5",
                     Logo { size: 30 }
                     span { class: "text-[15px] font-semibold tracking-tight text-white", "Velvet" }
                 }

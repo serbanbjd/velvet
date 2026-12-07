@@ -17,8 +17,12 @@ mod icons;
 use assets::asset;
 use components::{BottomCta, Contact, Download, Features, Footer, Hero, Nav, Showcase};
 
-const TITLE: &str = "Velvet · A fast, native API client";
-const DESCRIPTION: &str = "Velvet is a native API client for macOS, Windows and Linux. Collections, environments and variables, with no Electron underneath.";
+/// Where the site is served. Canonical, Open Graph and sitemap URLs must be absolute.
+const SITE_URL: &str = "https://velvetapp.dev";
+const TITLE: &str = "Velvet · Fast, native API client for macOS, Windows and Linux";
+const DESCRIPTION: &str = "Velvet is a free, open-source API client built in Rust. Collections, environments, GraphQL and WebSockets, with Postman, Insomnia and Bruno import. No Electron.";
+const OG_IMAGE_ALT: &str =
+    "Velvet, the native API client, next to a screenshot of its request workbench";
 const FONTS: &str = "https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500&display=swap";
 
 fn main() {
@@ -33,6 +37,8 @@ fn main() {
 fn build(out: &std::path::Path) -> std::io::Result<()> {
     fs::create_dir_all(out)?;
     fs::write(out.join("index.html"), render_page())?;
+    fs::write(out.join("robots.txt"), robots_txt())?;
+    fs::write(out.join("sitemap.xml"), sitemap_xml())?;
     assets::write_used(out)
 }
 
@@ -40,6 +46,9 @@ fn build(out: &std::path::Path) -> std::io::Result<()> {
 fn render_page() -> String {
     let body = dioxus::ssr::render_element(rsx! { Page {} });
     let favicon = asset("favicon.png");
+    let og_image = format!("{SITE_URL}{}", asset("og-image.png"));
+    let hero = asset("screenshots/workbench.png");
+    let json_ld = structured_data(&format!("{SITE_URL}{hero}"));
     // Inlined so the first paint needs no second request for styles.
     let css = assets::read("tailwind.css");
     format!(
@@ -51,14 +60,32 @@ fn render_page() -> String {
 <title>{title}</title>
 <meta name="description" content="{description}">
 <meta name="theme-color" content="#101922">
+<meta name="robots" content="index, follow, max-image-preview:large">
+<link rel="canonical" href="{site}/">
 <meta property="og:type" content="website">
+<meta property="og:site_name" content="Velvet">
+<meta property="og:locale" content="en_US">
+<meta property="og:url" content="{site}/">
 <meta property="og:title" content="{title}">
 <meta property="og:description" content="{description}">
+<meta property="og:image" content="{og_image}">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="{og_image_alt}">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="{title}">
+<meta name="twitter:description" content="{description}">
+<meta name="twitter:image" content="{og_image}">
+<meta name="twitter:image:alt" content="{og_image_alt}">
 <link rel="icon" type="image/png" href="{favicon}">
+<link rel="apple-touch-icon" href="{favicon}">
+<link rel="preload" as="image" href="{hero}" fetchpriority="high">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="{fonts}">
 <style>{css}</style>
+<script type="application/ld+json">{json_ld}</script>
 </head>
 <body>
 {body}
@@ -67,7 +94,36 @@ fn render_page() -> String {
 "##,
         title = TITLE,
         description = DESCRIPTION,
+        site = SITE_URL,
+        og_image_alt = OG_IMAGE_ALT,
         fonts = FONTS.replace('&', "&amp;"),
+    )
+}
+
+/// schema.org `SoftwareApplication` data, so search engines can show the app
+/// with its price, platforms and version. The only `<script>` on the page,
+/// and it is data, not code.
+fn structured_data(screenshot: &str) -> String {
+    let version = env!("CARGO_PKG_VERSION");
+    let downloads = "https://downloads.velvetapp.dev/latest";
+    let json = format!(
+        r#"{{"@context":"https://schema.org","@type":"SoftwareApplication","name":"Velvet","url":"{SITE_URL}/","description":"{DESCRIPTION}","applicationCategory":"DeveloperApplication","operatingSystem":"macOS, Windows, Linux","softwareVersion":"{version}","isAccessibleForFree":true,"offers":{{"@type":"Offer","price":"0","priceCurrency":"USD"}},"screenshot":"{screenshot}","downloadUrl":["{downloads}/Velvet-macos-arm64.dmg","{downloads}/Velvet-windows-x86_64.exe","{downloads}/Velvet-linux-x86_64.AppImage"],"releaseNotes":"https://github.com/serbanbjd/velvet/blob/main/CHANGELOG.md","codeRepository":"https://github.com/serbanbjd/velvet"}}"#
+    );
+    // Inside <script>, "</" would end the element early.
+    json.replace("</", "<\\/")
+}
+
+fn robots_txt() -> String {
+    format!("User-agent: *\nAllow: /\n\nSitemap: {SITE_URL}/sitemap.xml\n")
+}
+
+fn sitemap_xml() -> String {
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <url><loc>{SITE_URL}/</loc></url>
+</urlset>
+"#
     )
 }
 
@@ -105,10 +161,35 @@ mod tests {
         ] {
             assert!(html.contains(text), "missing {text}");
         }
-        assert!(!html.contains("<script"), "the site should ship no scripts");
+        let scripts = html.matches("<script").count();
+        let json_ld = html
+            .matches("<script type=\"application/ld+json\">")
+            .count();
+        assert_eq!(
+            scripts, json_ld,
+            "the site should ship no executable scripts"
+        );
         assert!(
             html.contains("/assets/workbench-"),
             "screenshots should be fingerprinted"
+        );
+    }
+
+    #[test]
+    fn head_has_seo_tags() {
+        let html = render_page();
+        for text in [
+            "<link rel=\"canonical\" href=\"https://velvetapp.dev/\">",
+            "property=\"og:image\" content=\"https://velvetapp.dev/assets/og-image-",
+            "name=\"twitter:card\" content=\"summary_large_image\"",
+            "\"@type\":\"SoftwareApplication\"",
+        ] {
+            assert!(html.contains(text), "missing {text}");
+        }
+        let description = DESCRIPTION.len();
+        assert!(
+            (120..=160).contains(&description),
+            "description is {description} characters; search results cut it after ~160"
         );
     }
 
@@ -117,6 +198,10 @@ mod tests {
         let out = env::temp_dir().join(format!("velvet-site-test-{}", process::id()));
         build(&out).unwrap();
         let html = fs::read_to_string(out.join("index.html")).unwrap();
+        let robots = fs::read_to_string(out.join("robots.txt")).unwrap();
+        assert!(robots.contains("Sitemap: https://velvetapp.dev/sitemap.xml"));
+        let sitemap = fs::read_to_string(out.join("sitemap.xml")).unwrap();
+        assert!(sitemap.contains("<loc>https://velvetapp.dev/</loc>"));
         for entry in fs::read_dir(out.join("assets")).unwrap() {
             let name = entry.unwrap().file_name().into_string().unwrap();
             assert!(
