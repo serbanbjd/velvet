@@ -18,7 +18,7 @@ use assets::asset;
 use components::{BottomCta, Contact, Download, Features, Footer, Hero, Nav, Showcase};
 
 /// Where the site is served. Canonical, Open Graph and sitemap URLs must be absolute.
-const SITE_URL: &str = "https://velvetapp.dev";
+const SITE_URL: &str = "https://http-velvet.dev";
 const TITLE: &str = "Velvet · Fast, native API client for macOS, Windows and Linux";
 const DESCRIPTION: &str = "Velvet is a free, open-source API client built in Rust. Collections, environments, GraphQL and WebSockets, with Postman, Insomnia and Bruno import. No Electron.";
 const OG_IMAGE_ALT: &str =
@@ -179,8 +179,8 @@ mod tests {
     fn head_has_seo_tags() {
         let html = render_page();
         for text in [
-            "<link rel=\"canonical\" href=\"https://velvetapp.dev/\">",
-            "property=\"og:image\" content=\"https://velvetapp.dev/assets/og-image-",
+            "<link rel=\"canonical\" href=\"https://http-velvet.dev/\">",
+            "property=\"og:image\" content=\"https://http-velvet.dev/assets/og-image-",
             "name=\"twitter:card\" content=\"summary_large_image\"",
             "\"@type\":\"SoftwareApplication\"",
         ] {
@@ -199,9 +199,9 @@ mod tests {
         build(&out).unwrap();
         let html = fs::read_to_string(out.join("index.html")).unwrap();
         let robots = fs::read_to_string(out.join("robots.txt")).unwrap();
-        assert!(robots.contains("Sitemap: https://velvetapp.dev/sitemap.xml"));
+        assert!(robots.contains("Sitemap: https://http-velvet.dev/sitemap.xml"));
         let sitemap = fs::read_to_string(out.join("sitemap.xml")).unwrap();
-        assert!(sitemap.contains("<loc>https://velvetapp.dev/</loc>"));
+        assert!(sitemap.contains("<loc>https://http-velvet.dev/</loc>"));
         for entry in fs::read_dir(out.join("assets")).unwrap() {
             let name = entry.unwrap().file_name().into_string().unwrap();
             assert!(
