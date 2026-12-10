@@ -242,8 +242,11 @@ signing starts.
 
 1. Sign up at [Partner Center](https://partner.microsoft.com/dashboard/registration)
    as an individual (free) or company developer.
-2. **Apps and games** → **New product** → **MSIX or PWA app** → reserve the name
-   `Velvet` (or a variant if it is taken).
+2. **Apps and games** → **New product** → **MSIX or PWA app** → reserve the name.
+   `Velvet` was taken, so the product is **Velvet API Client** (Store ID
+   `9NPV2D4TRZLJ`, https://apps.microsoft.com/detail/9NPV2D4TRZLJ). The two
+   `DisplayName`s in `velvet/msix/AppxManifest.xml` must match the reserved name,
+   or Partner Center rejects the package.
 3. In the product → **Product management** → **Product identity**, copy three
    values into GitHub **variables**:
 
