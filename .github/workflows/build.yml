@@ -309,7 +309,11 @@ jobs:
           $layout = Join-Path $env:RUNNER_TEMP 'msix'
           New-Item -ItemType Directory -Force $layout | Out-Null
           Copy-Item -Recurse 'target\dx\velvet\release\windows\app\*' $layout
-          Copy-Item -Recurse 'velvet\msix\Assets' $layout
+          # The dx bundle already has an Assets folder, so merge the MSIX
+          # logos into it rather than copying the folder over it.
+          $assets = Join-Path $layout 'Assets'
+          New-Item -ItemType Directory -Force $assets | Out-Null
+          Copy-Item -Force 'velvet\msix\Assets\*' $assets
           $esc = { param($v) [Security.SecurityElement]::Escape($v) }
           $manifest = Get-Content 'velvet\msix\AppxManifest.xml' -Raw
           $manifest = $manifest.Replace('__IDENTITY_NAME__', (& $esc $env:IDENTITY_NAME))
