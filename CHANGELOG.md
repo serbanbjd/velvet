@@ -3,6 +3,19 @@
 What changed in each Velvet release. Downloads for every version are on the
 [releases page](https://github.com/serbanbjd/velvet/releases).
 
+## 0.12.1
+
+### Improved
+
+- **Velvet is on its way to the Microsoft Store**, as "Velvet API Client".
+  Installs from the Store are signed by Microsoft, so Windows no longer
+  shows a SmartScreen warning. The Store version updates itself through the
+  Store, so it hides Velvet's own update check.
+- **A privacy policy** at [http-velvet.dev/privacy](https://http-velvet.dev/privacy/).
+  In short: no accounts, no telemetry, and requests go only where you send them.
+- The website is now pre-rendered HTML (no WebAssembly), so it loads faster
+  and search engines can read it.
+
 ## 0.12.0
 
 ### New
