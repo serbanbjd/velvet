@@ -1,6 +1,6 @@
 [package]
 name = "velvet-cli"
-version = "0.12.0"
+version = "0.12.1"
 edition = "2021"
 description = "Command-line client for Velvet collections, built for scripts and LLM agents"
 
