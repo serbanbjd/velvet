@@ -13,10 +13,11 @@ pub fn Footer() -> Element {
                     span { class: "text-sm text-slate-500", "· A native API client" }
                 }
                 div { class: "flex items-center gap-6 text-sm text-slate-500",
-                    a { href: "#features", class: "hover:text-slate-200 transition-colors", "Features" }
-                    a { href: "#download", class: "hover:text-slate-200 transition-colors", "Download" }
+                    a { href: "/#features", class: "hover:text-slate-200 transition-colors", "Features" }
+                    a { href: "/#download", class: "hover:text-slate-200 transition-colors", "Download" }
                     a { href: "{REPO_URL}/releases", class: "hover:text-slate-200 transition-colors", "Releases" }
                     a { href: REPO_URL, class: "hover:text-slate-200 transition-colors", "GitHub" }
+                    a { href: "/privacy/", class: "hover:text-slate-200 transition-colors", "Privacy" }
                     a { href: "mailto:{CONTACT_EMAIL}", class: "hover:text-slate-200 transition-colors", "Contact" }
                 }
             }

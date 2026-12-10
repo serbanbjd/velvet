@@ -7,6 +7,7 @@ mod footer;
 mod hero;
 mod logo;
 mod nav;
+mod privacy;
 mod showcase;
 
 pub use app_window::AppWindow;
@@ -18,6 +19,7 @@ pub use footer::Footer;
 pub use hero::Hero;
 pub use logo::Logo;
 pub use nav::Nav;
+pub use privacy::{Privacy, PRIVACY_UPDATED};
 pub use showcase::Showcase;
 
 /// Where the "View on GitHub" links point.

@@ -13,9 +13,9 @@ pub fn Nav() -> Element {
                     span { class: "text-[15px] font-semibold tracking-tight text-white", "Velvet" }
                 }
                 div { class: "flex items-center gap-1 sm:gap-2",
-                    a { href: "#features", class: "hidden sm:block px-3 py-2 text-sm text-slate-400 hover:text-white transition-colors", "Features" }
-                    a { href: "#download", class: "hidden sm:block px-3 py-2 text-sm text-slate-400 hover:text-white transition-colors", "Download" }
-                    a { href: "#contact", class: "hidden sm:block px-3 py-2 text-sm text-slate-400 hover:text-white transition-colors", "Contact" }
+                    a { href: "/#features", class: "hidden sm:block px-3 py-2 text-sm text-slate-400 hover:text-white transition-colors", "Features" }
+                    a { href: "/#download", class: "hidden sm:block px-3 py-2 text-sm text-slate-400 hover:text-white transition-colors", "Download" }
+                    a { href: "/#contact", class: "hidden sm:block px-3 py-2 text-sm text-slate-400 hover:text-white transition-colors", "Contact" }
                     a {
                         href: REPO_URL,
                         class: "flex items-center gap-2 px-3 py-2 text-sm text-slate-400 hover:text-white transition-colors",
@@ -23,7 +23,7 @@ pub fn Nav() -> Element {
                         span { class: "hidden md:inline", "GitHub" }
                     }
                     a {
-                        href: "#download",
+                        href: "/#download",
                         class: "ml-1 bg-accent hover:bg-accent-hover text-white text-sm font-medium px-4 py-2 rounded-lg shadow-lg shadow-accent/20 transition-colors",
                         "Download"
                     }

@@ -15,7 +15,9 @@ mod components;
 mod icons;
 
 use assets::asset;
-use components::{BottomCta, Contact, Download, Features, Footer, Hero, Nav, Showcase};
+use components::{
+    BottomCta, Contact, Download, Features, Footer, Hero, Nav, Privacy, Showcase, PRIVACY_UPDATED,
+};
 
 /// Where the site is served. Canonical, Open Graph and sitemap URLs must be absolute.
 const SITE_URL: &str = "https://http-velvet.dev";
@@ -37,20 +39,54 @@ fn main() {
 fn build(out: &std::path::Path) -> std::io::Result<()> {
     fs::create_dir_all(out)?;
     fs::write(out.join("index.html"), render_page())?;
+    fs::create_dir_all(out.join("privacy"))?;
+    fs::write(out.join("privacy").join("index.html"), render_privacy())?;
     fs::write(out.join("robots.txt"), robots_txt())?;
     fs::write(out.join("sitemap.xml"), sitemap_xml())?;
     assets::write_used(out)
 }
 
-/// The whole document: a hand-written `<head>` around the rendered body.
+/// The home page.
 fn render_page() -> String {
     let body = dioxus::ssr::render_element(rsx! { Page {} });
-    let favicon = asset("favicon.png");
-    let og_image = format!("{SITE_URL}{}", asset("og-image.png"));
     let hero = asset("screenshots/workbench.png");
     let json_ld = structured_data(&format!("{SITE_URL}{hero}"));
+    let extra_head = format!(
+        r#"<link rel="preload" as="image" href="{hero}" fetchpriority="high">
+<script type="application/ld+json">{json_ld}</script>"#
+    );
+    render_document("/", TITLE, DESCRIPTION, &extra_head, &body)
+}
+
+/// The privacy policy, which the app stores link to.
+fn render_privacy() -> String {
+    let body = dioxus::ssr::render_element(rsx! { PrivacyPage {} });
+    let description = format!(
+        "How Velvet handles your data: no accounts, no telemetry, and requests go only where you send them. Last updated {PRIVACY_UPDATED}."
+    );
+    render_document(
+        "/privacy/",
+        "Privacy policy · Velvet",
+        &description,
+        "",
+        &body,
+    )
+}
+
+/// A whole document: a hand-written `<head>` around a rendered body. `path`
+/// is the page's own path, for the canonical and Open Graph URLs.
+fn render_document(
+    path: &str,
+    title: &str,
+    description: &str,
+    extra_head: &str,
+    body: &str,
+) -> String {
+    let favicon = asset("favicon.png");
+    let og_image = format!("{SITE_URL}{}", asset("og-image.png"));
     // Inlined so the first paint needs no second request for styles.
     let css = assets::read("tailwind.css");
+    let url = format!("{SITE_URL}{path}");
     format!(
         r##"<!DOCTYPE html>
 <html lang="en">
@@ -61,11 +97,11 @@ fn render_page() -> String {
 <meta name="description" content="{description}">
 <meta name="theme-color" content="#101922">
 <meta name="robots" content="index, follow, max-image-preview:large">
-<link rel="canonical" href="{site}/">
+<link rel="canonical" href="{url}">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Velvet">
 <meta property="og:locale" content="en_US">
-<meta property="og:url" content="{site}/">
+<meta property="og:url" content="{url}">
 <meta property="og:title" content="{title}">
 <meta property="og:description" content="{description}">
 <meta property="og:image" content="{og_image}">
@@ -80,21 +116,17 @@ fn render_page() -> String {
 <meta name="twitter:image:alt" content="{og_image_alt}">
 <link rel="icon" type="image/png" href="{favicon}">
 <link rel="apple-touch-icon" href="{favicon}">
-<link rel="preload" as="image" href="{hero}" fetchpriority="high">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="{fonts}">
 <style>{css}</style>
-<script type="application/ld+json">{json_ld}</script>
+{extra_head}
 </head>
 <body>
 {body}
 </body>
 </html>
 "##,
-        title = TITLE,
-        description = DESCRIPTION,
-        site = SITE_URL,
         og_image_alt = OG_IMAGE_ALT,
         fonts = FONTS.replace('&', "&amp;"),
     )
@@ -122,6 +154,7 @@ fn sitemap_xml() -> String {
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
   <url><loc>{SITE_URL}/</loc></url>
+  <url><loc>{SITE_URL}/privacy/</loc></url>
 </urlset>
 "#
     )
@@ -140,6 +173,17 @@ fn Page() -> Element {
                 Contact {}
                 BottomCta {}
             }
+            Footer {}
+        }
+    }
+}
+
+#[component]
+fn PrivacyPage() -> Element {
+    rsx! {
+        div { class: "min-h-screen bg-canvas text-slate-100 font-sans overflow-x-hidden",
+            Nav {}
+            Privacy {}
             Footer {}
         }
     }
@@ -209,6 +253,12 @@ mod tests {
                 "{name} is not linked"
             );
         }
+        let privacy = fs::read_to_string(out.join("privacy/index.html")).unwrap();
+        assert!(
+            privacy.contains("<link rel=\"canonical\" href=\"https://http-velvet.dev/privacy/\">")
+        );
+        assert!(privacy.contains("Privacy policy"));
+        assert!(sitemap.contains("<loc>https://http-velvet.dev/privacy/</loc>"));
         fs::remove_dir_all(out).ok();
     }
 }
