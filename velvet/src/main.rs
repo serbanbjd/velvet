@@ -162,7 +162,7 @@ fn main() {
             return;
         }
     }
-    let mut config = dioxus::desktop::Config::new()
+    let config = dioxus::desktop::Config::new()
         .with_menu(build_menu_bar())
         .with_window(
             dioxus::desktop::WindowBuilder::new()
@@ -175,11 +175,6 @@ fn main() {
             dioxus::desktop::icon_from_memory(include_bytes!("../assets/icon.png"))
                 .expect("bundled icon is a valid PNG"),
         );
-    // The Store (MSIX) build keeps WebView2's profile in the package's own
-    // folder; see `store_webview_data_dir`.
-    if let Some(dir) = crate::engine::channel::Channel::store_webview_data_dir() {
-        config = config.with_data_directory(dir);
-    }
     dioxus::LaunchBuilder::desktop()
         .with_cfg(config)
         .launch(App);
