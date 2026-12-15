@@ -50,6 +50,12 @@ pub const TIME_LIMIT: Duration = Duration::from_secs(3);
 /// The largest string a script may build (response bodies included).
 const MAX_STRING_SIZE: usize = 64 * 1024 * 1024;
 const MAX_COLLECTION_SIZE: usize = 1_000_000;
+/// The longest `print`/`debug` line kept; longer ones are cut.
+pub const MAX_LOG_LINE: usize = 64 * 1024;
+/// How much `print`/`debug` output one run keeps, in bytes and in lines.
+/// Past either, one note says the rest was dropped.
+pub const MAX_LOG_BYTES: usize = 1024 * 1024;
+pub const MAX_LOG_LINES: usize = 10_000;
 
 /// When a script runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -303,6 +309,8 @@ pub fn run_scripts(
         vars,
         changes: Vec::new(),
         report: ScriptReport::default(),
+        log_bytes: 0,
+        log_full: false,
     }));
     for (label, source) in scripts {
         if let Err(err) = run_one(&state, source) {
@@ -363,6 +371,40 @@ struct State {
     vars: ScriptVars,
     changes: Vec<VarChange>,
     report: ScriptReport,
+    /// Bytes of `print`/`debug` output kept so far.
+    log_bytes: usize,
+    /// Set once the log limit is reached: later output is dropped.
+    log_full: bool,
+}
+
+impl State {
+    /// Keeps a `print`/`debug` line, within the log limits, so a script
+    /// printing in a loop can't use up the app's memory.
+    fn log(&mut self, text: &str) {
+        if self.log_full {
+            return;
+        }
+        if self.log_bytes >= MAX_LOG_BYTES || self.report.logs.len() >= MAX_LOG_LINES {
+            self.log_full = true;
+            self.report.logs.push(format!(
+                "(log output truncated: scripts may print up to {MAX_LOG_LINES} lines or {} KiB)",
+                MAX_LOG_BYTES / 1024
+            ));
+            return;
+        }
+        let room = MAX_LOG_LINE.min(MAX_LOG_BYTES - self.log_bytes);
+        let line = if text.len() > room {
+            let mut end = room;
+            while !text.is_char_boundary(end) {
+                end -= 1;
+            }
+            format!("{}… ({} bytes, cut)", &text[..end], text.len())
+        } else {
+            text.to_string()
+        };
+        self.log_bytes += line.len();
+        self.report.logs.push(line);
+    }
 }
 
 type Shared = Rc<RefCell<State>>;
@@ -400,9 +442,9 @@ fn engine(state: &Shared) -> Engine {
     engine.on_progress(move |_| (start.elapsed() > TIME_LIMIT).then_some(Dynamic::UNIT));
 
     let logs = state.clone();
-    engine.on_print(move |text| logs.borrow_mut().report.logs.push(text.to_string()));
+    engine.on_print(move |text| logs.borrow_mut().log(text));
     let logs = state.clone();
-    engine.on_debug(move |text, _, _| logs.borrow_mut().report.logs.push(text.to_string()));
+    engine.on_debug(move |text, _, _| logs.borrow_mut().log(text));
 
     register_request(&mut engine);
     register_response(&mut engine);
@@ -575,25 +617,97 @@ fn set_params(request: &mut RequestState, params: Vec<KeyValue>) {
 
 /// The body as scripts see it: a GraphQL body is the JSON it is sent as,
 /// `{"query": ..., "variables": ...}` (without the variables while they
-/// aren't valid JSON yet, as with `{{placeholders}}`).
+/// aren't valid JSON yet, as with `{{placeholders}}`). A form URL-encoded
+/// body is its fields as sent (`a=1&b=2`). Multipart and file bodies have no
+/// text, so they read as `""`, like no body.
 fn body_text(q: &RequestState) -> String {
-    if q.body.body_type != BodyType::GraphQL {
-        return q.body.raw_content.clone();
+    match q.body.body_type {
+        BodyType::Raw => q.body.raw_content.clone(),
+        BodyType::UrlEncoded => q
+            .body
+            .url_encoded_fields
+            .iter()
+            .filter(|r| r.enabled && !r.key.is_empty())
+            .map(|r| {
+                format!(
+                    "{}={}",
+                    crate::snippet::form_encode(&r.key),
+                    crate::snippet::form_encode(&r.value)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("&"),
+        BodyType::GraphQL => {
+            crate::models::graphql_json(&q.body.graphql_query, &q.body.graphql_variables)
+                .or_else(|_| crate::models::graphql_json(&q.body.graphql_query, ""))
+                .unwrap_or_default()
+        }
+        BodyType::None | BodyType::Multipart | BodyType::Binary => String::new(),
     }
-    crate::models::graphql_json(&q.body.graphql_query, &q.body.graphql_variables)
-        .or_else(|_| crate::models::graphql_json(&q.body.graphql_query, ""))
-        .unwrap_or_default()
+}
+
+/// The form fields a script assigned to a form URL-encoded body: a map's
+/// entries (`#{ user: "y" }`), or `a=1&b=2` text, decoded.
+fn form_fields(text: &str, from_map: bool) -> Fallible<Vec<KeyValue>> {
+    if from_map {
+        let json: serde_json::Map<String, serde_json::Value> =
+            serde_json::from_str(text).map_err(|e| Box::<EvalAltResult>::from(e.to_string()))?;
+        return Ok(json
+            .into_iter()
+            .map(|(k, v)| {
+                let value = match v {
+                    serde_json::Value::String(s) => s,
+                    serde_json::Value::Null => String::new(),
+                    other => other.to_string(),
+                };
+                KeyValue::new(k, value)
+            })
+            .collect());
+    }
+    Ok(text
+        .split('&')
+        .filter(|part| !part.is_empty())
+        .map(|part| {
+            let (k, v) = part.split_once('=').unwrap_or((part, ""));
+            KeyValue::new(
+                crate::models::percent_decode(k),
+                crate::models::percent_decode(v),
+            )
+        })
+        .collect())
 }
 
 /// Sets the body from a script. A GraphQL body takes `#{ query, variables }`
-/// (or that as JSON text) and stays GraphQL.
-fn set_body_text(q: &mut RequestState, text: String) -> Fallible<()> {
-    if q.body.body_type != BodyType::GraphQL {
-        q.body.raw_content = text;
-        if q.body.body_type == BodyType::None {
+/// (or that as JSON text) and stays GraphQL. A form URL-encoded body takes a
+/// map or `a=1&b=2` text as its fields (fields that are off stay, off).
+/// Multipart and file bodies can't be set from text, so that is an error
+/// rather than a change that would not be sent.
+fn set_body_text(q: &mut RequestState, text: String, from_map: bool) -> Fallible<()> {
+    match q.body.body_type {
+        BodyType::None | BodyType::Raw => {
+            q.body.raw_content = text;
             q.body.body_type = BodyType::Raw;
+            return Ok(());
         }
-        return Ok(());
+        BodyType::UrlEncoded => {
+            let mut fields = form_fields(&text, from_map)?;
+            fields.extend(
+                q.body
+                    .url_encoded_fields
+                    .iter()
+                    .filter(|r| !r.enabled)
+                    .cloned(),
+            );
+            q.body.url_encoded_fields = fields;
+            return Ok(());
+        }
+        BodyType::Multipart => {
+            return fail("req.body can't change a multipart body; switch the request's body to Raw or Form URL-encoded");
+        }
+        BodyType::Binary => {
+            return fail("req.body can't change a file body; switch the request's body to Raw");
+        }
+        BodyType::GraphQL => {}
     }
     let parsed: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
     let Some(query) = parsed["query"].as_str() else {
@@ -640,12 +754,13 @@ fn register_request(engine: &mut Engine) {
         })
         .register_get("body", |r: &mut RequestApi| r.read(body_text))
         .register_set("body", |r: &mut RequestApi, body: Dynamic| {
+            let from_map = body.is_map();
             let text = if body.is_string() {
                 body.to_string()
             } else {
                 to_text(&body)?
             };
-            r.write(|q| set_body_text(q, text))
+            r.write(|q| set_body_text(q, text, from_map))
         })
         .register_fn("json", |r: &mut RequestApi| {
             let body = r.read(body_text);
@@ -1106,6 +1221,79 @@ mod tests {
                 ("q".to_string(), "tom & jerry=1".to_string())
             ]
         );
+    }
+
+    #[test]
+    fn print_output_is_capped() {
+        let run = pre(r#"
+            let s = "0123456789";
+            let i = 0;
+            while i < 14 { s += s; i += 1; }
+            let n = 0;
+            while n < 200 { print(s); n += 1; }
+        "#);
+        assert!(!run.failed(), "{:?}", run.report.errors);
+        let logs = &run.report.logs;
+        assert!(logs[0].len() < MAX_LOG_LINE + 64 && logs[0].ends_with("bytes, cut)"));
+        let total: usize = logs.iter().map(|l| l.len()).sum();
+        assert!(total <= MAX_LOG_BYTES + 256, "{total}");
+        assert!(logs.last().unwrap().starts_with("(log output truncated"));
+
+        let run = pre(r#"let n = 0; while n < 20000 { print("x"); n += 1; }"#);
+        assert_eq!(run.report.logs.len(), MAX_LOG_LINES + 1);
+    }
+
+    fn with_body(body_type: BodyType) -> RequestState {
+        let mut r = request();
+        r.method = HttpMethod::POST;
+        r.body.body_type = body_type;
+        r.body.raw_content = "stale".into();
+        r.body.url_encoded_fields = vec![("user", "x").into(), ("a b", "1&2").into()];
+        r
+    }
+
+    fn pre_on(r: RequestState, source: &str) -> ScriptRun {
+        run_scripts(
+            Phase::PreRequest,
+            &[("Pre-request script".into(), source.into())],
+            r,
+            None,
+            vars(),
+        )
+    }
+
+    #[test]
+    fn form_body_reads_and_writes_its_fields() {
+        let run = pre_on(
+            with_body(BodyType::UrlEncoded),
+            r#"print(req.body); req.body = "user=y&sig=a%2Bb";"#,
+        );
+        assert!(!run.failed(), "{:?}", run.report.errors);
+        assert_eq!(run.report.logs, vec!["user=x&a+b=1%262"]);
+        assert_eq!(run.request.body.body_type, BodyType::UrlEncoded);
+        assert_eq!(
+            run.request.body.url_encoded_fields,
+            vec![("user", "y"), ("sig", "a+b")]
+        );
+
+        let run = pre_on(
+            with_body(BodyType::UrlEncoded),
+            r#"req.body = #{ user: "z", n: 2 };"#,
+        );
+        assert!(!run.failed(), "{:?}", run.report.errors);
+        let mut fields = run.request.body.url_encoded_fields.clone();
+        fields.sort_by(|a, b| a.key.cmp(&b.key));
+        assert_eq!(fields, vec![("n", "2"), ("user", "z")]);
+    }
+
+    #[test]
+    fn multipart_and_file_bodies_refuse_text() {
+        for body_type in [BodyType::Multipart, BodyType::Binary] {
+            let run = pre_on(with_body(body_type), r#"print(req.body); req.body = "x";"#);
+            assert!(run.failed());
+            assert_eq!(run.report.logs, vec![""]);
+            assert!(run.report.errors[0].contains("req.body can't change"));
+        }
     }
 
     #[test]

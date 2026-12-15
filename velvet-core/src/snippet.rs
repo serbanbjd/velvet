@@ -256,7 +256,7 @@ fn prepare(request: &RequestState, auth: &AuthConfig, scope: Option<&Environment
 /// `text` as a query string component, the way `application/x-www-form-urlencoded`
 /// (and so reqwest's `query`) writes it: space as `+`, other reserved bytes
 /// as `%XX`. A `{{variable}}` left unresolved is kept readable.
-fn form_encode(text: &str) -> String {
+pub(crate) fn form_encode(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(start) = rest.find("{{") {
