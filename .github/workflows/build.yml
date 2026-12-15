@@ -285,10 +285,23 @@ jobs:
           timestamp-rfc3161: http://timestamp.acs.microsoft.com
           timestamp-digest: SHA256
 
+      - name: Upload to release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: gh release upload "$RELEASE_TAG" Velvet-${{ matrix.label }}* --clobber
+
       - name: Package for the Microsoft Store (Windows)
         # An MSIX for Partner Center, attached to tag releases only. The Store
         # signs it, so it needs no certificate. Skipped until the MSSTORE_*
-        # variables exist (docs/distribution.md).
+        # variables exist (docs/distribution.md). It runs after the upload
+        # above and can't fail the job, so a Store packaging problem never
+        # holds up the website downloads (release.yml's publish needs every
+        # build leg to pass); the warning below says it failed.
+        id: msix
+        continue-on-error: true
         if: >-
           runner.os == 'Windows' && vars.MSSTORE_IDENTITY_NAME != ''
           && startsWith(inputs.ref, 'refs/tags/v')
@@ -332,10 +345,7 @@ jobs:
           gh release upload $env:RELEASE_TAG $msix --clobber
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Upload to release
+      - name: Warn that the Microsoft Store package failed
+        if: steps.msix.outcome == 'failure'
         shell: bash
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GH_REPO: ${{ github.repository }}
-          RELEASE_TAG: ${{ inputs.release_tag }}
-        run: gh release upload "$RELEASE_TAG" Velvet-${{ matrix.label }}* --clobber
+        run: echo "::warning::The Microsoft Store MSIX wasn't built or uploaded; see the 'Package for the Microsoft Store' step. The other downloads were published."
