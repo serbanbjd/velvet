@@ -1,6 +1,6 @@
 use crate::components::kv_table::{KvField, KvTable};
 use crate::components::workbench::update_active;
-use crate::engine::models::{build_url_with_params, enabled_pairs, split_url, KeyValue, Workspace};
+use crate::engine::models::{build_url_with_rows, enabled_pairs, split_url, KeyValue, Workspace};
 use crate::theme;
 use dioxus::prelude::*;
 
@@ -48,5 +48,5 @@ pub fn QueryParams(params: Vec<KeyValue>) -> Element {
 /// Rewrites the URL's query from the rows that are on.
 fn sync_url(request: &mut crate::engine::models::RequestState) {
     let (base, _) = split_url(&request.url);
-    request.url = build_url_with_params(&base, &enabled_pairs(&request.params));
+    request.url = build_url_with_rows(&base, &enabled_pairs(&request.params));
 }

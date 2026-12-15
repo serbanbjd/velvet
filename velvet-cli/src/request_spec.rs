@@ -2,8 +2,9 @@
 //! saves for a request.
 
 use crate::engine::models::{
-    build_url_with_params, rows, split_url, sync_path_params, ApiKeyLocation, AuthConfig, AuthType,
-    BodyType, HttpMethod, KeyValue, MultipartField, RequestBody, RequestState,
+    build_url_with_params, escape_query_text, rows, split_url, sync_path_params, ApiKeyLocation,
+    AuthConfig, AuthType, BodyType, HttpMethod, KeyValue, MultipartField, RequestBody,
+    RequestState,
 };
 use anyhow::{anyhow, bail, Context, Result};
 use clap::Args;
@@ -105,10 +106,15 @@ impl RequestArgs {
         request.name = name.to_string();
 
         let (base, mut params) = split_url(self.url.trim());
+        // The URL's own pairs are in URL form already; a `--query` value is
+        // plain text, so what would split the query (`&`, `#`) is escaped.
+        let mut url_pairs = params.clone();
         for q in &self.query {
-            params.push(key_value(q, "--query")?);
+            let (k, v) = key_value(q, "--query")?;
+            url_pairs.push((escape_query_text(&k, true), escape_query_text(&v, false)));
+            params.push((k, v));
         }
-        request.url = build_url_with_params(&base, &params);
+        request.url = build_url_with_params(&base, &url_pairs);
         request.params = rows(params);
 
         let given: Vec<(String, String)> = self
@@ -232,6 +238,13 @@ mod tests {
         assert_eq!(r.url, "{{base_url}}/users?page=1&limit=10");
         assert_eq!(r.params, vec![("page", "1"), ("limit", "10")]);
         assert_eq!(r.method, HttpMethod::GET);
+    }
+
+    #[test]
+    fn query_flag_with_ampersand_stays_one_param() {
+        let r = build(&["--url", "https://x/y", "-q", "q=tom & jerry=1"]).unwrap();
+        assert_eq!(r.url, "https://x/y?q=tom %26 jerry=1");
+        assert_eq!(r.params, vec![("q", "tom & jerry=1")]);
     }
 
     #[test]

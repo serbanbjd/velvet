@@ -32,7 +32,7 @@
 //! UI thread.
 
 use crate::models::{
-    build_url_with_params, enabled_pairs, params_from_url, split_url, sync_path_params, AppData,
+    build_url_with_rows, enabled_pairs, params_from_url, split_url, sync_path_params, AppData,
     BodyType, CollectionItem, EnvVariable, Environment, HttpMethod, KeyValue, RequestState,
     ResponseData, ScriptReport, TestResult,
 };
@@ -569,7 +569,7 @@ fn set_url(request: &mut RequestState, url: &str) {
 
 fn set_params(request: &mut RequestState, params: Vec<KeyValue>) {
     let base = split_url(&request.url).0;
-    request.url = build_url_with_params(&base, &enabled_pairs(&params));
+    request.url = build_url_with_rows(&base, &enabled_pairs(&params));
     request.params = params;
 }
 
@@ -1092,6 +1092,20 @@ mod tests {
             Some(res),
             vars(),
         )
+    }
+
+    #[test]
+    fn set_param_with_ampersand_sends_one_param() {
+        let run = pre(r#"req.set_param("q", "tom & jerry=1");"#);
+        assert!(!run.failed(), "{:?}", run.report.errors);
+        let (_, query) = crate::networking::url_and_query(&run.request, None).unwrap();
+        assert_eq!(
+            query,
+            vec![
+                ("page".to_string(), "1".to_string()),
+                ("q".to_string(), "tom & jerry=1".to_string())
+            ]
+        );
     }
 
     #[test]

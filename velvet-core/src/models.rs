@@ -1328,13 +1328,7 @@ pub(crate) fn normalize_request_url_params(mut request: RequestState) -> Request
         }
     }
 
-    // The table may hold decoded text, so characters that would split the
-    // query differently are written escaped.
-    let url_pairs: Vec<(String, String)> = enabled_pairs(&request.params)
-        .iter()
-        .map(|(k, v)| (escape_query_text(k, true), escape_query_text(v, false)))
-        .collect();
-    request.url = build_url_with_params(&base, &url_pairs);
+    request.url = build_url_with_rows(&base, &enabled_pairs(&request.params));
     request.path_params = sync_path_params(&request.url, &request.path_params);
     request
 }
@@ -1344,7 +1338,7 @@ pub(crate) fn normalize_request_url_params(mut request: RequestState) -> Request
 /// value. Other text is kept as it is, `+` and `%XX` included: the URL bar
 /// copies the URL's text back into the table, and sending treats a table
 /// `+` as a plus.
-fn escape_query_text(text: &str, is_key: bool) -> String {
+pub fn escape_query_text(text: &str, is_key: bool) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
         match c {
@@ -1562,6 +1556,19 @@ pub fn percent_decode(text: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// `base` with a query made from params-table pairs, which hold plain
+/// (decoded) text. Characters that would split the query differently (`&`,
+/// `#`, and `=` in a key) are written escaped, so the URL parses back to the
+/// same pairs and sending adds no made-up parameter.
+pub fn build_url_with_rows(base: &str, pairs: &[(String, String)]) -> String {
+    let escaped: Vec<(String, String)> = pairs
+        .iter()
+        .map(|(k, v)| (escape_query_text(k, true), escape_query_text(v, false)))
+        .collect();
+    build_url_with_params(base, &escaped)
+}
+
+/// `base` with a query made from pairs already in URL form, written as they are.
 pub fn build_url_with_params(base: &str, params: &[(String, String)]) -> String {
     let non_empty: Vec<_> = params.iter().filter(|(k, _)| !k.is_empty()).collect();
     if non_empty.is_empty() {
@@ -1583,6 +1590,22 @@ pub fn build_url_with_params(base: &str, params: &[(String, String)]) -> String 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn rows_with_reserved_characters_parse_back_to_the_same_pairs() {
+        let pairs = vec![
+            ("q".to_string(), "tom & jerry=1".to_string()),
+            ("a=b".to_string(), "x#y".to_string()),
+        ];
+        let url = super::build_url_with_rows("https://api.test/items", &pairs);
+        assert_eq!(url, "https://api.test/items?q=tom %26 jerry=1&a%3Db=x%23y");
+        let decoded: Vec<(String, String)> = super::split_url(&url)
+            .1
+            .into_iter()
+            .map(|(k, v)| (super::percent_decode(&k), super::percent_decode(&v)))
+            .collect();
+        assert_eq!(decoded, pairs);
+    }
+
     #[test]
     fn graphql_json_wraps_query_and_variables() {
         let body = super::graphql_json("{ me { id } }", "{\"a\": 1}").unwrap();
