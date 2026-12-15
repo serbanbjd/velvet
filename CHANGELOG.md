@@ -3,6 +3,26 @@
 What changed in each Velvet release. Downloads for every version are on the
 [releases page](https://github.com/serbanbjd/velvet/releases).
 
+## Unreleased
+
+### Fixed
+
+- A query parameter value with `&` or `#` in it (typed in the params table,
+  set by a script or passed to `velvet-cli --query`) no longer sends an
+  extra, made-up parameter.
+- Scripts: `req.body` reads and sets the fields of a form URL-encoded body;
+  on a multipart or file body, assigning it fails with a clear error instead
+  of being silently ignored.
+- Scripts: `print` output is capped (10,000 lines or 1 MiB per send, lines
+  cut at 64 KiB), so a script printing in a loop can't freeze Velvet.
+- `velvet-cli code` and `velvet-cli show` mask auth tokens, passwords, API
+  keys and client secrets unless `--reveal` is given.
+- `velvet-cli --data-file` with a copy of `app_data.json` no longer edits the
+  real data: a data file with another name keeps its workspaces in
+  `<name>.workspaces/`.
+- A failure while packaging for the Microsoft Store no longer stops a
+  release's website downloads from updating.
+
 ## 0.12.1
 
 ### Improved
