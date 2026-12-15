@@ -681,30 +681,47 @@ impl<'de> Deserialize<'de> for KeyValue {
 pub fn params_from_url(existing: &[KeyValue], from_url: Vec<(String, String)>) -> Vec<KeyValue> {
     let enabled: Vec<&KeyValue> = existing.iter().filter(|r| r.enabled).collect();
     let mut used = vec![false; enabled.len()];
-    let mut descriptions: Vec<Option<String>> = from_url
+    // A row matches a URL key as it is, or as the URL writes it: a key
+    // `a=b` is `a%3Db` there (see `build_url_with_rows`).
+    let same_key =
+        |row: &KeyValue, key: &str| row.key == key || escape_query_text(&row.key, true) == key;
+    let mut matched: Vec<Option<usize>> = from_url
         .iter()
         .map(|(key, _)| {
-            let i = (0..enabled.len()).find(|&i| !used[i] && enabled[i].key == *key)?;
+            let i = (0..enabled.len()).find(|&i| !used[i] && same_key(enabled[i], key))?;
             used[i] = true;
-            Some(enabled[i].description.clone())
+            Some(i)
         })
         .collect();
+    let by_key: Vec<bool> = matched.iter().map(Option::is_some).collect();
     if from_url.len() == enabled.len() {
-        for (i, description) in descriptions.iter_mut().enumerate() {
-            if description.is_none() && !used[i] {
+        for (i, slot) in matched.iter_mut().enumerate() {
+            if slot.is_none() && !used[i] {
                 used[i] = true;
-                *description = Some(enabled[i].description.clone());
+                *slot = Some(i);
             }
         }
     }
     let mut out: Vec<KeyValue> = from_url
         .into_iter()
-        .zip(descriptions)
-        .map(|((key, value), description)| KeyValue {
-            key,
-            value,
-            enabled: true,
-            description: description.unwrap_or_default(),
+        .zip(matched.into_iter().zip(by_key))
+        .map(|((key, value), (slot, by_key))| {
+            let row = slot.map(|i| enabled[i]);
+            // A row whose text the URL only holds escaped keeps its plain
+            // text, so editing the URL doesn't turn `a & b` into `a %26 b`.
+            let (key, value) = match row {
+                Some(row) if by_key && escape_query_text(&row.value, false) == value => {
+                    (row.key.clone(), row.value.clone())
+                }
+                Some(row) if by_key => (row.key.clone(), value),
+                _ => (key, value),
+            };
+            KeyValue {
+                key,
+                value,
+                enabled: true,
+                description: row.map(|r| r.description.clone()).unwrap_or_default(),
+            }
         })
         .collect();
     for (i, row) in existing.iter().enumerate() {
@@ -1604,6 +1621,19 @@ mod tests {
             .map(|(k, v)| (super::percent_decode(&k), super::percent_decode(&v)))
             .collect();
         assert_eq!(decoded, pairs);
+    }
+
+    #[test]
+    fn editing_the_url_keeps_escaped_rows_plain() {
+        let rows: Vec<super::KeyValue> = vec![("q", "tom & jerry").into(), ("a=b", "x#y").into()];
+        let url = super::build_url_with_rows("https://x/y", &super::enabled_pairs(&rows));
+        let edited = url.replace("/y", "/z");
+        let back = super::params_from_url(&rows, super::split_url(&edited).1);
+        assert_eq!(back, rows);
+        // A value changed in the URL takes the URL's text.
+        let back =
+            super::params_from_url(&rows, super::split_url("https://x/z?q=new&a%3Db=x%23y").1);
+        assert_eq!(back, vec![("q", "new"), ("a=b", "x#y")]);
     }
 
     #[test]
