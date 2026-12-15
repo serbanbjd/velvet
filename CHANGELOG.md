@@ -3,6 +3,15 @@
 What changed in each Velvet release. Downloads for every version are on the
 [releases page](https://github.com/serbanbjd/velvet/releases).
 
+## 0.12.3
+
+### Fixed
+
+- Velvet no longer opens off screen, showing only a taskbar button, after it
+  was closed while minimized on Windows. A saved window position that isn't
+  on a connected monitor is ignored, which also repairs installs that already
+  have one.
+
 ## 0.12.2
 
 ### Fixed
