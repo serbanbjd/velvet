@@ -416,6 +416,39 @@ pub struct WindowState {
     pub y: f64,
 }
 
+impl WindowState {
+    /// Smallest saved size worth restoring; anything smaller is a window
+    /// that was minimized or collapsed when it was saved.
+    pub const MIN_WIDTH: f64 = 400.0;
+    pub const MIN_HEIGHT: f64 = 300.0;
+
+    /// Whether this is a size and position a normal window can have.
+    /// Windows reports a minimized window at (-32000, -32000) with a zero
+    /// size; saving that left the window off screen on the next launch.
+    pub fn is_usable(&self) -> bool {
+        [self.width, self.height, self.x, self.y]
+            .iter()
+            .all(|v| v.is_finite())
+            && self.width >= Self::MIN_WIDTH
+            && self.height >= Self::MIN_HEIGHT
+            && self.x > -10_000.0
+            && self.y > -10_000.0
+    }
+
+    /// Whether enough of the window lies on one of `monitors` (each given
+    /// as x, y, width, height in logical pixels) for the user to grab it.
+    pub fn is_visible_on(&self, monitors: &[(f64, f64, f64, f64)]) -> bool {
+        const GRAB_WIDTH: f64 = 100.0;
+        const GRAB_HEIGHT: f64 = 40.0;
+        monitors.iter().any(|&(mx, my, mw, mh)| {
+            let w = (self.x + self.width).min(mx + mw) - self.x.max(mx);
+            let h = (self.y + self.height).min(my + mh) - self.y.max(my);
+            // The title bar (top of the window) must be on this monitor.
+            w >= GRAB_WIDTH && h >= GRAB_HEIGHT && self.y >= my - 1.0 && self.y < my + mh
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AppData {
     pub collections: Vec<CollectionItem>,
@@ -2138,5 +2171,73 @@ mod tests {
         )
         .unwrap();
         assert_eq!(old.content_type, "");
+    }
+
+    #[test]
+    fn minimized_window_state_is_not_restored() {
+        let minimized = WindowState {
+            width: 0.0,
+            height: 0.0,
+            x: -32000.0,
+            y: -32000.0,
+        };
+        assert!(!minimized.is_usable());
+        let tiny = WindowState {
+            width: 160.0,
+            height: 28.0,
+            x: 10.0,
+            y: 10.0,
+        };
+        assert!(!tiny.is_usable());
+        let normal = WindowState {
+            width: 1200.0,
+            height: 800.0,
+            x: 100.0,
+            y: 80.0,
+        };
+        assert!(normal.is_usable());
+        // A window on a monitor left of the primary one has negative x.
+        let left = WindowState {
+            width: 1200.0,
+            height: 800.0,
+            x: -1800.0,
+            y: 80.0,
+        };
+        assert!(left.is_usable());
+    }
+
+    #[test]
+    fn window_must_be_reachable_on_a_monitor() {
+        let monitors = [(0.0, 0.0, 1920.0, 1080.0), (-1920.0, 0.0, 1920.0, 1080.0)];
+        let on_left = WindowState {
+            width: 1200.0,
+            height: 800.0,
+            x: -1800.0,
+            y: 80.0,
+        };
+        assert!(on_left.is_visible_on(&monitors));
+        // The left monitor was unplugged.
+        assert!(!on_left.is_visible_on(&monitors[..1]));
+        let below = WindowState {
+            width: 1200.0,
+            height: 800.0,
+            x: 100.0,
+            y: 1500.0,
+        };
+        assert!(!below.is_visible_on(&monitors));
+        let title_above_screen = WindowState {
+            width: 1200.0,
+            height: 800.0,
+            x: 100.0,
+            y: -200.0,
+        };
+        assert!(!title_above_screen.is_visible_on(&monitors));
+        let mostly_off_right = WindowState {
+            width: 1200.0,
+            height: 800.0,
+            x: 1850.0,
+            y: 100.0,
+        };
+        assert!(!mostly_off_right.is_visible_on(&monitors[..1]));
     }
 }
