@@ -281,15 +281,33 @@ fn App() -> Element {
         let window = dioxus::desktop::window();
         let current_state = app_data.read().window_state.clone();
 
+        // A saved state from a minimized window, or one on a monitor
+        // that is no longer connected, would open the window off screen.
+        let monitors: Vec<(f64, f64, f64, f64)> = window
+            .available_monitors()
+            .map(|m| {
+                let scale = m.scale_factor();
+                let pos = m.position().to_logical::<f64>(scale);
+                let size = m.size().to_logical::<f64>(scale);
+                (pos.x, pos.y, size.width, size.height)
+            })
+            .collect();
+        let current_state = current_state.filter(|state| {
+            state.is_usable() && (monitors.is_empty() || state.is_visible_on(&monitors))
+        });
+
         if let Some(state) = current_state {
             window.set_inner_size(dioxus::desktop::LogicalSize::new(state.width, state.height));
             window.set_outer_position(dioxus::desktop::LogicalPosition::new(state.x, state.y));
         } else if let Some(monitor) = window.current_monitor() {
-            let size = monitor.size();
-            let width = size.width as f64 * 0.8;
-            let height = size.height as f64 * 0.8;
-            let x = (size.width as f64 - width) / 2.0;
-            let y = (size.height as f64 - height) / 2.0;
+            // Centred on the monitor, in logical pixels like the saved state.
+            let scale = monitor.scale_factor();
+            let size = monitor.size().to_logical::<f64>(scale);
+            let origin = monitor.position().to_logical::<f64>(scale);
+            let width = size.width * 0.8;
+            let height = size.height * 0.8;
+            let x = origin.x + (size.width - width) / 2.0;
+            let y = origin.y + (size.height - height) / 2.0;
             window.set_inner_size(dioxus::desktop::LogicalSize::new(width, height));
             window.set_outer_position(dioxus::desktop::LogicalPosition::new(x, y));
         }
@@ -406,7 +424,14 @@ fn App() -> Element {
             if window_events.get() != generation {
                 return;
             }
+            // Minimized windows report an off-screen position and no size.
+            if dioxus::desktop::window().is_minimized() {
+                return;
+            }
             let new_state = current_window_state();
+            if !new_state.is_usable() {
+                return;
+            }
             if app_data.peek().window_state.as_ref() != Some(&new_state) {
                 app_data.write().window_state = Some(new_state);
             }
