@@ -33,7 +33,7 @@ request.
 | `req.name`                 | The request's name.                                                   |
 | `req.method`               | `"GET"`, `"POST"`, ... Assign to change it.                           |
 | `req.url`                  | The URL, with `{{variables}}` not yet replaced. Assign to change it; its query becomes the params. |
-| `req.body`                 | The raw body text. Assign a string, or a map/array to send it as JSON. |
+| `req.body`                 | The raw body text. Assign a string, or a map/array to send it as JSON. A form URL-encoded body reads as `a=1&b=2`; assign that text or a map to set its fields. Multipart and file bodies read as `""` and can't be assigned (the script fails). |
 | `req.json()`               | The body parsed as JSON.                                              |
 | `req.headers`              | All headers as a map (lower-case names).                              |
 | `req.header(name)`         | One header's value (any case), or `()` when there is none.            |
@@ -101,7 +101,9 @@ functions).
 ## Limits
 
 Scripts can't read files, use the network or start programs. `eval` and `import` are
-off. A script may run at most 5,000,000 operations and 3 seconds; a pre-request script
+off. A script may run at most 5,000,000 operations and 3 seconds, and the scripts of one
+send keep at most 10,000 printed lines or 1 MiB of them (a longer line is cut at 64 KiB);
+past that, one line says the rest of the output was dropped. A pre-request script
 that fails stops the request from being sent, and the error is shown instead of a
 response.
 
