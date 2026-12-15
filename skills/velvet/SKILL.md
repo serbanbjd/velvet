@@ -89,7 +89,7 @@ Add `--json` to any command for machine-readable output. Errors go to stderr
 | Command | What it does |
 |---|---|
 | `list [Collection/Folder]` | Collection tree |
-| `show <path>` | A saved request as JSON |
+| `show <path> [--reveal]` | A saved request as JSON (auth token, password, API key and client secret as `***` unless `--reveal`) |
 | `collection create <name>` / `folder create <path>` | Make folders (parents included) |
 | `collection show / set / unset <name> ...` | Collection variables and auth |
 | `collection auth <name> --bearer T / --basic u:p / --api-key name=v [--api-key-in-query] / --none` | Auth its requests inherit |
@@ -105,7 +105,7 @@ Add `--json` to any command for machine-readable output. Errors go to stderr
 | `globals show / set / unset` | The workspace's global variables, which every request can use (anything else of the same name wins) |
 | `import <file-or-url> [--name]` | Import a spec as a new collection |
 | `import --curl '<curl command>' --name <path> [--force]` | Save a curl command (from docs or browser dev tools) as a request; `-` reads it from stdin |
-| `code <path> [--as curl\|fetch\|python\|rust] [--env NAME] [--var k=v] [--reveal]` | Print a saved request as code, with variables filled in (secret ones as `***` unless `--reveal`) |
+| `code <path> [--as curl\|fetch\|python\|rust] [--env NAME] [--var k=v] [--reveal]` | Print a saved request as code, with variables filled in (secret ones and auth secrets as `***` unless `--reveal`) |
 | `export <Collection[/Folder]> [-o FILE]` | Write a collection or folder as a Postman Collection v2.1 file (secret variables left empty) |
 
 Request flags (for `send` and `request add`): `-X METHOD`, `--url`,
@@ -120,7 +120,10 @@ Send flags (for `send` and `run`): `--env NAME`, `--var key=value`,
 `--save-response`, `--fail`, `--timeout SECONDS` (how long to wait for a
 connection or for more data; default the app's Network setting, 30 s; `0`
 waits forever). Global flags: `--json`, `--workspace NAME`,
-`--data-file PATH` (or `VELVET_DATA_FILE`).
+`--data-file PATH` (or `VELVET_DATA_FILE`). A data file not named
+`app_data.json` keeps its workspaces in `<name>.workspaces/` beside it, so a
+copy of `app_data.json` is safe to experiment on: it starts from the real data
+and its first save writes its own folder.
 
 ## Conventions
 
