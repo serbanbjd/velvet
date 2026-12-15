@@ -127,7 +127,7 @@ fn read_joined(data_file: &Path) -> anyhow::Result<serde_json::Value> {
     let text = std::fs::read_to_string(data_file)?;
     let mut value: serde_json::Value = serde_json::from_str(&text)?;
     if value.get("format").and_then(|f| f.as_u64()) == Some(SPLIT_FORMAT) {
-        join_workspaces(&mut value, &workspaces_dir(data_file))?;
+        join_workspaces(&mut value, &workspaces_dir_to_read(data_file))?;
     }
     Ok(value)
 }
@@ -162,11 +162,40 @@ fn unsaved_collections(value: &serde_json::Value) -> Vec<std::collections::BTree
         .collect()
 }
 
+/// The folder of `data_file`'s workspace files: `workspaces/` next to
+/// `app_data.json`, and `<name>.workspaces/` next to any other data file,
+/// so a copy of `app_data.json` (`velvet-cli --data-file scratch.json`)
+/// never writes into the real workspaces.
 fn workspaces_dir(data_file: &Path) -> PathBuf {
-    data_file
+    let parent = data_file.parent().unwrap_or(Path::new("."));
+    let name = data_file.file_name().and_then(|n| n.to_str());
+    match name {
+        None | Some(DATA_FILE_NAME) => parent.join(WORKSPACES_DIR_NAME),
+        Some(name) => {
+            let stem = name.strip_suffix(".json").unwrap_or(name);
+            parent.join(format!("{stem}.{WORKSPACES_DIR_NAME}"))
+        }
+    }
+}
+
+/// Where to read `data_file`'s workspace files from. A data file other than
+/// `app_data.json` that has no folder of its own yet is a copy (or was
+/// written before each data file had its own folder): it reads the shared
+/// `workspaces/` folder, and its first save writes its own.
+fn workspaces_dir_to_read(data_file: &Path) -> PathBuf {
+    let own = workspaces_dir(data_file);
+    if own.is_dir() {
+        return own;
+    }
+    let shared = data_file
         .parent()
         .unwrap_or(Path::new("."))
-        .join(WORKSPACES_DIR_NAME)
+        .join(WORKSPACES_DIR_NAME);
+    if shared.is_dir() {
+        shared
+    } else {
+        own
+    }
 }
 
 /// The file of workspace `id`, which must be a plain name: it comes from a
@@ -730,6 +759,29 @@ mod tests {
         assert!(w2.contains("Prod") && !w2.contains("\"id\""));
 
         assert_eq!(read_data_file(&file).unwrap(), data);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_copy_of_the_data_file_never_writes_the_real_workspaces() {
+        let dir = temp_dir("copy");
+        let real = dir.join(DATA_FILE_NAME);
+        let data = two_workspaces();
+        write_data_file(&real, &data).unwrap();
+
+        // A copy reads the real workspaces until it has its own...
+        let scratch = dir.join("scratch.json");
+        std::fs::copy(&real, &scratch).unwrap();
+        let mut copy = read_data_file(&scratch).unwrap();
+        assert_eq!(copy, data);
+
+        // ...and saves into a folder of its own.
+        copy.other_workspaces.clear();
+        copy.environments.clear();
+        write_data_file(&scratch, &copy).unwrap();
+        assert!(dir.join("scratch.workspaces").is_dir());
+        assert_eq!(read_data_file(&real).unwrap(), data);
+        assert_eq!(read_data_file(&scratch).unwrap(), copy);
         let _ = std::fs::remove_dir_all(dir);
     }
 

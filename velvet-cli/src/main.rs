@@ -42,7 +42,9 @@ struct Cli {
     /// Print machine-readable JSON instead of text
     #[arg(long, global = true)]
     json: bool,
-    /// Data file to use instead of the Velvet app's own
+    /// Data file to use instead of the Velvet app's own. One not named
+    /// app_data.json keeps its workspaces in <name>.workspaces/ beside it, so
+    /// a copy of app_data.json can be edited without touching the real data
     #[arg(long, global = true, env = "VELVET_DATA_FILE")]
     data_file: Option<PathBuf>,
     /// Workspace to use instead of the active one
@@ -58,8 +60,13 @@ enum Command {
     DataPath,
     /// Show the collection tree, or one folder of it
     List { path: Option<String> },
-    /// Print a saved request as JSON
-    Show { path: String },
+    /// Print a saved request as JSON (auth secrets masked unless --reveal)
+    Show {
+        path: String,
+        /// Print the request's auth token, password, API key and client secret as saved
+        #[arg(long)]
+        reveal: bool,
+    },
     /// Create a collection (a top-level folder), or keep one as a folder of files
     #[command(subcommand)]
     Collection(CollectionCommand),
@@ -165,7 +172,7 @@ enum Command {
         /// Extra variable, as key=value; wins over the environment
         #[arg(long = "var")]
         vars: Vec<String>,
-        /// Fill in secret variables too (otherwise they show as ***)
+        /// Fill in secret variables and auth secrets too (otherwise they show as ***)
         #[arg(long)]
         reveal: bool,
     },
@@ -517,10 +524,13 @@ fn run(cli: Cli) -> Result<i32> {
                 tree::print(items, 0)
             });
         }
-        Command::Show { path } => {
+        Command::Show { path, reveal } => {
             let ws = store.workspace(ws_name.as_deref())?;
-            let request = tree::get_request(ws.collections, &path)?;
-            say!("{}", serde_json::to_string_pretty(request)?);
+            let mut request = tree::get_request(ws.collections, &path)?.clone();
+            if !reveal {
+                request.auth = mask_auth(&request.auth);
+            }
+            say!("{}", serde_json::to_string_pretty(&request)?);
         }
         Command::Collection(CollectionCommand::Create { name }) => {
             create_folder(&mut store, ws_name.as_deref(), &name, out)?;
@@ -1049,6 +1059,7 @@ fn run(cli: Cli) -> Result<i32> {
                 scope.as_ref().map(mask_secrets)
             };
             let auth = tree::effective_auth(ws.collections, Some(&path), &request.auth);
+            let auth = if reveal { auth } else { mask_auth(&auth) };
             let code = engine::snippet::snippet(&request, &auth, scope.as_ref(), lang);
             emit(out, json!({ "language": lang.id(), "code": code }), || {
                 say!("{}", code.trim_end())
@@ -1564,6 +1575,23 @@ fn final_url(request: &RequestState, env: Option<&Environment>) -> Option<String
 }
 
 /// A copy of `env` with the value of every secret variable replaced by `***`.
+/// `auth` with its literal secrets (token, password, API key, client
+/// secret) shown as `***`. A `{{variable}}` stays, since it names the
+/// secret rather than holding it; secret variables are masked separately.
+fn mask_auth(auth: &AuthConfig) -> AuthConfig {
+    let mask = |value: &mut String| {
+        if !value.is_empty() && !value.contains("{{") {
+            *value = "***".to_string();
+        }
+    };
+    let mut auth = auth.clone();
+    mask(&mut auth.bearer_token);
+    mask(&mut auth.basic_password);
+    mask(&mut auth.cc_client_secret);
+    mask(&mut auth.api_key_value);
+    auth
+}
+
 fn mask_secrets(env: &Environment) -> Environment {
     let mut env = env.clone();
     for var in env.variables.iter_mut().filter(|v| v.secret) {
@@ -1873,6 +1901,27 @@ mod tests {
         assert_eq!(collections::item_name(&collection), "Shop");
         assert_eq!(count_requests(std::slice::from_ref(&collection)), 1);
         assert_eq!(environments[0].name, "Local");
+    }
+
+    #[test]
+    fn mask_auth_hides_literal_secrets_but_keeps_variables() {
+        let auth = AuthConfig {
+            auth_type: AuthType::Basic,
+            basic_username: "me".into(),
+            basic_password: "hunter2".into(),
+            bearer_token: "{{token}}".into(),
+            api_key_value: "key_live".into(),
+            cc_client_secret: "s3cret".into(),
+            ..AuthConfig::default()
+        };
+        let masked = mask_auth(&auth);
+        assert_eq!(masked.basic_username, "me");
+        assert_eq!(masked.basic_password, "***");
+        assert_eq!(masked.bearer_token, "{{token}}");
+        assert_eq!(masked.api_key_value, "***");
+        assert_eq!(masked.cc_client_secret, "***");
+        let json = serde_json::to_string(&masked).unwrap();
+        assert!(!json.contains("hunter2") && !json.contains("key_live"));
     }
 
     fn auth_of(argv: &[&str]) -> Result<AuthConfig> {
