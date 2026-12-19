@@ -1,5 +1,11 @@
-# velvet
-A Dioxus app that helps you make HTTP requests.
+# Velvet
+
+A fast, open-source API client (in the spirit of Postman, Insomnia and Bruno),
+written in Rust with [Dioxus](https://dioxuslabs.com). Download it from
+[http-velvet.dev](https://http-velvet.dev).
+
+Found a bug or have an idea? [Open an issue](https://github.com/serbanbjd/velvet/issues/new/choose).
+Want to help? See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Desktop App
 
@@ -75,3 +81,8 @@ for example
 ```bash
 git tag v0.4.12 && git push origin v0.4.12
 ```
+
+## License
+
+Velvet is licensed under either of [Apache License 2.0](LICENSE-APACHE) or
+[MIT license](LICENSE-MIT), at your option.

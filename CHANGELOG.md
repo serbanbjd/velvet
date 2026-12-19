@@ -3,6 +3,14 @@
 What changed in each Velvet release. Downloads for every version are on the
 [releases page](https://github.com/serbanbjd/velvet/releases).
 
+## Unreleased
+
+### Changed
+
+- Velvet is open source, under MIT or Apache-2.0. The **Report a bug** item
+  in the gear menu now opens the public issue tracker, with bug report and
+  feature request forms.
+
 ## 0.12.3
 
 ### Fixed

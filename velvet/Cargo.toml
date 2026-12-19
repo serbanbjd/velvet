@@ -2,6 +2,8 @@
 name = "velvet"
 version = "0.12.3"
 edition = "2021"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/serbanbjd/velvet"
 
 [dependencies]
 velvet-core = { path = "../velvet-core" }
