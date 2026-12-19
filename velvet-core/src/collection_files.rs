@@ -94,7 +94,16 @@ pub fn is_placeholder(dir: &Path) -> bool {
 }
 
 fn set_status(dir: &Path, status: LinkStatus) {
-    links().entry(dir.to_path_buf()).or_default().status = status;
+    let mut links = links();
+    let link = links.entry(dir.to_path_buf()).or_default();
+    // Logged when a folder starts failing (or fails differently), not on
+    // every 2-second re-read of a folder that keeps failing.
+    if let LinkStatus::Error(e) = &status {
+        if link.status != status {
+            crate::diagnostics::record("A collection folder couldn't be read or written", e);
+        }
+    }
+    link.status = status;
 }
 
 fn record(dir: &Path, files: Files) {

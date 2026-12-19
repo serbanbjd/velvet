@@ -440,6 +440,9 @@
   .hidden {
     display: none;
   }
+  .inline {
+    display: inline;
+  }
   .inline-flex {
     display: inline-flex;
   }
@@ -556,6 +559,9 @@
   }
   .max-h-\[85vh\] {
     max-height: 85vh;
+  }
+  .max-h-\[calc\(100vh-4\.5rem\)\] {
+    max-height: calc(100vh - 4.5rem);
   }
   .max-h-full {
     max-height: 100%;

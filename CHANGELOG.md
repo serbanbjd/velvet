@@ -10,6 +10,12 @@ What changed in each Velvet release. Downloads for every version are on the
 - Velvet is open source, under MIT or Apache-2.0. The **Report a bug** item
   in the gear menu now opens the public issue tracker, with bug report and
   feature request forms.
+- **Report a bug** now opens the issue form with your Velvet version, your
+  system and the last lines of Velvet's new local error log filled in, for
+  you to check and edit before submitting. Crashes, failed saves and
+  collection folders that can't be read or written are written to
+  `velvet.log` in Velvet's data folder (**Show error log** in the gear
+  menu). Nothing is sent anywhere automatically.
 
 ## 0.12.3
 

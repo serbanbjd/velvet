@@ -13,6 +13,7 @@ pub mod control;
 pub mod cookies;
 pub mod crypto;
 pub mod curl;
+pub mod diagnostics;
 pub mod dotenv;
 pub mod environment_io;
 pub mod format;

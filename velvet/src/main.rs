@@ -152,6 +152,8 @@ fn focus_url_input(tab_id: usize) {
 }
 
 fn main() {
+    // Crashes go to the local error log (see engine::diagnostics).
+    crate::engine::diagnostics::install_panic_hook();
     // One Velvet at a time: two copies would overwrite each other's data.
     // If one is already running, bring it forward and stop here.
     #[cfg(any(unix, windows))]

@@ -6,7 +6,25 @@ use std::process::Command;
 /// Where "Contact us" emails go. Forwarded by Cloudflare Email Routing.
 pub const CONTACT_EMAIL: &str = "contact@velvetapp.dev";
 
-pub const ISSUES_URL: &str = "https://github.com/serbanbjd/velvet/issues/new";
+/// A new GitHub issue with the bug report form filled in: version, system,
+/// where Velvet came from and the last lines of the local error log. The
+/// user sees and edits all of it before submitting; nothing is sent first.
+pub fn bug_report_url() -> String {
+    use crate::engine::channel::Channel;
+    use crate::engine::diagnostics::{bug_report_url, os_name, recent, BugReport};
+    let source = match Channel::current() {
+        Channel::MicrosoftStore => Some("Microsoft Store"),
+        Channel::MacAppStore => None,
+        Channel::Direct if cfg!(debug_assertions) => Some("Built from source"),
+        Channel::Direct => Some("Website download"),
+    };
+    bug_report_url(&BugReport {
+        version: env!("VELVET_VERSION"),
+        os: os_name(),
+        source,
+        recent_errors: &recent(15),
+    })
+}
 
 /// The scripting reference (`docs/scripting.md`).
 pub const SCRIPTING_DOCS_URL: &str =

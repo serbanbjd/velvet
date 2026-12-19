@@ -512,7 +512,11 @@ pub fn load_app_data() -> AppData {
             crate::secrets::vault().open(&mut app_data);
             app_data
         }
-        Err(_) => {
+        Err(e) => {
+            crate::diagnostics::record(
+                "The data file couldn't be read and was set aside",
+                &format!("{e:#}"),
+            );
             set_aside(&path);
             AppData::default()
         }
@@ -584,7 +588,9 @@ fn trim_history(history: Option<&mut serde_json::Value>) {
 /// Saves to a path captured earlier, so a save queued before the data
 /// folder changed doesn't land in the new folder.
 pub fn save_app_data_to(path: &Path, data: &AppData) {
-    let _ = write_data_file(path, data);
+    if let Err(e) = write_data_file(path, data) {
+        crate::diagnostics::record("Saving failed", &format!("{e:#}"));
+    }
 }
 
 /// Writes `contents` to a sibling temp file, flushes it, then renames it over
