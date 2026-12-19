@@ -2,6 +2,8 @@
 name = "velvet-core"
 version = "0.12.3"
 edition = "2021"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/serbanbjd/velvet"
 description = "Velvet's engine, shared by the desktop app and velvet-cli"
 
 # No UI dependencies here (Dioxus, rfd): the CLI and plain `cargo test -p
