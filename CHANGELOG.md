@@ -5,7 +5,14 @@ What changed in each Velvet release. Downloads for every version are on the
 
 ## Unreleased
 
+### Changed
+
+- Velvet is open source, under MIT or Apache-2.0. The **Report a bug** item
+  in the gear menu now opens the public issue tracker, with bug report and
+  feature request forms.
+
 ### Fixed
+
 - Pasting or importing a curl command whose URL starts with a variable
   (`curl '{{base_url}}/users'`) no longer turns it into
   `http://{{base_url}}/users`, which could not be sent.

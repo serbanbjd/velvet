@@ -1,0 +1,20 @@
+name: Feature request
+description: Suggest something Velvet should do
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+      description: The workflow or problem, not only the solution. "When I import from Postman, I want ..." helps a lot.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like Velvet to do?
+  - type: textarea
+    id: elsewhere
+    attributes:
+      label: How do other tools handle it?
+      description: Postman, Insomnia, Bruno, curl, ... if you know.
