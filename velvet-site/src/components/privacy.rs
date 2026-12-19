@@ -3,7 +3,7 @@ use dioxus::prelude::*;
 use super::{CONTACT_EMAIL, REPO_URL};
 
 /// When the policy below last changed. Update it with the text.
-pub const PRIVACY_UPDATED: &str = "December 10, 2026";
+pub const PRIVACY_UPDATED: &str = "December 19, 2026";
 
 /// The privacy policy at `/privacy/`. App stores link to it, so keep it true
 /// to what the app does: no accounts, no telemetry, requests go only where
@@ -41,6 +41,12 @@ pub fn Privacy() -> Element {
                         "Collections, environments and variables (including any secrets you put in them), request history "
                         "(with the responses you received), scripts and settings. They are saved as files in Velvet's data folder or in "
                         "the folders you choose. Deleting them, or uninstalling Velvet, removes them. Response headers and cookies are kept in memory only. We never receive any of it."
+                    }
+                    p {
+                        "Velvet also keeps a small error log (velvet.log, in its data folder) with the time and text of errors you might "
+                        "otherwise not see, such as a crash or a failed save. It is never sent anywhere. Report a bug in the app opens a "
+                        "GitHub issue form with your Velvet version, your operating system and the last lines of that log filled in; "
+                        "you can read, edit or delete them, and nothing is posted unless you submit the issue yourself."
                     }
                 }
                 Section { title: "This website",

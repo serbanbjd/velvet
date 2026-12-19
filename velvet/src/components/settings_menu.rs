@@ -5,7 +5,7 @@ use crate::components::network_settings::NetworkSettingsModal;
 use crate::components::secrets_status::SecretsStatus;
 use crate::engine::models::{AppData, ColorScheme};
 use crate::icons::*;
-use crate::links::{contact_mailto, open_external, ISSUES_URL};
+use crate::links::{bug_report_url, contact_mailto, open_external};
 use crate::theme;
 use dioxus::prelude::*;
 use std::path::PathBuf;
@@ -57,7 +57,7 @@ pub fn SettingsMenu() -> Element {
                     class: "fixed inset-0 z-40",
                     onclick: move |_| is_open.set(false),
                 }
-                div { class: "absolute right-0 top-full mt-2 w-80 z-50 {theme::MENU}",
+                div { class: "absolute right-0 top-full mt-2 w-80 z-50 max-h-[calc(100vh-4.5rem)] overflow-y-auto {theme::MENU}",
                     if let Some(found) = update.read().clone() {
                         button {
                             class: "{theme::MENU_ITEM} bg-accent/10",
@@ -139,13 +139,28 @@ pub fn SettingsMenu() -> Element {
                         button {
                             class: theme::MENU_ITEM,
                             onclick: move |_| {
-                                open_external(ISSUES_URL);
+                                open_external(&bug_report_url());
                                 is_open.set(false);
                             },
                             Bug { size: 16, class: "text-slate-400" }
                             span { class: "flex-1 flex flex-col",
                                 span { class: "text-slate-100 font-medium", "Report a bug" }
-                                span { class: "text-xs text-slate-500", "Opens an issue on GitHub" }
+                                span { class: "text-xs text-slate-500", "Fills in your version and recent errors" }
+                            }
+                        }
+                        button {
+                            class: theme::MENU_ITEM,
+                            onclick: move |_| {
+                                if let Some(dir) = crate::engine::diagnostics::log_dir() {
+                                    let _ = std::fs::create_dir_all(&dir);
+                                    let _ = crate::engine::persistence::reveal_in_file_manager(&dir);
+                                }
+                                is_open.set(false);
+                            },
+                            FolderOpen { size: 16, class: "text-slate-400" }
+                            span { class: "flex-1 flex flex-col",
+                                span { class: "text-slate-100 font-medium", "Show error log" }
+                                span { class: "text-xs text-slate-500", "Errors and crashes, kept on this computer" }
                             }
                         }
                     }

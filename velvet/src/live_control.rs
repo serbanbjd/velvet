@@ -51,6 +51,10 @@ pub fn use_live_control(mut app_data: Signal<AppData>) -> LiveControl {
                     let _ = sender.send(event);
                 }) {
                     eprintln!("velvet: live control is off: {}", err);
+                    crate::engine::diagnostics::record(
+                        "velvet-cli live control is off",
+                        &err.to_string(),
+                    );
                     return;
                 }
                 spawn(async move {
