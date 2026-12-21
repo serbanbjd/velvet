@@ -345,8 +345,14 @@ fn AuthCodeFields(
         let Ok(settings) = settings.clone() else {
             return;
         };
-        let client = clients.read().for_url(&settings.token_url).clone();
         let key = settings.key();
+        let client = match clients.read().for_url(&settings.token_url) {
+            Ok(client) => client.clone(),
+            Err(reason) => {
+                LOGINS.write().insert(key, Login::Failed(reason));
+                return;
+            }
+        };
         let task = spawn_forever({
             let key = key.clone();
             async move {

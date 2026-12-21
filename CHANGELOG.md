@@ -19,6 +19,12 @@ What changed in each Velvet release. Downloads for every version are on the
   environment while the header changed, so edits went to the wrong one. A
   secret you revealed is hidden again when the page moves to another
   environment or folder, including after Delete and Duplicate.
+- If the Network settings can't be applied when Velvet starts (a certificate
+  file that was moved or isn't on this computer, a proxy URL that doesn't
+  parse), Velvet no longer falls back to sending everything directly,
+  around the proxy you configured. Requests, OAuth token requests, the
+  runner, WebSockets and the update check are refused with the reason, and
+  a banner with a shortcut to Network settings says so until it is fixed.
 
 ### Changed
 

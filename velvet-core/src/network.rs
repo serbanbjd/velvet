@@ -106,6 +106,9 @@ pub struct Clients {
     /// What the clients were built from, for a request whose own settings
     /// need a client of its own (see [`Clients::for_request`]).
     parts: Option<Arc<Parts>>,
+    /// Set when the settings could not be applied: why nothing is sent
+    /// (see [`Clients::refusing`]).
+    refusal: Option<String>,
 }
 
 /// Everything a client is built from, checked once.
@@ -252,20 +255,45 @@ impl Clients {
             default,
             by_certificate,
             parts: Some(Arc::new(parts)),
+            refusal: None,
         })
+    }
+
+    /// Clients that send nothing, for network settings that could not be
+    /// applied (`error` says why, as [`Clients::build`] reported it). Every
+    /// request is refused with that reason. Falling back to default clients
+    /// instead would send requests, credentials included, around the proxy
+    /// the settings ask for.
+    pub fn refusing(error: &str) -> Self {
+        Self {
+            refusal: Some(format!(
+                "The network settings could not be applied, so nothing was sent: {error}. \
+                 Fix them under Network in the settings menu."
+            )),
+            ..Default::default()
+        }
+    }
+
+    /// Why these clients send nothing, if they don't (see
+    /// [`Clients::refusing`]).
+    pub fn refusal(&self) -> Option<&str> {
+        self.refusal.as_deref()
     }
 
     /// The client to send a request to `url` with: the one with the first
     /// client certificate that matches it, or the default one.
-    pub fn for_url(&self, url: &str) -> &Client {
-        Url::parse(url)
+    pub fn for_url(&self, url: &str) -> Result<&Client, String> {
+        if let Some(reason) = &self.refusal {
+            return Err(reason.clone());
+        }
+        Ok(Url::parse(url)
             .ok()
             .and_then(|url| {
                 self.by_certificate
                     .iter()
                     .find(|(cert, _)| cert.matches(&url))
             })
-            .map_or(&self.default, |(_, client)| client)
+            .map_or(&self.default, |(_, client)| client))
     }
 
     /// The client for a request to `url` with its own `settings`: the
@@ -273,7 +301,7 @@ impl Clients {
     pub fn for_request(&self, url: &str, settings: &SendSettings) -> Result<Client, String> {
         let parts = match &self.parts {
             Some(parts) if *settings != SendSettings::default() => parts,
-            _ => return Ok(self.for_url(url).clone()),
+            _ => return self.for_url(url).cloned(),
         };
         let identity = parts.identity_for(url);
         let key = (*settings, identity);

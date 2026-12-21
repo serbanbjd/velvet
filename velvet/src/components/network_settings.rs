@@ -5,9 +5,15 @@ use crate::theme;
 use dioxus::prelude::*;
 
 /// Why the network settings could not be applied, when they could not. The
-/// app keeps sending with the last settings that worked.
+/// app keeps sending with the last settings that worked, or sends nothing
+/// when they were already wrong at launch (`Clients::refusal`).
 #[derive(Clone, Copy)]
 pub struct NetworkError(pub Signal<Option<String>>);
+
+/// Whether the Network settings dialog is open. Shared so the banner shown
+/// while requests are refused can open it.
+#[derive(Clone, Copy)]
+pub struct NetworkSettingsOpen(pub Signal<bool>);
 
 /// A newer Velvet, once the launch check finds one (see
 /// `engine::updates`).
@@ -21,6 +27,9 @@ pub struct UpdateAvailable(pub Signal<Option<crate::engine::updates::Update>>);
 pub fn NetworkSettingsModal(on_close: EventHandler<()>) -> Element {
     let mut app_data = use_context::<Signal<AppData>>();
     let error = use_context::<NetworkError>().0;
+    let clients = use_context::<Signal<crate::engine::network::Clients>>();
+    // Wrong since launch, so there are no earlier settings to send with.
+    let blocked = clients.read().refusal().is_some();
     let settings = app_data.read().network.clone();
     let mut edit = move |change: Box<dyn FnOnce(&mut NetworkSettings)>| {
         change(&mut app_data.write().network);
@@ -54,7 +63,11 @@ pub fn NetworkSettingsModal(on_close: EventHandler<()>) -> Element {
                     if let Some(message) = error.read().clone() {
                         div { class: "flex items-start gap-2 rounded-md border border-red-500/30 bg-red-500/10 px-3 py-2 text-sm text-red-300",
                             AlertCircle { size: 16, class: "mt-0.5 shrink-0" }
-                            span { "{message}. Requests use the settings from before this change." }
+                            if blocked {
+                                span { "{message}. Requests are not sent until this is fixed." }
+                            } else {
+                                span { "{message}. Requests use the settings from before this change." }
+                            }
                         }
                     }
 

@@ -223,22 +223,23 @@ fn App() -> Element {
     });
     use_context_provider(|| app_data);
 
-    // The HTTP clients follow the network settings. When the settings are
-    // wrong, the last clients that worked stay, and settings shows why.
+    // The HTTP clients follow the network settings. When an edit makes the
+    // settings wrong, the last clients that worked stay, and settings shows
+    // why. When they are already wrong at launch there are no such clients:
+    // nothing is sent until they are fixed (see `Clients::refusing`), since
+    // default clients would send around the configured proxy.
     let network = use_memo(move || app_data.read().network.clone());
     let mut clients = use_signal({
         let jar = cookie_jar.clone();
         move || {
-            velvet_core::network::Clients::build(&network.peek(), Some(jar.clone())).unwrap_or_else(
-                |_| {
-                    velvet_core::network::Clients::build(&Default::default(), Some(jar))
-                        .unwrap_or_default()
-                },
-            )
+            velvet_core::network::Clients::build(&network.peek(), Some(jar))
+                .unwrap_or_else(|e| velvet_core::network::Clients::refusing(&e))
         }
     });
     use_context_provider(|| clients);
     let mut network_error = use_context_provider(|| components::NetworkError(Signal::new(None)));
+    let mut network_open =
+        use_context_provider(|| components::NetworkSettingsOpen(Signal::new(false))).0;
     use_effect({
         let jar = cookie_jar.clone();
         move || match velvet_core::network::Clients::build(&network.read(), Some(jar.clone())) {
@@ -258,10 +259,14 @@ fn App() -> Element {
         {
             return;
         }
-        let client = clients
+        // No check while the network settings can't be applied.
+        let Ok(client) = clients
             .peek()
             .for_url(velvet_core::updates::LATEST_RELEASE_URL)
-            .clone();
+            .cloned()
+        else {
+            return;
+        };
         spawn(async move {
             if let Ok(found) = velvet_core::updates::check(&client, env!("VELVET_VERSION")).await {
                 update.0.set(found);
@@ -517,6 +522,9 @@ fn App() -> Element {
             .any(|t| t.id == ws.active_tab_id && t.request.is_websocket())
     };
     let data_theme = app_data.read().color_scheme.data_theme();
+    // Network settings that were already wrong at launch: nothing is sent.
+    let network_blocked = clients.read().refusal().is_some();
+    let network_problem = network_error.0.read().clone().unwrap_or_default();
 
     rsx! {
         Stylesheet { href: asset!("/assets/tailwind.css") }
@@ -543,6 +551,20 @@ fn App() -> Element {
             },
             div { class: "flex-1 flex flex-col min-w-0 bg-canvas",
                 TopBar {}
+                if network_blocked {
+                    div { class: "shrink-0 flex items-center gap-3 px-4 py-2 border-b border-red-500/30 bg-red-500/10 text-sm text-red-300 select-text",
+                        icons::AlertCircle { size: 16, class: "shrink-0" }
+                        span { class: "flex-1 min-w-0",
+                            span { class: "font-semibold", "Requests are not being sent. " }
+                            "The network settings could not be applied: {network_problem}."
+                        }
+                        button {
+                            class: "shrink-0 px-3 py-1 rounded-md border border-red-500/40 font-medium text-red-200 hover:bg-red-500/15 transition-colors",
+                            onclick: move |_| network_open.set(true),
+                            "Open Network settings"
+                        }
+                    }
+                }
                 if active_view == AppView::Collections {
                     TabList {
                         on_new_tab: move |_| {

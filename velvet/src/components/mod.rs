@@ -50,4 +50,4 @@ pub mod websocket_log;
 pub mod workbench;
 pub mod workspace_switcher;
 
-pub use network_settings::{NetworkError, UpdateAvailable};
+pub use network_settings::{NetworkError, NetworkSettingsOpen, UpdateAvailable};

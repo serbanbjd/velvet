@@ -23,7 +23,7 @@ pub fn SettingsMenu() -> Element {
     let mut is_open = use_signal(|| false);
     let mut conflict: Signal<Option<PathBuf>> = use_signal(|| None);
     let mut cookies_open = use_signal(|| false);
-    let mut network_open = use_signal(|| false);
+    let mut network_open = use_context::<crate::components::NetworkSettingsOpen>().0;
     let network_error = use_context::<crate::components::NetworkError>().0;
     let update = use_context::<crate::components::UpdateAvailable>().0;
     let check_for_updates = app_data.read().check_for_updates;
