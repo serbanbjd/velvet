@@ -14,6 +14,11 @@ What changed in each Velvet release. Downloads for every version are on the
   character. Saved requests that hold the old form are repaired when sent or
   opened. `velvet-cli request add --url` and `send --url` follow the same
   rule.
+- On the Environments page, clicking another environment now shows that
+  environment's variables. Before, the table stayed on the previous
+  environment while the header changed, so edits went to the wrong one. A
+  secret you revealed is hidden again when the page moves to another
+  environment or folder, including after Delete and Duplicate.
 
 ### Changed
 

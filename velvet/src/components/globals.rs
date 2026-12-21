@@ -10,6 +10,7 @@ use dioxus::prelude::*;
 pub fn Globals() -> Element {
     let app_data = use_context::<Signal<AppData>>();
     let total = app_data.read().globals.len();
+    let workspace_id = app_data.read().active_workspace_id.clone();
 
     rsx! {
         div { class: "flex-1 flex flex-col min-h-0 bg-canvas",
@@ -26,7 +27,7 @@ pub fn Globals() -> Element {
                         ", whatever its collection or environment. A collection's, folder's or environment's variable of the same name wins."
                     }
                 }
-                VariableTable { key: "globals", source: VarSource::Globals }
+                VariableTable { source: VarSource::Globals, identity: "globals-{workspace_id}" }
             }
             div { class: "h-11 shrink-0 flex items-center gap-6 px-8 border-t border-edge bg-panel text-xs",
                 div { class: "flex items-center gap-2",
