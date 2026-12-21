@@ -5,6 +5,16 @@ What changed in each Velvet release. Downloads for every version are on the
 
 ## Unreleased
 
+### Fixed
+
+- A URL typed or pasted with percent-escapes in its query, such as
+  `?q=a%20b` or `?filter%5Bstatus%5D=active`, is sent as written instead of
+  encoded a second time (`a%2520b`). The Params table now always shows the
+  decoded text (`a b`), and a `%` or `+` typed there is sent as that
+  character. Saved requests that hold the old form are repaired when sent or
+  opened. `velvet-cli request add --url` and `send --url` follow the same
+  rule.
+
 ### Changed
 
 - Velvet is open source, under MIT or Apache-2.0. The **Report a bug** item

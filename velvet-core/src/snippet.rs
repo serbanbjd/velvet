@@ -119,19 +119,20 @@ fn prepare(request: &RequestState, auth: &AuthConfig, scope: Option<&Environment
     // `query`).
     let (base, url_params) = split_url(&url);
     let base = fill(&base, scope);
+    let mut params = request.params.clone();
+    crate::models::decode_raw_rows(&mut params, &url_params);
     let url_params: Vec<(String, String)> = url_params
         .into_iter()
         .map(|(k, v)| (percent_decode(&k), percent_decode(&v)))
         .collect();
     // A row that is turned off isn't sent, even if the URL still has it.
-    let mut seen: Vec<String> = request
-        .params
+    let mut seen: Vec<String> = params
         .iter()
         .filter(|p| !p.enabled)
         .flat_map(|p| [percent_decode(&p.key), p.key.clone()])
         .collect();
     let mut query: Vec<(String, String)> = Vec::new();
-    for (key, value) in on_rows(&request.params) {
+    for (key, value) in on_rows(&params) {
         if key.is_empty() {
             continue;
         }

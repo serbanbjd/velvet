@@ -2,9 +2,9 @@
 //! saves for a request.
 
 use crate::engine::models::{
-    build_url_with_params, escape_query_text, rows, split_url, sync_path_params, ApiKeyLocation,
-    AuthConfig, AuthType, BodyType, HttpMethod, KeyValue, MultipartField, RequestBody,
-    RequestState,
+    build_url_with_params, escape_query_text, percent_decode, rows, split_url, sync_path_params,
+    ApiKeyLocation, AuthConfig, AuthType, BodyType, HttpMethod, KeyValue, MultipartField,
+    RequestBody, RequestState,
 };
 use anyhow::{anyhow, bail, Context, Result};
 use clap::Args;
@@ -105,10 +105,15 @@ impl RequestArgs {
         let mut request = RequestState::new(parse_method(&self.method)?);
         request.name = name.to_string();
 
-        let (base, mut params) = split_url(self.url.trim());
-        // The URL's own pairs are in URL form already; a `--query` value is
-        // plain text, so what would split the query (`&`, `#`) is escaped.
-        let mut url_pairs = params.clone();
+        // The URL's own pairs are in URL form already and are kept as
+        // written; the params table holds them decoded. A `--query` value is
+        // plain text, so what the URL would read differently (`&`, `#`, `%`,
+        // `+`) is escaped there.
+        let (base, mut url_pairs) = split_url(self.url.trim());
+        let mut params: Vec<(String, String)> = url_pairs
+            .iter()
+            .map(|(k, v)| (percent_decode(k), percent_decode(v)))
+            .collect();
         for q in &self.query {
             let (k, v) = key_value(q, "--query")?;
             url_pairs.push((escape_query_text(&k, true), escape_query_text(&v, false)));
@@ -245,6 +250,22 @@ mod tests {
         let r = build(&["--url", "https://x/y", "-q", "q=tom & jerry=1"]).unwrap();
         assert_eq!(r.url, "https://x/y?q=tom %26 jerry=1");
         assert_eq!(r.params, vec![("q", "tom & jerry=1")]);
+    }
+
+    #[test]
+    fn an_encoded_url_query_is_kept_and_its_rows_are_plain() {
+        let r = build(&[
+            "--url",
+            "http://x/y?q=a%20b&filter%5Bs%5D=1",
+            "-q",
+            "pct=50%+1",
+        ])
+        .unwrap();
+        assert_eq!(r.url, "http://x/y?q=a%20b&filter%5Bs%5D=1&pct=50%25%2B1");
+        assert_eq!(
+            r.params,
+            vec![("q", "a b"), ("filter[s]", "1"), ("pct", "50%+1")]
+        );
     }
 
     #[test]
