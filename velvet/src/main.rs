@@ -6,6 +6,7 @@ use std::sync::atomic::Ordering;
 mod cli_install;
 mod collection_sync;
 mod components;
+mod folder_pages;
 // The engine lives in its own crate; `crate::engine::...` paths resolve here.
 use velvet_core as engine;
 mod icons;
@@ -410,6 +411,7 @@ fn App() -> Element {
         }
     });
     collection_sync::use_collection_sync(app_data, workspace);
+    folder_pages::use_folder_pages(app_data, workspace, runner);
 
     dioxus::desktop::use_muda_event_handler(move |event| {
         if event.id().0 == CLOSE_TAB_MENU_ID {
