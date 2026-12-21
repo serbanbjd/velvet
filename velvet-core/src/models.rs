@@ -706,27 +706,28 @@ impl<'de> Deserialize<'de> for KeyValue {
     }
 }
 
-/// The params table after the URL's query was edited to `from_url`: the
-/// enabled rows follow the URL, and turned-off rows stay where they were.
-/// A row keeps the description of the enabled row with the same key or,
-/// while a key is being edited (as many rows as before), of the row in the
-/// same place.
+/// The params table after the URL's query was edited to `from_url` (pairs
+/// in URL form, as [`split_url`] gives them): the enabled rows follow the
+/// URL, and turned-off rows stay where they were. The table holds plain
+/// text, so each pair is decoded: the URL's `q=a%20b` is the row `a b`,
+/// which sending encodes once. A row keeps the description of the enabled
+/// row with the same key or, while a key is being edited (as many rows as
+/// before), of the row in the same place.
 pub fn params_from_url(existing: &[KeyValue], from_url: Vec<(String, String)>) -> Vec<KeyValue> {
+    let from_url: Vec<(String, String)> = from_url
+        .into_iter()
+        .map(|(k, v)| (percent_decode(&k), percent_decode(&v)))
+        .collect();
     let enabled: Vec<&KeyValue> = existing.iter().filter(|r| r.enabled).collect();
     let mut used = vec![false; enabled.len()];
-    // A row matches a URL key as it is, or as the URL writes it: a key
-    // `a=b` is `a%3Db` there (see `build_url_with_rows`).
-    let same_key =
-        |row: &KeyValue, key: &str| row.key == key || escape_query_text(&row.key, true) == key;
     let mut matched: Vec<Option<usize>> = from_url
         .iter()
         .map(|(key, _)| {
-            let i = (0..enabled.len()).find(|&i| !used[i] && same_key(enabled[i], key))?;
+            let i = (0..enabled.len()).find(|&i| !used[i] && enabled[i].key == *key)?;
             used[i] = true;
             Some(i)
         })
         .collect();
-    let by_key: Vec<bool> = matched.iter().map(Option::is_some).collect();
     if from_url.len() == enabled.len() {
         for (i, slot) in matched.iter_mut().enumerate() {
             if slot.is_none() && !used[i] {
@@ -737,24 +738,14 @@ pub fn params_from_url(existing: &[KeyValue], from_url: Vec<(String, String)>) -
     }
     let mut out: Vec<KeyValue> = from_url
         .into_iter()
-        .zip(matched.into_iter().zip(by_key))
-        .map(|((key, value), (slot, by_key))| {
-            let row = slot.map(|i| enabled[i]);
-            // A row whose text the URL only holds escaped keeps its plain
-            // text, so editing the URL doesn't turn `a & b` into `a %26 b`.
-            let (key, value) = match row {
-                Some(row) if by_key && escape_query_text(&row.value, false) == value => {
-                    (row.key.clone(), row.value.clone())
-                }
-                Some(row) if by_key => (row.key.clone(), value),
-                _ => (key, value),
-            };
-            KeyValue {
-                key,
-                value,
-                enabled: true,
-                description: row.map(|r| r.description.clone()).unwrap_or_default(),
-            }
+        .zip(matched)
+        .map(|((key, value), slot)| KeyValue {
+            key,
+            value,
+            enabled: true,
+            description: slot
+                .map(|i| enabled[i].description.clone())
+                .unwrap_or_default(),
         })
         .collect();
     for (i, row) in existing.iter().enumerate() {
@@ -1350,6 +1341,7 @@ impl Workspace {
 //   - req.url is rebuilt from the base URL + the final merged params list.
 pub(crate) fn normalize_request_url_params(mut request: RequestState) -> RequestState {
     let (base, url_params) = split_url(&request.url);
+    decode_raw_rows(&mut request.params, &url_params);
 
     // Fill in empty req.params values and append URL-only keys. Keys match
     // decoded, like sending does: the table may hold `filter[s]` (a curl
@@ -1383,22 +1375,52 @@ pub(crate) fn normalize_request_url_params(mut request: RequestState) -> Request
     request
 }
 
-/// `text` from the params table, safe to put back in a URL's query: `&`
-/// and `#` (and `=` in a key) are escaped, so a decoded `a&b` stays one
-/// value. Other text is kept as it is, `+` and `%XX` included: the URL bar
-/// copies the URL's text back into the table, and sending treats a table
-/// `+` as a plus.
+/// `text` from the params table, which holds plain text, as a URL's query
+/// writes it: what would read back differently is escaped. That is `&` and
+/// `#` (and `=` in a key), which would split the query, `%`, which would
+/// start an escape, and `+`, which a query reads as a space. So
+/// [`percent_decode`] of the result is `text` again, and a `%20` or a `+`
+/// typed in the table is sent as those characters. Other text, spaces and
+/// `{{variables}}` included, is kept as it is.
 pub fn escape_query_text(text: &str, is_key: bool) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
         match c {
             '&' => out.push_str("%26"),
             '#' => out.push_str("%23"),
+            '%' => out.push_str("%25"),
+            '+' => out.push_str("%2B"),
             '=' if is_key => out.push_str("%3D"),
             c => out.push(c),
         }
     }
     out
+}
+
+/// Rows saved before the params table held plain text, made plain.
+///
+/// The URL bar used to copy the URL's raw text into the table (`q=a%20b`
+/// gave the row `a%20b`), and sending then encoded it a second time. Such a
+/// row is exactly a pair of the URL (`url_pairs`, in URL form) and holds a
+/// `%XX` escape; a plain row never is, since the URL writes its `%` as
+/// `%25`. Its escapes are decoded. A `+` stays a plus: that is what these
+/// rows have always sent.
+pub fn decode_raw_rows(params: &mut [KeyValue], url_pairs: &[(String, String)]) {
+    for row in params.iter_mut().filter(|r| r.enabled) {
+        let raw = url_pairs
+            .iter()
+            .any(|(k, v)| *k == row.key && *v == row.value && (has_escape(k) || has_escape(v)));
+        if raw {
+            row.key = decode_escapes(&row.key, false);
+            row.value = decode_escapes(&row.value, false);
+        }
+    }
+}
+
+fn has_escape(text: &str) -> bool {
+    text.as_bytes()
+        .windows(3)
+        .any(|w| w[0] == b'%' && w[1].is_ascii_hexdigit() && w[2].is_ascii_hexdigit())
 }
 
 /// Re-derives the path-param list from the `{name}` tokens currently in
@@ -1583,12 +1605,16 @@ pub fn split_url(url: &str) -> (String, Vec<(String, String)>) {
 /// `text` from a URL's query in plain form: `%XX` escapes decoded and
 /// `+` read as a space. A `%` that starts no escape is kept.
 pub fn percent_decode(text: &str) -> String {
+    decode_escapes(text, true)
+}
+
+fn decode_escapes(text: &str, plus_is_space: bool) -> String {
     let bytes = text.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
         match bytes[i] {
-            b'+' => out.push(b' '),
+            b'+' if plus_is_space => out.push(b' '),
             b'%' if i + 2 < bytes.len() => {
                 let hex = |b: u8| (b as char).to_digit(16);
                 match (hex(bytes[i + 1]), hex(bytes[i + 2])) {
@@ -2010,7 +2036,7 @@ mod tests {
     fn opening_an_imported_request_keeps_encoded_separators() {
         let req = crate::curl::parse_curl("curl 'https://x.dev/s?q=a%26b&k%2Bey=1'").unwrap();
         let opened = normalize_request_url_params(req);
-        assert_eq!(opened.url, "https://x.dev/s?q=a%26b&k+ey=1");
+        assert_eq!(opened.url, "https://x.dev/s?q=a%26b&k%2Bey=1");
         let (_, query) = crate::networking::url_and_query(&opened, None).unwrap();
         assert_eq!(
             query,
