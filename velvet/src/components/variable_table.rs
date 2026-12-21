@@ -37,7 +37,8 @@ fn row_id(key: &str) -> String {
 /// checkbox, name, initial and current value, description, secret toggle.
 ///
 /// `identity` names what `source` points at (an index alone is reused when
-/// an environment is deleted or duplicated). When it changes the table
+/// an environment is deleted or duplicated). It must not change when the
+/// environment or folder is only renamed. When it changes the table
 /// starts over, so revealed secrets and a half-typed name don't carry over
 /// to another environment or folder.
 #[component]
