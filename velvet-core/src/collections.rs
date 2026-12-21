@@ -408,7 +408,13 @@ impl FolderMark {
         // read again from disk): the one folder beside it with its name,
         // if it was the only one with that name before too. Otherwise a
         // namesake would take the place of a folder that was deleted.
+        // And only inside the same parent: when a list above it changed
+        // size, its parent's index may now be another folder's.
         let (_, parent) = self.path.split_last()?;
+        let above = parent.len();
+        if list_sizes(items, &self.path).get(..above) != self.sizes.get(..above) {
+            return None;
+        }
         let named = namesakes(items, parent, name);
         if self.namesakes != 1 || named.len() != 1 {
             return None;
@@ -1252,6 +1258,18 @@ mod tests {
         remove_item(&mut items, &[0]).unwrap();
         assert!(mark.follow(&items));
         assert_eq!(mark.path(), [1]);
+    }
+
+    #[test]
+    fn deleting_the_collection_does_not_move_the_mark_into_the_next_one() {
+        let mut items = vec![
+            folder("A", vec![]),
+            folder("B", vec![folder("Users", vec![req("b")])]),
+            folder("C", vec![folder("Users", vec![req("c")])]),
+        ];
+        let mut mark = FolderMark::at(&items, &[1, 0]).unwrap();
+        remove_item(&mut items, &[1]).unwrap();
+        assert!(!mark.follow(&items), "C's Users is another folder");
     }
 
     #[test]
