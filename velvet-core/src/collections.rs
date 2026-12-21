@@ -772,6 +772,16 @@ pub fn saved_form(request: &crate::models::RequestState) -> crate::models::Reque
     saved
 }
 
+/// The saved request as a tab remembers it ([`Tab::baseline`]): without
+/// its name and id, which the collection owns. Renaming a request in the
+/// sidebar is not a change made elsewhere.
+pub fn baseline_of(request: &crate::models::RequestState) -> Box<crate::models::RequestState> {
+    let mut saved = saved_form(request);
+    saved.id = String::new();
+    saved.name = String::new();
+    Box::new(saved)
+}
+
 /// `request` in the form two versions are compared in: as a tab opens it,
 /// and without its name and id, which the collection owns (renaming a
 /// request in the sidebar is not an edit of its tabs).
@@ -785,10 +795,10 @@ fn comparable(request: &crate::models::RequestState) -> crate::models::RequestSt
 /// What [`refresh_tabs`] does to one tab.
 enum TabRefresh {
     /// The tab and its saved request agree (again): remember that version.
-    InStep(Box<crate::models::RequestState>),
+    InStep,
     /// The saved request changed elsewhere and the tab has no edits of its
     /// own: show the new version.
-    Take(Box<crate::models::RequestState>),
+    Take,
 }
 
 fn saved_request<'a>(
@@ -804,30 +814,27 @@ fn saved_request<'a>(
 
 fn tab_refresh(items: &[CollectionItem], tab: &Tab) -> Option<TabRefresh> {
     let saved = saved_request(items, tab)?;
-    let saved_now = saved_form(saved);
-    if tab.baseline.as_deref() == Some(&saved_now) {
+    if tab.baseline == Some(baseline_of(saved)) {
         // Nothing changed elsewhere; the tab may hold edits.
         return None;
     }
     let shown = comparable(&tab.request);
     if shown == comparable(saved) {
-        return Some(TabRefresh::InStep(Box::new(saved_now)));
+        return Some(TabRefresh::InStep);
     }
     match &tab.baseline {
         // A tab from before baselines were kept: what it holds counts as
         // its own edits on top of the saved request as it is now.
-        None => Some(TabRefresh::InStep(Box::new(saved_now))),
-        Some(baseline) if shown == comparable(baseline) => {
-            Some(TabRefresh::Take(Box::new(saved_now)))
-        }
+        None => Some(TabRefresh::InStep),
+        Some(baseline) if shown == comparable(baseline) => Some(TabRefresh::Take),
         // Edited here and changed elsewhere: the person decides (see
         // `changed_elsewhere`).
         Some(_) => None,
     }
 }
 
-fn take_saved(tab: &mut Tab, saved: Box<crate::models::RequestState>) {
-    let mut request = crate::models::normalize_request_url_params((*saved).clone());
+fn take_saved(tab: &mut Tab, saved: &crate::models::RequestState) {
+    let mut request = crate::models::normalize_request_url_params(saved_form(saved));
     // What the tab shows of its last send stays.
     request.response = tab.request.response.take();
     request.ws_log = std::mem::take(&mut tab.request.ws_log);
@@ -835,7 +842,7 @@ fn take_saved(tab: &mut Tab, saved: Box<crate::models::RequestState>) {
     request.script_report = std::mem::take(&mut tab.request.script_report);
     request.is_loading = tab.request.is_loading;
     tab.request = request;
-    tab.baseline = Some(saved);
+    tab.baseline = Some(baseline_of(saved));
 }
 
 /// Whether [`refresh_tabs`] would change any of `tabs`.
@@ -853,10 +860,15 @@ pub fn tabs_need_refresh(items: &[CollectionItem], tabs: &[Tab]) -> bool {
 /// unasked.
 pub fn refresh_tabs(items: &[CollectionItem], tabs: &mut [Tab]) {
     for tab in tabs {
-        match tab_refresh(items, tab) {
-            Some(TabRefresh::InStep(saved)) => tab.baseline = Some(saved),
-            Some(TabRefresh::Take(saved)) => take_saved(tab, saved),
-            None => {}
+        let Some(refresh) = tab_refresh(items, tab) else {
+            continue;
+        };
+        let Some(saved) = saved_request(items, tab) else {
+            continue;
+        };
+        match refresh {
+            TabRefresh::InStep => tab.baseline = Some(baseline_of(saved)),
+            TabRefresh::Take => take_saved(tab, saved),
         }
     }
 }
@@ -866,7 +878,7 @@ pub fn refresh_tabs(items: &[CollectionItem], tabs: &mut [Tab]) {
 pub fn changed_elsewhere(items: &[CollectionItem], tab: &Tab) -> bool {
     match (saved_request(items, tab), &tab.baseline) {
         (Some(saved), Some(baseline)) => {
-            **baseline != saved_form(saved) && tab_refresh(items, tab).is_none()
+            *baseline != baseline_of(saved) && tab_refresh(items, tab).is_none()
         }
         _ => false,
     }
@@ -876,13 +888,13 @@ pub fn changed_elsewhere(items: &[CollectionItem], tab: &Tab) -> bool {
 /// edits for the saved version; otherwise the tab's version stays, to be
 /// saved over the other one.
 pub fn settle_tab(items: &[CollectionItem], tab: &mut Tab, reload: bool) {
-    let Some(saved) = saved_request(items, tab).map(saved_form) else {
+    let Some(saved) = saved_request(items, tab) else {
         return;
     };
     if reload {
-        take_saved(tab, Box::new(saved));
+        take_saved(tab, saved);
     } else {
-        tab.baseline = Some(Box::new(saved));
+        tab.baseline = Some(baseline_of(saved));
     }
 }
 
@@ -1482,6 +1494,15 @@ mod tests {
         ws.tabs[0].request.url = "https://mine/login".into();
         refresh_tabs(&items, &mut ws.tabs);
         assert!(!changed_elsewhere(&items, &ws.tabs[0]), "only local edits");
+
+        // Nor is a rename from the sidebar, which also renames the tab.
+        if let Some(CollectionItem::Request(name, request)) = item_at_mut(&mut items, &[0, 0]) {
+            *name = "Sign in".into();
+            request.name = "Sign in".into();
+        }
+        ws.tabs[0].request.name = "Sign in".into();
+        refresh_tabs(&items, &mut ws.tabs);
+        assert!(!changed_elsewhere(&items, &ws.tabs[0]), "a rename");
 
         set_saved_url(&mut items, &[0, 0], "https://new/login");
         refresh_tabs(&items, &mut ws.tabs);

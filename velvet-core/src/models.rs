@@ -1156,8 +1156,8 @@ pub struct Tab {
     /// it into `saved_id`.
     #[serde(default, rename = "collection_ref", skip_serializing)]
     pub legacy_ref: Option<(String, String)>,
-    /// The saved request as this tab last had it in hand (when it was
-    /// opened, saved or reloaded), so a change made to it elsewhere, by
+    /// The saved request, without its name and id, as this tab last had
+    /// it in hand (when it was opened, saved or reloaded), so a change made to it elsewhere, by
     /// velvet-cli or in the collection's folder, can be told from the
     /// tab's own edits (see [`crate::collections::refresh_tabs`]). `None`
     /// for a draft, and until first compared for a tab of older data.
@@ -1319,7 +1319,7 @@ impl Workspace {
 
         let baseline = saved_id
             .is_some()
-            .then(|| Box::new(crate::collections::saved_form(&request)));
+            .then(|| crate::collections::baseline_of(&request));
         let request = normalize_request_url_params(request);
         let id = self.next_tab_id;
         let mut tab = Tab::new(id, request, saved_id);
