@@ -241,6 +241,7 @@ async fn fetch_client_credentials_token(
 
     let mut token_request = clients
         .for_url(&creds.token_url)
+        .map_err(SendError::Token)?
         .post(&creds.token_url)
         .header(reqwest::header::ACCEPT, "application/json")
         .form(&creds.form_fields());
@@ -640,7 +641,10 @@ async fn apply_auth(
         AuthType::AuthorizationCode => {
             let settings = crate::oauth::AuthCodeSettings::resolve(auth, active_env)
                 .map_err(|e| SendError::Token(format!("OAuth 2.0 Authorization Code: {e}")))?;
-            let token = crate::oauth::access_token(clients.for_url(&settings.token_url), &settings)
+            let client = clients
+                .for_url(&settings.token_url)
+                .map_err(SendError::Token)?;
+            let token = crate::oauth::access_token(client, &settings)
                 .await
                 .map_err(|e| SendError::Token(format!("OAuth 2.0 Authorization Code: {e}")))?;
             builder.bearer_auth(token)
@@ -1230,6 +1234,39 @@ mod tests {
             ..Default::default()
         };
         Clients::build(&settings, None).unwrap()
+    }
+
+    #[tokio::test]
+    async fn settings_that_cannot_be_applied_send_nothing() {
+        // A "proxy" that must not be bypassed, and a CA file that is gone.
+        let target = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let settings = crate::network::NetworkSettings {
+            proxy: "http://127.0.0.1:9".into(),
+            ca_certificates: vec!["/nonexistent/velvet-test-ca.pem".into()],
+            ..Default::default()
+        };
+        let error = Clients::build(&settings, None).err().unwrap();
+        assert!(error.contains("could not read"), "{error}");
+        let clients = Clients::refusing(&error);
+
+        let mut req = RequestState::new(HttpMethod::GET);
+        req.url = format!("http://{}/secret", target.local_addr().unwrap());
+        req.auth.auth_type = AuthType::Bearer;
+        req.auth.bearer_token = "s3cret".into();
+        let err = send_request(&clients, req.clone(), None).await.unwrap_err();
+        let SendError::Network { message, .. } = err else {
+            panic!("expected a network error");
+        };
+        assert!(message.contains("velvet-test-ca.pem"), "{message}");
+        // The same with settings of the request's own, and for a token.
+        req.settings.follow_redirects = false;
+        assert!(send_request(&clients, req, None).await.is_err());
+        assert!(clients.for_url("http://127.0.0.1/token").is_err());
+
+        // Nothing connected to the target.
+        let accepted =
+            tokio::time::timeout(std::time::Duration::from_millis(200), target.accept()).await;
+        assert!(accepted.is_err(), "a request went out directly");
     }
 
     #[tokio::test]
