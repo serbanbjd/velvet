@@ -309,6 +309,37 @@ pub fn Workbench() -> Element {
             None => {}
         }
     });
+    // The URL bar and the body, GraphQL and WebSocket message editors hold
+    // their own text and only write it back to the tab. When the tab's
+    // request is replaced under them (a newer saved version is taken), put
+    // the new text in, or the next keystroke would write the old text back.
+    let mut shown_revisions = use_signal(std::collections::HashMap::<usize, u64>::new);
+    use_effect(move || {
+        let ws = workspace.read();
+        let Some(tab) = ws.tabs.iter().find(|t| t.id == ws.active_tab_id) else {
+            return;
+        };
+        if shown_revisions.peek().get(&tab.id).copied().unwrap_or(0) == tab.revision {
+            return;
+        }
+        shown_revisions.write().insert(tab.id, tab.revision);
+        let id = tab.id;
+        let request = &tab.request;
+        let texts = serde_json::json!([
+            [format!("url-input-{id}"), request.url],
+            [format!("raw-body-textarea-{id}"), request.body.raw_content],
+            [
+                format!("raw-body-textarea-text-{id}"),
+                request.body.raw_content
+            ],
+            [format!("graphql-query-{id}"), request.body.graphql_query],
+            [format!("graphql-vars-{id}"), request.body.graphql_variables],
+            [format!("ws-message-{id}"), request.websocket.message],
+        ]);
+        let _ = dioxus::document::eval(&format!(
+            "for (const [id, text] of {texts}) {{ const el = document.getElementById(id); if (el && el.value !== text) el.value = text; }}"
+        ));
+    });
     let HandledSends(mut handled_send_requests) = use_context::<HandledSends>();
     use_effect(move || {
         let requested = workspace.read().send_requests;

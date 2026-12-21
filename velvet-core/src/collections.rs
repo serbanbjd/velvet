@@ -843,6 +843,7 @@ fn take_saved(tab: &mut Tab, saved: &crate::models::RequestState) {
     request.is_loading = tab.request.is_loading;
     tab.request = request;
     tab.baseline = Some(baseline_of(saved));
+    tab.revision += 1;
 }
 
 /// Whether [`refresh_tabs`] would change any of `tabs`.
@@ -1473,6 +1474,7 @@ mod tests {
         assert!(tabs_need_refresh(&items, &ws.tabs));
         refresh_tabs(&items, &mut ws.tabs);
         assert_eq!(ws.tabs[0].request.url, "https://new/login");
+        assert_eq!(ws.tabs[0].revision, 1, "editors are told to show it");
         assert!(ws.tabs[0].request.response.is_some(), "the response stays");
         assert!(!changed_elsewhere(&items, &ws.tabs[0]));
         assert!(!tabs_need_refresh(&items, &ws.tabs));
@@ -1513,6 +1515,7 @@ mod tests {
         let mut reloaded = ws.tabs[0].clone();
         settle_tab(&items, &mut reloaded, true);
         assert_eq!(reloaded.request.url, "https://new/login");
+        assert_eq!(reloaded.revision, ws.tabs[0].revision + 1);
         assert!(!changed_elsewhere(&items, &reloaded));
 
         // Keeping this tab's version lets Save replace the other one.

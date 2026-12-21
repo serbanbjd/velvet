@@ -1163,6 +1163,11 @@ pub struct Tab {
     /// for a draft, and until first compared for a tab of older data.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub baseline: Option<Box<RequestState>>,
+    /// Counts the times the request was replaced from outside the tab (a
+    /// newer saved version taken, see [`crate::collections::refresh_tabs`]).
+    /// Editors that hold their own text watch it to show the new text.
+    #[serde(skip)]
+    pub revision: u64,
 }
 
 impl Tab {
@@ -1173,6 +1178,7 @@ impl Tab {
             saved_id,
             legacy_ref: None,
             baseline: None,
+            revision: 0,
         }
     }
 
