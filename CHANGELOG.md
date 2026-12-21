@@ -29,6 +29,12 @@ What changed in each Velvet release. Downloads for every version are on the
   Changes used to be written half a second after the last one, and nothing
   was written on the way out; now anything not yet saved, the window's
   position included, is saved before Velvet exits.
+- A collection's or folder's Variables, Auth & headers, Scripts or Docs
+  page, and the Runner, stay on the folder they were opened for when
+  another collection is deleted, duplicated or moved in the sidebar, or
+  changed by velvet-cli. Before, the page could jump to a neighbouring
+  collection and save your edits (tokens included) there. If the folder
+  itself is deleted, the page closes.
 
 ### Changed
 

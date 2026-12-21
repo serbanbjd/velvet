@@ -321,6 +321,169 @@ pub fn move_item(
     append_to_folder(items, &to_folder, item).ok_or(MoveError::InvalidPath)
 }
 
+/// A folder a page is showing, remembered so the page can keep showing it
+/// when the collections change around it.
+///
+/// Folders have no id of their own and pages address them by index path,
+/// which a delete, a duplicate, a move or a change from velvet-cli silently
+/// points at another folder. A mark holds the folder as it last was and
+/// how many items each list along its path had; [`FolderMark::follow`]
+/// finds it again from that.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FolderMark {
+    path: Vec<usize>,
+    folder: CollectionItem,
+    /// Length of the list each index of `path` is in, outermost first.
+    sizes: Vec<usize>,
+    /// How many folders identical to it the collections held, itself
+    /// included.
+    copies: usize,
+    /// How many folders beside it had its name, itself included.
+    namesakes: usize,
+}
+
+impl FolderMark {
+    /// Marks the folder at `path`, if there is one.
+    pub fn at(items: &[CollectionItem], path: &[usize]) -> Option<Self> {
+        let folder = item_at(items, path)?;
+        let (_, parent) = path.split_last()?;
+        matches!(folder, CollectionItem::Folder { .. }).then(|| {
+            let mut copies = Vec::new();
+            paths_of(items, folder, &mut Vec::new(), &mut copies);
+            Self {
+                path: path.to_vec(),
+                folder: folder.clone(),
+                sizes: list_sizes(items, path),
+                copies: copies.len(),
+                namesakes: namesakes(items, parent, item_name(folder)).len(),
+            }
+        })
+    }
+
+    /// Where the folder is.
+    pub fn path(&self) -> &[usize] {
+        &self.path
+    }
+
+    /// Finds the folder in the collections as they are now and remembers
+    /// it there. `false` when it is gone (deleted, or replaced by
+    /// something that can't be told to be it), which leaves the mark as it
+    /// was.
+    pub fn follow(&mut self, items: &[CollectionItem]) -> bool {
+        match self.find(items) {
+            Some(path) => {
+                *self = Self::at(items, &path).expect("find returns a folder's path");
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn find(&self, items: &[CollectionItem]) -> Option<Vec<usize>> {
+        let here =
+            item_at(items, &self.path).filter(|item| matches!(item, CollectionItem::Folder { .. }));
+        // Nothing was added or removed beside it or above it, so what is
+        // at its path is the folder itself: untouched, edited (by the page
+        // showing it, most often) or renamed.
+        let name = item_name(&self.folder);
+        let in_place = list_sizes(items, &self.path) == self.sizes;
+        if let Some(here) = here {
+            if in_place && (item_name(here) == name || same_but_name(here, &self.folder)) {
+                return Some(self.path.clone());
+            }
+        }
+        // Unchanged, somewhere else: items around it were deleted, added
+        // or moved. Of identical folders, the one nearest to where it was;
+        // but when one of them is gone it may be this one, and which can't
+        // be told, so the page closes rather than write into the other.
+        let mut same = Vec::new();
+        paths_of(items, &self.folder, &mut Vec::new(), &mut same);
+        if !same.is_empty() {
+            if same.len() < self.copies {
+                return None;
+            }
+            return same.into_iter().min_by_key(|p| distance(p, &self.path));
+        }
+        // Changed and shifted at once (a change from velvet-cli, a folder
+        // read again from disk): the one folder beside it with its name,
+        // if it was the only one with that name before too. Otherwise a
+        // namesake would take the place of a folder that was deleted.
+        // And only inside the same parent: when a list above it changed
+        // size, its parent's index may now be another folder's.
+        let (_, parent) = self.path.split_last()?;
+        let above = parent.len();
+        if list_sizes(items, &self.path).get(..above) != self.sizes.get(..above) {
+            return None;
+        }
+        let named = namesakes(items, parent, name);
+        if self.namesakes != 1 || named.len() != 1 {
+            return None;
+        }
+        let mut path = parent.to_vec();
+        path.push(named[0]);
+        Some(path)
+    }
+}
+
+/// Indexes of the folders named `name` in the folder at `parent`.
+fn namesakes(items: &[CollectionItem], parent: &[usize], name: &str) -> Vec<usize> {
+    folder_items(items, parent)
+        .unwrap_or_default()
+        .iter()
+        .enumerate()
+        .filter(|(_, item)| {
+            matches!(item, CollectionItem::Folder { .. }) && item_name(item) == name
+        })
+        .map(|(index, _)| index)
+        .collect()
+}
+
+/// How many items the list holding each index of `path` has.
+fn list_sizes(items: &[CollectionItem], path: &[usize]) -> Vec<usize> {
+    (0..path.len())
+        .map_while(|depth| folder_items(items, &path[..depth]).map(<[_]>::len))
+        .collect()
+}
+
+fn same_but_name(a: &CollectionItem, b: &CollectionItem) -> bool {
+    let mut renamed = b.clone();
+    if let (CollectionItem::Folder { name, .. }, CollectionItem::Folder { name: to, .. }) =
+        (&mut renamed, a)
+    {
+        name.clone_from(to);
+    }
+    renamed == *a
+}
+
+fn paths_of(
+    items: &[CollectionItem],
+    wanted: &CollectionItem,
+    prefix: &mut Vec<usize>,
+    found: &mut Vec<Vec<usize>>,
+) {
+    for (index, item) in items.iter().enumerate() {
+        let CollectionItem::Folder { items: inner, .. } = item else {
+            continue;
+        };
+        prefix.push(index);
+        if item == wanted {
+            found.push(prefix.clone());
+        } else {
+            paths_of(inner, wanted, prefix, found);
+        }
+        prefix.pop();
+    }
+}
+
+/// How far apart two index paths are: in another folder is further than
+/// any distance within one.
+fn distance(a: &[usize], b: &[usize]) -> (bool, usize) {
+    match (a.split_last(), b.split_last()) {
+        (Some((x, pa)), Some((y, pb))) if pa == pb => (false, x.abs_diff(*y)),
+        _ => (true, 0),
+    }
+}
+
 /// Where the item at index path `path` is after the item at `from` moved
 /// to `to` (what [`move_item_to`] returned), so a page showing a folder
 /// keeps showing it.
@@ -1005,6 +1168,139 @@ mod tests {
             }
             _ => unreachable!(),
         }
+    }
+
+    fn mark_name(mark: &FolderMark, items: &[CollectionItem]) -> String {
+        item_name(item_at(items, mark.path()).unwrap()).to_string()
+    }
+
+    fn set_bearer(items: &mut [CollectionItem], path: &[usize]) {
+        if let Some(CollectionItem::Folder { auth, .. }) = item_at_mut(items, path) {
+            auth.auth_type = crate::models::AuthType::Bearer;
+        }
+    }
+
+    #[test]
+    fn a_marked_folder_is_followed_through_delete_duplicate_and_move() {
+        let mut items = vec![
+            folder("A", vec![req("a")]),
+            folder("B", vec![req("b"), folder("Inner", vec![])]),
+            folder("C", vec![req("c")]),
+        ];
+        // As loaded: every saved request has its id.
+        ensure_ids(&mut items);
+        let mut mark = FolderMark::at(&items, &[1]).unwrap();
+        let mut inner = FolderMark::at(&items, &[1, 1]).unwrap();
+
+        // Duplicate A: the copy takes B's index.
+        duplicate_item(&mut items, &[0]).unwrap();
+        assert!(mark.follow(&items) && inner.follow(&items));
+        assert_eq!(mark.path(), [2]);
+        assert_eq!(inner.path(), [2, 1]);
+
+        // Delete A and its copy.
+        remove_item(&mut items, &[0]).unwrap();
+        remove_item(&mut items, &[0]).unwrap();
+        assert!(mark.follow(&items) && inner.follow(&items));
+        assert_eq!(mark_name(&mark, &items), "B");
+        assert_eq!(mark_name(&inner, &items), "Inner");
+
+        // The page's own edit, then a rename from the sidebar.
+        set_bearer(&mut items, &[0]);
+        assert!(mark.follow(&items));
+        assert_eq!(mark.path(), [0]);
+        assert!(inner.follow(&items));
+        if let CollectionItem::Folder { name, .. } = &mut items[0] {
+            *name = "Renamed".into();
+        }
+        assert!(mark.follow(&items));
+        assert_eq!(mark_name(&mark, &items), "Renamed");
+
+        // Moved into C by the Move dialog.
+        move_item(&mut items, &[0], &[1]).unwrap();
+        assert!(mark.follow(&items) && inner.follow(&items));
+        assert_eq!(mark_name(&mark, &items), "Renamed");
+        assert_eq!(mark_name(&inner, &items), "Inner");
+
+        // Deleted: the page has nothing to show, and must not show C.
+        let path = mark.path().to_vec();
+        remove_item(&mut items, &path).unwrap();
+        assert!(!mark.follow(&items));
+        assert!(!inner.follow(&items));
+    }
+
+    #[test]
+    fn deleting_a_marked_folder_does_not_move_the_mark_to_its_neighbour() {
+        let mut items = vec![
+            folder("A", vec![]),
+            folder("B", vec![]),
+            folder("C", vec![]),
+        ];
+        let mut mark = FolderMark::at(&items, &[1]).unwrap();
+        remove_item(&mut items, &[1]).unwrap();
+        assert!(!mark.follow(&items));
+    }
+
+    #[test]
+    fn an_edit_does_not_move_the_mark_to_an_identical_folder() {
+        let mut items = vec![folder("New Folder", vec![]), folder("New Folder", vec![])];
+        let mut mark = FolderMark::at(&items, &[0]).unwrap();
+        set_bearer(&mut items, &[0]);
+        assert!(mark.follow(&items));
+        assert_eq!(mark.path(), [0]);
+        // Of two identical folders, the nearer one after a delete.
+        let mut items = vec![
+            folder("X", vec![]),
+            folder("T", vec![]),
+            folder("T", vec![]),
+        ];
+        let mut mark = FolderMark::at(&items, &[2]).unwrap();
+        remove_item(&mut items, &[0]).unwrap();
+        assert!(mark.follow(&items));
+        assert_eq!(mark.path(), [1]);
+    }
+
+    #[test]
+    fn deleting_the_collection_does_not_move_the_mark_into_the_next_one() {
+        let mut items = vec![
+            folder("A", vec![]),
+            folder("B", vec![folder("Users", vec![req("b")])]),
+            folder("C", vec![folder("Users", vec![req("c")])]),
+        ];
+        let mut mark = FolderMark::at(&items, &[1, 0]).unwrap();
+        remove_item(&mut items, &[1]).unwrap();
+        assert!(!mark.follow(&items), "C's Users is another folder");
+    }
+
+    #[test]
+    fn deleting_a_marked_folder_does_not_move_the_mark_to_a_namesake() {
+        // New folders all start as "New Folder".
+        let y = folder("New Folder", vec![req("kept")]);
+        let mut items = vec![folder("A", vec![]), folder("New Folder", vec![]), y];
+        let mut mark = FolderMark::at(&items, &[1]).unwrap();
+        remove_item(&mut items, &[1]).unwrap();
+        assert!(
+            !mark.follow(&items),
+            "the page must not move to the namesake"
+        );
+
+        // The same when the two are identical: which one went can't be told.
+        let y = folder("New Folder", vec![]);
+        let mut items = vec![folder("A", vec![]), y.clone(), y];
+        let mut mark = FolderMark::at(&items, &[1]).unwrap();
+        remove_item(&mut items, &[1]).unwrap();
+        assert!(!mark.follow(&items));
+    }
+
+    #[test]
+    fn a_folder_changed_and_shifted_at_once_is_found_by_name() {
+        // What a velvet-cli change applied live can do in one step.
+        let mut items = vec![folder("A", vec![]), folder("B", vec![req("b")])];
+        let mut mark = FolderMark::at(&items, &[1]).unwrap();
+        remove_item(&mut items, &[0]).unwrap();
+        set_bearer(&mut items, &[0]);
+        assert!(mark.follow(&items));
+        assert_eq!(mark.path(), [0]);
     }
 
     #[test]
