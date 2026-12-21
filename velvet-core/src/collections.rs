@@ -765,6 +765,146 @@ fn clear_ids(item: &mut CollectionItem) {
     }
 }
 
+/// `request` as a collection keeps it: without what only a tab has (the
+/// response, a connection's messages, what the last send reported).
+pub fn saved_form(request: &crate::models::RequestState) -> crate::models::RequestState {
+    let mut saved = request.clone();
+    saved.response = None;
+    saved.ws_log = Default::default();
+    saved.capture_results = Vec::new();
+    saved.script_report = Default::default();
+    saved.is_loading = false;
+    saved.sent_at = None;
+    saved
+}
+
+/// The saved request as a tab remembers it ([`Tab::baseline`]): without
+/// its name and id, which the collection owns. Renaming a request in the
+/// sidebar is not a change made elsewhere.
+pub fn baseline_of(request: &crate::models::RequestState) -> Box<crate::models::RequestState> {
+    let mut saved = saved_form(request);
+    saved.id = String::new();
+    saved.name = String::new();
+    Box::new(saved)
+}
+
+/// `request` in the form two versions are compared in: as a tab opens it,
+/// and without its name and id, which the collection owns (renaming a
+/// request in the sidebar is not an edit of its tabs).
+fn comparable(request: &crate::models::RequestState) -> crate::models::RequestState {
+    let mut request = crate::models::normalize_request_url_params(saved_form(request));
+    request.id = String::new();
+    request.name = String::new();
+    request
+}
+
+/// What [`refresh_tabs`] does to one tab.
+enum TabRefresh {
+    /// The tab and its saved request agree (again): remember that version.
+    InStep,
+    /// The saved request changed elsewhere and the tab has no edits of its
+    /// own: show the new version.
+    Take,
+}
+
+fn saved_request<'a>(
+    items: &'a [CollectionItem],
+    tab: &Tab,
+) -> Option<&'a crate::models::RequestState> {
+    let path = find_request(items, tab.saved_id.as_deref()?)?;
+    match item_at(items, &path)? {
+        CollectionItem::Request(_, request) => Some(request),
+        CollectionItem::Folder { .. } => None,
+    }
+}
+
+fn tab_refresh(items: &[CollectionItem], tab: &Tab) -> Option<TabRefresh> {
+    let saved = saved_request(items, tab)?;
+    if tab.baseline == Some(baseline_of(saved)) {
+        // Nothing changed elsewhere; the tab may hold edits.
+        return None;
+    }
+    let shown = comparable(&tab.request);
+    if shown == comparable(saved) {
+        return Some(TabRefresh::InStep);
+    }
+    match &tab.baseline {
+        // A tab from before baselines were kept: what it holds counts as
+        // its own edits on top of the saved request as it is now.
+        None => Some(TabRefresh::InStep),
+        Some(baseline) if shown == comparable(baseline) => Some(TabRefresh::Take),
+        // Edited here and changed elsewhere: the person decides (see
+        // `changed_elsewhere`).
+        Some(_) => None,
+    }
+}
+
+fn take_saved(tab: &mut Tab, saved: &crate::models::RequestState) {
+    let mut request = crate::models::normalize_request_url_params(saved_form(saved));
+    // What the tab shows of its last send stays.
+    request.response = tab.request.response.take();
+    request.ws_log = std::mem::take(&mut tab.request.ws_log);
+    request.capture_results = std::mem::take(&mut tab.request.capture_results);
+    request.script_report = std::mem::take(&mut tab.request.script_report);
+    request.is_loading = tab.request.is_loading;
+    tab.request = request;
+    tab.baseline = Some(baseline_of(saved));
+    tab.revision += 1;
+}
+
+/// Whether [`refresh_tabs`] would change any of `tabs`.
+pub fn tabs_need_refresh(items: &[CollectionItem], tabs: &[Tab]) -> bool {
+    tabs.iter().any(|tab| tab_refresh(items, tab).is_some())
+}
+
+/// Brings open tabs up to date with their saved requests after the
+/// collections changed under them (a change from velvet-cli, a collection
+/// folder read again after `git pull`, another data folder's file).
+///
+/// A tab with no edits of its own takes the new version. A tab that was
+/// edited keeps its text, and [`changed_elsewhere`] is true for it until
+/// the person picks a version, so Save does not overwrite the newer one
+/// unasked.
+pub fn refresh_tabs(items: &[CollectionItem], tabs: &mut [Tab]) {
+    for tab in tabs {
+        let Some(refresh) = tab_refresh(items, tab) else {
+            continue;
+        };
+        let Some(saved) = saved_request(items, tab) else {
+            continue;
+        };
+        match refresh {
+            TabRefresh::InStep => tab.baseline = Some(baseline_of(saved)),
+            TabRefresh::Take => take_saved(tab, saved),
+        }
+    }
+}
+
+/// Whether the tab's saved request was changed elsewhere since the tab
+/// last had it in hand, while the tab holds edits of its own.
+pub fn changed_elsewhere(items: &[CollectionItem], tab: &Tab) -> bool {
+    match (saved_request(items, tab), &tab.baseline) {
+        (Some(saved), Some(baseline)) => {
+            *baseline != baseline_of(saved) && tab_refresh(items, tab).is_none()
+        }
+        _ => false,
+    }
+}
+
+/// Settles a tab that [`changed_elsewhere`]: `reload` drops the tab's
+/// edits for the saved version; otherwise the tab's version stays, to be
+/// saved over the other one.
+pub fn settle_tab(items: &[CollectionItem], tab: &mut Tab, reload: bool) {
+    let Some(saved) = saved_request(items, tab) else {
+        return;
+    };
+    if reload {
+        take_saved(tab, saved);
+    } else {
+        tab.baseline = Some(baseline_of(saved));
+    }
+}
+
 /// Detaches tabs whose saved request no longer exists: they stay open as
 /// drafts.
 pub fn detach_missing_tabs(items: &[CollectionItem], tabs: &mut [Tab]) {
@@ -1301,6 +1441,125 @@ mod tests {
         set_bearer(&mut items, &[0]);
         assert!(mark.follow(&items));
         assert_eq!(mark.path(), [0]);
+    }
+
+    fn set_saved_url(items: &mut [CollectionItem], path: &[usize], url: &str) {
+        if let Some(CollectionItem::Request(_, request)) = item_at_mut(items, path) {
+            request.url = url.into();
+        }
+    }
+
+    fn saved_url(items: &[CollectionItem], path: &[usize]) -> String {
+        match item_at(items, path) {
+            Some(CollectionItem::Request(_, request)) => request.url.clone(),
+            _ => unreachable!(),
+        }
+    }
+
+    /// A workspace with the request at `path` open in a tab.
+    fn opened(items: &[CollectionItem], path: &[usize]) -> crate::models::Workspace {
+        let Some(CollectionItem::Request(_, request)) = item_at(items, path) else {
+            unreachable!()
+        };
+        let mut workspace = crate::models::Workspace {
+            tabs: vec![],
+            active_tab_id: 0,
+            next_tab_id: 1,
+            active_view: Default::default(),
+            selected_env_index: None,
+            sidebar_width: 0.0,
+            response_height: 0.0,
+            save_requests: 0,
+            send_requests: 0,
+            selected_folder: None,
+            focus_variable: None,
+        };
+        workspace.add_tab(request.clone(), Some(request.id.clone()));
+        workspace
+    }
+
+    #[test]
+    fn an_unedited_tab_takes_a_request_changed_elsewhere() {
+        let mut items = tree();
+        ensure_ids(&mut items);
+        set_saved_url(&mut items, &[0, 0], "https://old/login?q=a%20b");
+        let mut ws = opened(&items, &[0, 0]);
+        assert!(!tabs_need_refresh(&items, &ws.tabs));
+        ws.tabs[0].request.response = Some(Default::default());
+
+        // velvet-cli, or a `git pull` of the collection's folder.
+        set_saved_url(&mut items, &[0, 0], "https://new/login");
+        assert!(tabs_need_refresh(&items, &ws.tabs));
+        refresh_tabs(&items, &mut ws.tabs);
+        assert_eq!(ws.tabs[0].request.url, "https://new/login");
+        assert_eq!(ws.tabs[0].revision, 1, "editors are told to show it");
+        assert!(ws.tabs[0].request.response.is_some(), "the response stays");
+        assert!(!changed_elsewhere(&items, &ws.tabs[0]));
+        assert!(!tabs_need_refresh(&items, &ws.tabs));
+
+        // A rename in the sidebar is not a change to the tab.
+        if let Some(CollectionItem::Request(name, _)) = item_at_mut(&mut items, &[0, 0]) {
+            *name = "Sign in".into();
+        }
+        refresh_tabs(&items, &mut ws.tabs);
+        assert!(!changed_elsewhere(&items, &ws.tabs[0]));
+    }
+
+    #[test]
+    fn an_edited_tab_keeps_its_text_and_is_marked_changed_elsewhere() {
+        let mut items = tree();
+        ensure_ids(&mut items);
+        set_saved_url(&mut items, &[0, 0], "https://old/login");
+        let mut ws = opened(&items, &[0, 0]);
+        ws.tabs[0].request.url = "https://mine/login".into();
+        refresh_tabs(&items, &mut ws.tabs);
+        assert!(!changed_elsewhere(&items, &ws.tabs[0]), "only local edits");
+
+        // Nor is a rename from the sidebar, which also renames the tab.
+        if let Some(CollectionItem::Request(name, request)) = item_at_mut(&mut items, &[0, 0]) {
+            *name = "Sign in".into();
+            request.name = "Sign in".into();
+        }
+        ws.tabs[0].request.name = "Sign in".into();
+        refresh_tabs(&items, &mut ws.tabs);
+        assert!(!changed_elsewhere(&items, &ws.tabs[0]), "a rename");
+
+        set_saved_url(&mut items, &[0, 0], "https://new/login");
+        refresh_tabs(&items, &mut ws.tabs);
+        assert_eq!(ws.tabs[0].request.url, "https://mine/login");
+        assert!(changed_elsewhere(&items, &ws.tabs[0]));
+
+        // Reload takes the other version.
+        let mut reloaded = ws.tabs[0].clone();
+        settle_tab(&items, &mut reloaded, true);
+        assert_eq!(reloaded.request.url, "https://new/login");
+        assert_eq!(reloaded.revision, ws.tabs[0].revision + 1);
+        assert!(!changed_elsewhere(&items, &reloaded));
+
+        // Keeping this tab's version lets Save replace the other one.
+        settle_tab(&items, &mut ws.tabs[0], false);
+        assert!(!changed_elsewhere(&items, &ws.tabs[0]));
+        assert_eq!(ws.tabs[0].request.url, "https://mine/login");
+        replace_request(&mut items, &[0, 0], ws.tabs[0].request.clone());
+        refresh_tabs(&items, &mut ws.tabs);
+        assert_eq!(saved_url(&items, &[0, 0]), "https://mine/login");
+        assert!(!changed_elsewhere(&items, &ws.tabs[0]));
+    }
+
+    #[test]
+    fn a_tab_saved_before_baselines_keeps_its_text() {
+        let mut items = tree();
+        ensure_ids(&mut items);
+        let mut ws = opened(&items, &[0, 0]);
+        ws.tabs[0].baseline = None;
+        ws.tabs[0].request.url = "https://mine/login".into();
+        refresh_tabs(&items, &mut ws.tabs);
+        assert_eq!(ws.tabs[0].request.url, "https://mine/login");
+        assert!(!changed_elsewhere(&items, &ws.tabs[0]));
+        // From here on a change elsewhere is noticed.
+        set_saved_url(&mut items, &[0, 0], "https://new/login");
+        refresh_tabs(&items, &mut ws.tabs);
+        assert!(changed_elsewhere(&items, &ws.tabs[0]));
     }
 
     #[test]

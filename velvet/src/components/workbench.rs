@@ -12,7 +12,7 @@ use crate::components::script_editor::ScriptEditor;
 use crate::components::url_bar::UrlBar;
 use crate::components::variable_popover::{go_to_variable, VarHover, VariablePopover};
 use crate::components::websocket_composer::WebSocketComposer;
-use crate::engine::collections::{find_request, replace_request};
+use crate::engine::collections::{changed_elsewhere, find_request, replace_request, settle_tab};
 use crate::engine::models::{
     enabled_pairs, AppData, AppView, AuthConfig, AuthType, BodyType, CollectionItem, KeyValue,
     RequestScripts, ResponseCapture, Tab, Workspace,
@@ -276,6 +276,18 @@ pub fn Workbench() -> Element {
                 (t.saved_id.clone(), request)
             })
         };
+        // Changed elsewhere since this tab was edited: the banner asks which
+        // version to keep, and nothing is overwritten before that.
+        let conflict = {
+            let ws = workspace.read();
+            ws.tabs
+                .iter()
+                .find(|t| t.id == ws.active_tab_id)
+                .is_some_and(|t| changed_elsewhere(&app_data.read().collections, t))
+        };
+        if conflict {
+            return;
+        }
         match saved {
             Some((Some(id), request)) => {
                 let mut data = app_data.write();
@@ -296,6 +308,37 @@ pub fn Workbench() -> Element {
             Some((None, _)) => is_save_open.set(true),
             None => {}
         }
+    });
+    // The URL bar and the body, GraphQL and WebSocket message editors hold
+    // their own text and only write it back to the tab. When the tab's
+    // request is replaced under them (a newer saved version is taken), put
+    // the new text in, or the next keystroke would write the old text back.
+    let mut shown_revisions = use_signal(std::collections::HashMap::<usize, u64>::new);
+    use_effect(move || {
+        let ws = workspace.read();
+        let Some(tab) = ws.tabs.iter().find(|t| t.id == ws.active_tab_id) else {
+            return;
+        };
+        if shown_revisions.peek().get(&tab.id).copied().unwrap_or(0) == tab.revision {
+            return;
+        }
+        shown_revisions.write().insert(tab.id, tab.revision);
+        let id = tab.id;
+        let request = &tab.request;
+        let texts = serde_json::json!([
+            [format!("url-input-{id}"), request.url],
+            [format!("raw-body-textarea-{id}"), request.body.raw_content],
+            [
+                format!("raw-body-textarea-text-{id}"),
+                request.body.raw_content
+            ],
+            [format!("graphql-query-{id}"), request.body.graphql_query],
+            [format!("graphql-vars-{id}"), request.body.graphql_variables],
+            [format!("ws-message-{id}"), request.websocket.message],
+        ]);
+        let _ = dioxus::document::eval(&format!(
+            "for (const [id, text] of {texts}) {{ const el = document.getElementById(id); if (el && el.value !== text) el.value = text; }}"
+        ));
     });
     let HandledSends(mut handled_send_requests) = use_context::<HandledSends>();
     use_effect(move || {
@@ -417,6 +460,11 @@ pub fn Workbench() -> Element {
     let has_body = tab.request.body.body_type != BodyType::None;
 
     let is_saved = tab.saved_id.is_some();
+    let is_changed_elsewhere = changed_elsewhere(&app_data.read().collections, &tab);
+    let settle = move |reload: bool| {
+        let data = app_data.read();
+        update_active(workspace, |t| settle_tab(&data.collections, t, reload));
+    };
 
     rsx! {
         div { class: "flex-1 flex flex-col min-h-0",
@@ -436,6 +484,27 @@ pub fn Workbench() -> Element {
                 on_cancel: cancel,
                 on_save: save,
                 on_copy_as: copy_as,
+            }
+
+            if is_changed_elsewhere {
+                div { class: "shrink-0 flex items-center gap-3 px-4 py-2 border-b border-amber-500/30 bg-amber-500/10 text-sm text-amber-200",
+                    crate::icons::AlertCircle { size: 16, class: "shrink-0 text-amber-400" }
+                    span { class: "flex-1 min-w-0",
+                        "This request was changed outside this tab (by velvet-cli or in its collection folder) while you were editing it. Saving is paused until you pick a version."
+                    }
+                    button {
+                        class: "shrink-0 px-3 py-1 rounded-md border border-amber-500/40 font-medium hover:bg-amber-500/15 transition-colors",
+                        title: "Drop this tab's edits and show the request as it is saved now",
+                        onclick: move |_| settle(true),
+                        "Load the new version"
+                    }
+                    button {
+                        class: "shrink-0 px-3 py-1 rounded-md border border-amber-500/40 font-medium hover:bg-amber-500/15 transition-colors",
+                        title: "Keep what this tab shows. Save then replaces the other version",
+                        onclick: move |_| settle(false),
+                        "Keep mine"
+                    }
+                }
             }
 
             if *is_save_open.read() {
