@@ -412,6 +412,22 @@ fn App() -> Element {
     });
     collection_sync::use_collection_sync(app_data, workspace);
     folder_pages::use_folder_pages(app_data, workspace, runner);
+    // When the collections change under open tabs (velvet-cli, a collection
+    // folder read again), tabs without edits of their own show the new
+    // version of their request; edited ones ask (see the workbench).
+    use_effect(move || {
+        let data = app_data.read();
+        let stale = crate::engine::collections::tabs_need_refresh(
+            &data.collections,
+            &workspace.peek().tabs,
+        );
+        if stale {
+            crate::engine::collections::refresh_tabs(
+                &data.collections,
+                &mut workspace.write().tabs,
+            );
+        }
+    });
 
     dioxus::desktop::use_muda_event_handler(move |event| {
         if event.id().0 == CLOSE_TAB_MENU_ID {

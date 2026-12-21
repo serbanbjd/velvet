@@ -1156,6 +1156,13 @@ pub struct Tab {
     /// it into `saved_id`.
     #[serde(default, rename = "collection_ref", skip_serializing)]
     pub legacy_ref: Option<(String, String)>,
+    /// The saved request as this tab last had it in hand (when it was
+    /// opened, saved or reloaded), so a change made to it elsewhere, by
+    /// velvet-cli or in the collection's folder, can be told from the
+    /// tab's own edits (see [`crate::collections::refresh_tabs`]). `None`
+    /// for a draft, and until first compared for a tab of older data.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub baseline: Option<Box<RequestState>>,
 }
 
 impl Tab {
@@ -1165,6 +1172,7 @@ impl Tab {
             request,
             saved_id,
             legacy_ref: None,
+            baseline: None,
         }
     }
 
@@ -1309,9 +1317,14 @@ impl Workspace {
             return;
         }
 
+        let baseline = saved_id
+            .is_some()
+            .then(|| Box::new(crate::collections::saved_form(&request)));
         let request = normalize_request_url_params(request);
         let id = self.next_tab_id;
-        self.tabs.push(Tab::new(id, request, saved_id));
+        let mut tab = Tab::new(id, request, saved_id);
+        tab.baseline = baseline;
+        self.tabs.push(tab);
         self.active_tab_id = id;
         self.next_tab_id += 1;
     }

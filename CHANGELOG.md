@@ -35,6 +35,11 @@ What changed in each Velvet release. Downloads for every version are on the
   changed by velvet-cli. Before, the page could jump to a neighbouring
   collection and save your edits (tokens included) there. If the folder
   itself is deleted, the page closes.
+- An open tab no longer keeps an old copy of a request that was changed by
+  velvet-cli or in its collection folder (a `git pull`, for example). A tab
+  you haven't edited shows the new version right away. A tab you have
+  edited keeps your text and asks whether to load the new version or keep
+  yours; until you choose, Save doesn't overwrite the newer one.
 
 ### Changed
 
