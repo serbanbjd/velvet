@@ -25,6 +25,10 @@ What changed in each Velvet release. Downloads for every version are on the
   around the proxy you configured. Requests, OAuth token requests, the
   runner, WebSockets and the update check are refused with the reason, and
   a banner with a shortcut to Network settings says so until it is fixed.
+- Quitting or closing Velvet right after an edit no longer loses that edit.
+  Changes used to be written half a second after the last one, and nothing
+  was written on the way out; now anything not yet saved, the window's
+  position included, is saved before Velvet exits.
 
 ### Changed
 

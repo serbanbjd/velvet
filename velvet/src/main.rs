@@ -200,6 +200,52 @@ fn current_window_state() -> WindowState {
     }
 }
 
+/// The newest save written, by its number among the queued saves, held
+/// while a save is being written.
+static SAVING: std::sync::Mutex<u64> = std::sync::Mutex::new(0);
+
+/// Writes what the debounced save has not written yet, on the spot, when
+/// the app is about to exit: an edit from the last half second, the open
+/// tabs and where the window is. Waits for a save already being written.
+fn save_before_exit(
+    app_data: Signal<AppData>,
+    workspace: Signal<Workspace>,
+    live_control: &live_control::LiveControl,
+    pending_saves: &std::cell::Cell<u64>,
+) {
+    let mut data = app_data.peek().clone();
+    // The effects that copy these into the data may not have run yet.
+    {
+        let ws = workspace.peek();
+        data.tabs = strip_responses(&ws.tabs);
+        data.active_tab_id = ws.active_tab_id;
+        data.next_tab_id = ws.next_tab_id;
+    }
+    // Minimized windows report an off-screen position and no size.
+    if !dioxus::desktop::window().is_minimized() {
+        let state = current_window_state();
+        if state.is_usable() {
+            data.window_state = Some(state);
+        }
+    }
+    let unchanged = data == *app_data.peek();
+    // Later than every queued save, so the ones still waiting don't run.
+    let queued = pending_saves.get();
+    let generation = queued + 1;
+    pending_saves.set(generation);
+    let mut written = SAVING.lock().unwrap_or_else(|e| e.into_inner());
+    if unchanged && *written >= queued {
+        return;
+    }
+    let Some(path) = get_app_data_file_path() else {
+        return;
+    };
+    if live_control.window_may_save() {
+        save_app_data_to(&path, &data);
+        *written = generation;
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum ResizingState {
     None,
@@ -413,9 +459,28 @@ fn App() -> Element {
     // or resize. Events arrive many times a second while dragging, so only
     // the last one in a quiet 300 ms window is saved.
     let window_events = use_hook(|| std::rc::Rc::new(std::cell::Cell::new(0u64)));
+    // Saves waiting out their 500 ms (see the save effect below).
+    let pending_saves = use_hook(|| std::rc::Rc::new(std::cell::Cell::new(0u64)));
+    let exit_saves = pending_saves.clone();
+    let exit_control = live_control.clone();
     dioxus::desktop::use_wry_event_handler(move |event, _| {
         use dioxus::desktop::tao::event::Event;
         use dioxus::desktop::WindowEvent;
+        // Quitting ends the process without running the tasks still
+        // waiting, so what they would have saved is saved here first.
+        // Closing the window asks first; the Quit menu item on macOS
+        // (`terminate:`) only ever gets as far as the loop ending.
+        if matches!(
+            event,
+            Event::LoopDestroyed
+                | Event::WindowEvent {
+                    event: WindowEvent::CloseRequested,
+                    ..
+                }
+        ) {
+            save_before_exit(app_data, workspace, &exit_control, &exit_saves);
+            return;
+        }
         let Event::WindowEvent {
             event: WindowEvent::Moved(_) | WindowEvent::Resized(_),
             ..
@@ -467,7 +532,6 @@ fn App() -> Element {
 
     // Save 500 ms after the last change: typing in the URL bar changes the
     // data on every keystroke, and only the newest pending save runs.
-    let pending_saves = use_hook(|| std::rc::Rc::new(std::cell::Cell::new(0u64)));
     use_effect(move || {
         let data = app_data.read().clone();
         // Resolve the path now: if the data folder changes in the meantime,
@@ -501,7 +565,6 @@ fn App() -> Element {
             // (an unlock prompt, a slow D-Bus call): keep it off the UI
             // thread. Saves queued behind a slow one can get the lock in any
             // order, so one older than the last written is dropped.
-            static SAVING: std::sync::Mutex<u64> = std::sync::Mutex::new(0);
             let _ = tokio::task::spawn_blocking(move || {
                 let mut written = SAVING.lock().unwrap_or_else(|e| e.into_inner());
                 if *written < generation {
