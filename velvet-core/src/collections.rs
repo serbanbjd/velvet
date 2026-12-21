@@ -335,16 +335,28 @@ pub struct FolderMark {
     folder: CollectionItem,
     /// Length of the list each index of `path` is in, outermost first.
     sizes: Vec<usize>,
+    /// How many folders identical to it the collections held, itself
+    /// included.
+    copies: usize,
+    /// How many folders beside it had its name, itself included.
+    namesakes: usize,
 }
 
 impl FolderMark {
     /// Marks the folder at `path`, if there is one.
     pub fn at(items: &[CollectionItem], path: &[usize]) -> Option<Self> {
         let folder = item_at(items, path)?;
-        matches!(folder, CollectionItem::Folder { .. }).then(|| Self {
-            path: path.to_vec(),
-            folder: folder.clone(),
-            sizes: list_sizes(items, path),
+        let (_, parent) = path.split_last()?;
+        matches!(folder, CollectionItem::Folder { .. }).then(|| {
+            let mut copies = Vec::new();
+            paths_of(items, folder, &mut Vec::new(), &mut copies);
+            Self {
+                path: path.to_vec(),
+                folder: folder.clone(),
+                sizes: list_sizes(items, path),
+                copies: copies.len(),
+                namesakes: namesakes(items, parent, item_name(folder)).len(),
+            }
         })
     }
 
@@ -370,12 +382,9 @@ impl FolderMark {
     fn find(&self, items: &[CollectionItem]) -> Option<Vec<usize>> {
         let here =
             item_at(items, &self.path).filter(|item| matches!(item, CollectionItem::Folder { .. }));
-        if here == Some(&self.folder) {
-            return Some(self.path.clone());
-        }
         // Nothing was added or removed beside it or above it, so what is
-        // at its path is the folder itself, edited (by the page showing
-        // it, most often) or renamed.
+        // at its path is the folder itself: untouched, edited (by the page
+        // showing it, most often) or renamed.
         let name = item_name(&self.folder);
         let in_place = list_sizes(items, &self.path) == self.sizes;
         if let Some(here) = here {
@@ -384,27 +393,43 @@ impl FolderMark {
             }
         }
         // Unchanged, somewhere else: items around it were deleted, added
-        // or moved. Of identical folders, the one nearest to where it was.
+        // or moved. Of identical folders, the one nearest to where it was;
+        // but when one of them is gone it may be this one, and which can't
+        // be told, so the page closes rather than write into the other.
         let mut same = Vec::new();
         paths_of(items, &self.folder, &mut Vec::new(), &mut same);
-        if let Some(path) = same.into_iter().min_by_key(|p| distance(p, &self.path)) {
-            return Some(path);
+        if !same.is_empty() {
+            if same.len() < self.copies {
+                return None;
+            }
+            return same.into_iter().min_by_key(|p| distance(p, &self.path));
         }
         // Changed and shifted at once (a change from velvet-cli, a folder
-        // read again from disk): the one folder beside it with its name.
+        // read again from disk): the one folder beside it with its name,
+        // if it was the only one with that name before too. Otherwise a
+        // namesake would take the place of a folder that was deleted.
         let (_, parent) = self.path.split_last()?;
-        let siblings = folder_items(items, parent)?;
-        let mut named = siblings.iter().enumerate().filter(|(_, item)| {
-            matches!(item, CollectionItem::Folder { .. }) && item_name(item) == name
-        });
-        let (index, _) = named.next()?;
-        if named.next().is_some() {
+        let named = namesakes(items, parent, name);
+        if self.namesakes != 1 || named.len() != 1 {
             return None;
         }
         let mut path = parent.to_vec();
-        path.push(index);
+        path.push(named[0]);
         Some(path)
     }
+}
+
+/// Indexes of the folders named `name` in the folder at `parent`.
+fn namesakes(items: &[CollectionItem], parent: &[usize], name: &str) -> Vec<usize> {
+    folder_items(items, parent)
+        .unwrap_or_default()
+        .iter()
+        .enumerate()
+        .filter(|(_, item)| {
+            matches!(item, CollectionItem::Folder { .. }) && item_name(item) == name
+        })
+        .map(|(index, _)| index)
+        .collect()
 }
 
 /// How many items the list holding each index of `path` has.
@@ -1227,6 +1252,26 @@ mod tests {
         remove_item(&mut items, &[0]).unwrap();
         assert!(mark.follow(&items));
         assert_eq!(mark.path(), [1]);
+    }
+
+    #[test]
+    fn deleting_a_marked_folder_does_not_move_the_mark_to_a_namesake() {
+        // New folders all start as "New Folder".
+        let y = folder("New Folder", vec![req("kept")]);
+        let mut items = vec![folder("A", vec![]), folder("New Folder", vec![]), y];
+        let mut mark = FolderMark::at(&items, &[1]).unwrap();
+        remove_item(&mut items, &[1]).unwrap();
+        assert!(
+            !mark.follow(&items),
+            "the page must not move to the namesake"
+        );
+
+        // The same when the two are identical: which one went can't be told.
+        let y = folder("New Folder", vec![]);
+        let mut items = vec![folder("A", vec![]), y.clone(), y];
+        let mut mark = FolderMark::at(&items, &[1]).unwrap();
+        remove_item(&mut items, &[1]).unwrap();
+        assert!(!mark.follow(&items));
     }
 
     #[test]
