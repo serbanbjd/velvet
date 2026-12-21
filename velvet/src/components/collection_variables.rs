@@ -89,7 +89,7 @@ pub fn CollectionVariables() -> Element {
                     }
                 }
 
-                VariableTable { source: VarSource::Collection(path.clone()), identity: "folder-{path:?}-{name}" }
+                VariableTable { source: VarSource::Collection(path.clone()), identity: "folder-{path:?}" }
 
                 if let Some(dir) = dotenv_dir {
                     div { class: "mt-4 flex items-start gap-2 rounded-lg border border-edge bg-panel px-4 py-3 text-sm text-slate-400",

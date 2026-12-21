@@ -48,6 +48,11 @@ pub fn EnvironmentManager() -> Element {
     let mut app_data = use_context::<Signal<AppData>>();
     let mut workspace = use_context::<Signal<Workspace>>();
     let mut status: Signal<Option<(bool, String)>> = use_signal(|| None);
+    // Bumped by Delete and Duplicate, which put another environment at an
+    // index the variables table may already show, so the table starts over
+    // (revealed secrets hidden again). Not the name: renaming must not
+    // reset the table.
+    let mut replaced = use_signal(|| 0u64);
 
     let selected_index = workspace.read().selected_env_index;
     let selected_env =
@@ -146,6 +151,7 @@ pub fn EnvironmentManager() -> Element {
                                 copy.is_active = false;
                                 data.environments.insert(idx + 1, copy);
                                 drop(data);
+                                replaced += 1;
                                 workspace.write().selected_env_index = Some(idx + 1);
                             },
                             CopyIcon { size: 16 }
@@ -162,6 +168,7 @@ pub fn EnvironmentManager() -> Element {
                                     Some(idx.saturating_sub(1))
                                 };
                                 drop(d);
+                                replaced += 1;
                                 workspace.write().selected_env_index = new_sel;
                             },
                             Trash2 { size: 16 }
@@ -170,7 +177,7 @@ pub fn EnvironmentManager() -> Element {
                     }
                 }
 
-                VariableTable { source: VarSource::Environment(idx), identity: "env-{idx}-{env_name}" }
+                VariableTable { source: VarSource::Environment(idx), identity: "env-{idx}-{replaced}" }
 
                 div { class: "mt-4 flex items-start gap-2 text-slate-500",
                     Info { size: 14, class: "mt-0.5 shrink-0" }
