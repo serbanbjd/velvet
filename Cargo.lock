@@ -6155,6 +6155,7 @@ version = "0.12.3"
 dependencies = [
  "base64",
  "dioxus",
+ "dioxus-ssr",
  "getrandom 0.4.2",
  "html-escape",
  "once_cell",

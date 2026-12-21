@@ -170,7 +170,7 @@ pub fn EnvironmentManager() -> Element {
                     }
                 }
 
-                VariableTable { key: "env-{idx}", source: VarSource::Environment(idx) }
+                VariableTable { source: VarSource::Environment(idx), identity: "env-{idx}-{env_name}" }
 
                 div { class: "mt-4 flex items-start gap-2 text-slate-500",
                     Info { size: 14, class: "mt-0.5 shrink-0" }
@@ -231,5 +231,78 @@ pub fn EnvironmentManager() -> Element {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::models::{AppView, EnvVariable, Environment, Tab};
+    use dioxus::dioxus_core::NoOpMutations;
+
+    fn env(name: &str, key: &str) -> Environment {
+        Environment {
+            name: name.into(),
+            variables: vec![EnvVariable::new(key.to_string(), "value")],
+            is_active: false,
+        }
+    }
+
+    #[component]
+    fn Page(environments: Vec<Environment>) -> Element {
+        use_context_provider(|| {
+            Signal::new(AppData {
+                environments,
+                ..Default::default()
+            })
+        });
+        use_context_provider(|| {
+            Signal::new(Workspace {
+                tabs: vec![Tab::blank(1)],
+                active_tab_id: 1,
+                next_tab_id: 2,
+                active_view: AppView::Environments,
+                selected_env_index: Some(0),
+                sidebar_width: 272.0,
+                response_height: 320.0,
+                save_requests: 0,
+                send_requests: 0,
+                selected_folder: None,
+                focus_variable: None,
+            })
+        });
+        rsx! { EnvironmentManager {} }
+    }
+
+    fn page(environments: Vec<Environment>) -> VirtualDom {
+        let mut dom = VirtualDom::new_with_props(Page, PageProps { environments });
+        dom.rebuild_in_place();
+        dom
+    }
+
+    fn render(dom: &mut VirtualDom) -> String {
+        dom.render_immediate(&mut NoOpMutations);
+        dioxus_ssr::render(dom)
+    }
+
+    #[test]
+    fn switching_environment_switches_the_variables_table() {
+        let mut dom = page(vec![
+            env("DevEnv", "dev_only_var"),
+            env("ProdEnv", "prod_only_var"),
+        ]);
+        let html = render(&mut dom);
+        assert!(html.contains("dev_only_var") && !html.contains("prod_only_var"));
+
+        // What a click on ProdEnv in the sidebar does.
+        dom.in_scope(ScopeId::APP, || {
+            consume_context::<Signal<Workspace>>()
+                .write()
+                .selected_env_index = Some(1);
+        });
+        let html = render(&mut dom);
+        assert!(html.contains("ProdEnv"), "{html}");
+        assert!(html.contains("prod_only_var"), "{html}");
+        assert!(!html.contains("dev_only_var"), "{html}");
     }
 }

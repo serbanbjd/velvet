@@ -20,5 +20,8 @@ once_cell = "1.21.3"
 html-escape = "0.2.13"
 pulldown-cmark = { version = "0.12", default-features = false, features = ["html"] }
 
+[dev-dependencies]
+dioxus-ssr = "0.7.9"
+
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 getrandom = { version = "0.4.2", features = ["wasm_js"] }

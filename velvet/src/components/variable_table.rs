@@ -35,11 +35,32 @@ fn row_id(key: &str) -> String {
 
 /// Editable table of an environment's or collection's variables: enabled
 /// checkbox, name, initial and current value, description, secret toggle.
-/// Give it a `key` per source so reveal state resets when switching.
+///
+/// `identity` names what `source` points at (an index alone is reused when
+/// an environment is deleted or duplicated). When it changes the table
+/// starts over, so revealed secrets and a half-typed name don't carry over
+/// to another environment or folder.
 #[component]
-pub fn VariableTable(source: VarSource) -> Element {
-    // Callers give each source its own `key`, so this is fixed per table.
-    let source = use_hook(|| CopyValue::new(source));
+pub fn VariableTable(source: VarSource, identity: String) -> Element {
+    // Dioxus only honours a `key` on the first node of a list body, so the
+    // table is keyed here and not by its callers, where a key on a nested
+    // node is dropped silently.
+    rsx! {
+        for id in [identity] {
+            VariableRows { key: "{id}", source: source.clone() }
+        }
+    }
+}
+
+#[component]
+fn VariableRows(source: VarSource) -> Element {
+    // Follows the prop: event handlers read it when they run, so an edit
+    // always goes to the source this render shows.
+    let mut current = use_hook(|| CopyValue::new(source.clone()));
+    if *current.peek() != source {
+        current.set(source);
+    }
+    let source = current;
     let app_data = use_context::<Signal<AppData>>();
     let mut workspace = use_context::<Signal<Workspace>>();
     let mut hide_values = use_signal(|| false);
