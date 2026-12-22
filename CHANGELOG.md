@@ -3,7 +3,7 @@
 What changed in each Velvet release. Downloads for every version are on the
 [releases page](https://github.com/serbanbjd/velvet/releases).
 
-## Unreleased
+## 0.12.4
 
 ### Fixed
 
