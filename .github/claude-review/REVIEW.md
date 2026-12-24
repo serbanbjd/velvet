@@ -1,7 +1,7 @@
 # Review focus for velvet
 
-The shared protocol (what counts as a finding, severity, reviewer and validator rules) is
-`lib/PROTOCOL.md` in `serbanbjd/claude-review`. This file adds what is specific to this
+The general protocol (what counts as a finding, severity, reviewer and validator rules) is
+[`lib/PROTOCOL.md`](lib/PROTOCOL.md). This file adds what is specific to this
 project, and wins where the two disagree.
 
 ## Not findings (project-specific)
