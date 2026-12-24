@@ -1,0 +1,23 @@
+{
+  "type": "object",
+  "properties": {
+    "summary": { "type": "string", "description": "One or two sentences: what was tested and the overall result. No praise." },
+    "checks": {
+      "type": "array",
+      "maxItems": 15,
+      "items": {
+        "type": "object",
+        "properties": {
+          "title": { "type": "string", "description": "What was checked, one short sentence" },
+          "kind": { "type": "string", "enum": ["changed", "smoke"], "description": "changed = behaviour this PR changes; smoke = existing behaviour that must still work" },
+          "result": { "type": "string", "enum": ["pass", "fail", "blocked"] },
+          "steps": { "type": "string", "description": "What you did, briefly (URL, clicks, input)" },
+          "observed": { "type": "string", "description": "What actually happened. For a fail: expected vs actual" },
+          "screenshot": { "type": "string", "description": "File name of a screenshot you saved, if any" }
+        },
+        "required": ["title", "kind", "result", "steps", "observed"]
+      }
+    }
+  },
+  "required": ["summary", "checks"]
+}

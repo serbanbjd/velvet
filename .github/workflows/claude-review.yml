@@ -1,6 +1,6 @@
 # Claude review: two-stage code review on every PR, plus an optional browser test of a
-# preview deploy (not used here: PRs get no web preview). Shared logic lives in serbanbjd/claude-review; this project's focus
-# is in .github/claude-review/REVIEW.md (and TESTING.md for the browser test).
+# preview deploy (not used here: PRs get no web preview). The jobs are in claude-review-run.yml and the protocol in
+# .github/claude-review/lib; this project's focus is in .github/claude-review/REVIEW.md (and TESTING.md for the browser test).
 #
 # Needs ONE repository secret: CLAUDE_CODE_OAUTH_TOKEN (`claude setup-token`) or
 # ANTHROPIC_API_KEY. Without either, the jobs skip with a notice.
@@ -16,7 +16,7 @@ concurrency:
 
 jobs:
   claude:
-    uses: serbanbjd/claude-review/.github/workflows/review.yml@main
+    uses: ./.github/workflows/claude-review-run.yml
     permissions:
       contents: read
       pull-requests: write
