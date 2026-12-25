@@ -53,6 +53,17 @@ What changed in each Velvet release. Downloads for every version are on the
   `velvet.log` in Velvet's data folder (**Show error log** in the gear
   menu). Nothing is sent anywhere automatically.
 
+### Fixed
+
+- Pasting or importing a curl command whose URL starts with a variable
+  (`curl '{{base_url}}/users'`) no longer turns it into
+  `http://{{base_url}}/users`, which could not be sent.
+- Scripts: assigning a map or array to `req.body` now also sets
+  `Content-Type: application/json` when the request has no Content-Type,
+  so servers read it as JSON.
+- Website: links to a page without the trailing slash (such as
+  `http-velvet.dev/privacy`) no longer redirect to an internal port.
+
 ## 0.12.3
 
 ### Fixed
