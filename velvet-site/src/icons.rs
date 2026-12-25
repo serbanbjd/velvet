@@ -191,3 +191,8 @@ pub fn Bug(props: IconProps) -> Element {
         ],
     )
 }
+
+#[component]
+pub fn Play(props: IconProps) -> Element {
+    stroke(props, &["M6 4v16l14-8z"])
+}
