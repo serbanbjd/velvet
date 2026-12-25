@@ -16,7 +16,8 @@ mod icons;
 
 use assets::asset;
 use components::{
-    BottomCta, Contact, Download, Features, Footer, Hero, Nav, Privacy, Showcase, PRIVACY_UPDATED,
+    BottomCta, Contact, Download, Features, Footer, Hero, Learn, Nav, Privacy, Showcase,
+    PRIVACY_UPDATED,
 };
 
 /// Where the site is served. Canonical, Open Graph and sitemap URLs must be absolute.
@@ -169,6 +170,7 @@ fn Page() -> Element {
                 Hero {}
                 Features {}
                 Showcase {}
+                Learn {}
                 Download {}
                 Contact {}
                 BottomCta {}
@@ -199,6 +201,7 @@ mod tests {
         for text in [
             "<h1",
             "id=\"features\"",
+            "id=\"learn\"",
             "id=\"download\"",
             "id=\"contact\"",
             "Velvet-macos-arm64.dmg",
