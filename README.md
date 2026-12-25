@@ -4,6 +4,9 @@ A fast, open-source API client (in the spirit of Postman, Insomnia and Bruno),
 written in Rust with [Dioxus](https://dioxuslabs.com). Download it from
 [http-velvet.dev](https://http-velvet.dev).
 
+New to Velvet? [Learn Velvet](https://shtenko.com/series/learn-velvet-a-tour-of-the-api-client-9c1c88e8) is a series of short, narrated
+explainers about its features.
+
 Found a bug or have an idea? [Open an issue](https://github.com/serbanbjd/velvet/issues/new/choose).
 Want to help? See [CONTRIBUTING.md](CONTRIBUTING.md).
 
