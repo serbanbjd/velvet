@@ -62,9 +62,12 @@ pub fn Learn() -> Element {
                 }
                 a {
                     href: SERIES_URL,
+                    target: "_blank",
+                    rel: "noopener",
                     class: "inline-flex shrink-0 items-center justify-center gap-2 border border-edge bg-raised/60 hover:bg-hover text-slate-200 font-medium px-6 py-3 rounded-lg transition-colors",
                     Play { size: 16 }
                     "Start the series"
+                    span { class: "sr-only", " (opens in a new tab)" }
                 }
             }
             ol { class: "mt-12 grid gap-5 sm:grid-cols-2 lg:grid-cols-4",
@@ -72,12 +75,15 @@ pub fn Learn() -> Element {
                     li {
                         a {
                             href: "{EXPLAINER_URL}/{id}",
+                            target: "_blank",
+                            rel: "noopener",
                             class: "group flex h-full flex-col rounded-2xl border border-edge bg-panel p-6 transition-colors hover:border-accent/50",
                             span { class: "font-mono text-sm text-accent-ink", "{index + 1}" }
                             h3 { class: "mt-3 text-base font-semibold text-white", "{title}" }
                             p { class: "mt-2 flex-1 text-sm leading-relaxed text-slate-400", "{body}" }
                             span { class: "mt-5 inline-flex items-center gap-2 text-sm font-medium text-accent-ink group-hover:text-white transition-colors",
                                 "Listen"
+                                span { class: "sr-only", " (opens in a new tab)" }
                                 ArrowRight { size: 14 }
                             }
                         }
