@@ -439,6 +439,9 @@ fn workspace_secrets(
     }
     for tab in tabs {
         auth_secrets(&mut tab.request.auth, f);
+        if let Some(baseline) = &mut tab.baseline {
+            auth_secrets(&mut baseline.auth, f);
+        }
     }
 }
 
@@ -648,6 +651,46 @@ mod tests {
         let mut loaded: AppData = serde_json::from_str(&json).unwrap();
         let next = Vault::new(Box::new(Shared(store.clone())));
         assert_eq!(next.open(&mut loaded), 0);
+        assert_eq!(loaded, original);
+    }
+
+    #[test]
+    fn a_tab_opened_from_a_saved_request_round_trips_like_the_request() {
+        let mut original = data();
+        let CollectionItem::Folder { items, .. } = &original.collections[0] else {
+            unreachable!()
+        };
+        let CollectionItem::Request(_, saved) = &items[0] else {
+            unreachable!()
+        };
+        let saved = saved.clone();
+        original.tabs[0].baseline = Some(crate::collections::baseline_of(&saved));
+        // An inactive workspace is written to its own file.
+        original
+            .other_workspaces
+            .push(crate::models::WorkspaceEntry {
+                id: "w2".into(),
+                name: "Other".into(),
+                collections: vec![],
+                environments: vec![],
+                globals: vec![],
+                history: vec![],
+                tabs: original.tabs.clone(),
+                active_tab_id: 1,
+                next_tab_id: 2,
+                selected_env_index: None,
+            });
+
+        let store = Arc::new(MemoryStore::default());
+        let sealed = Vault::new(Box::new(Shared(store.clone()))).seal(&original);
+        assert!(!serde_json::to_string(&sealed).unwrap().contains("tok-123"));
+        for tab in [&sealed.tabs[0], &sealed.other_workspaces[0].tabs[0]] {
+            let baseline = tab.baseline.as_ref().unwrap();
+            assert_eq!(baseline.auth.bearer_token, tab.request.auth.bearer_token);
+        }
+
+        let mut loaded = sealed;
+        assert_eq!(Vault::new(Box::new(Shared(store))).open(&mut loaded), 0);
         assert_eq!(loaded, original);
     }
 

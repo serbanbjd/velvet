@@ -259,6 +259,14 @@ impl Clients {
         })
     }
 
+    /// The clients for settings that just came with loaded data (at launch,
+    /// or from another data folder), or ones that send nothing when those
+    /// settings can't be applied: there are no earlier clients of theirs to
+    /// go on with.
+    pub fn build_or_refuse(settings: &NetworkSettings, cookies: Option<Arc<CookieJar>>) -> Self {
+        Self::build(settings, cookies).unwrap_or_else(|e| Self::refusing(&e))
+    }
+
     /// Clients that send nothing, for network settings that could not be
     /// applied (`error` says why, as [`Clients::build`] reported it). Every
     /// request is refused with that reason. Falling back to default clients
