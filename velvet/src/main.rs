@@ -272,16 +272,14 @@ fn App() -> Element {
 
     // The HTTP clients follow the network settings. When an edit makes the
     // settings wrong, the last clients that worked stay, and settings shows
-    // why. When they are already wrong at launch there are no such clients:
-    // nothing is sent until they are fixed (see `Clients::refusing`), since
-    // default clients would send around the configured proxy.
+    // why. When they are already wrong at launch, or in a data folder just
+    // opened (see `DataFolderConflict`), there are no such clients: nothing is
+    // sent until they are fixed (see `Clients::refusing`), since other clients
+    // would send around the configured proxy.
     let network = use_memo(move || app_data.read().network.clone());
     let mut clients = use_signal({
         let jar = cookie_jar.clone();
-        move || {
-            velvet_core::network::Clients::build(&network.peek(), Some(jar))
-                .unwrap_or_else(|e| velvet_core::network::Clients::refusing(&e))
-        }
+        move || velvet_core::network::Clients::build_or_refuse(&network.peek(), Some(jar))
     });
     use_context_provider(|| clients);
     let mut network_error = use_context_provider(|| components::NetworkError(Signal::new(None)));
@@ -603,7 +601,7 @@ fn App() -> Element {
             .any(|t| t.id == ws.active_tab_id && t.request.is_websocket())
     };
     let data_theme = app_data.read().color_scheme.data_theme();
-    // Network settings that were already wrong at launch: nothing is sent.
+    // Network settings that were already wrong when loaded: nothing is sent.
     let network_blocked = clients.read().refusal().is_some();
     let network_problem = network_error.0.read().clone().unwrap_or_default();
 

@@ -6,7 +6,7 @@ use dioxus::prelude::*;
 
 /// Why the network settings could not be applied, when they could not. The
 /// app keeps sending with the last settings that worked, or sends nothing
-/// when they were already wrong at launch (`Clients::refusal`).
+/// when they were already wrong when loaded (`Clients::refusal`).
 #[derive(Clone, Copy)]
 pub struct NetworkError(pub Signal<Option<String>>);
 
@@ -28,7 +28,7 @@ pub fn NetworkSettingsModal(on_close: EventHandler<()>) -> Element {
     let mut app_data = use_context::<Signal<AppData>>();
     let error = use_context::<NetworkError>().0;
     let clients = use_context::<Signal<crate::engine::network::Clients>>();
-    // Wrong since launch, so there are no earlier settings to send with.
+    // Wrong since they were loaded, so there are no earlier settings to send with.
     let blocked = clients.read().refusal().is_some();
     let settings = app_data.read().network.clone();
     let mut edit = move |change: Box<dyn FnOnce(&mut NetworkSettings)>| {
