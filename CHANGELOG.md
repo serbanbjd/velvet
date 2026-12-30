@@ -7,8 +7,19 @@ What changed in each Velvet release. Downloads for every version are on the
 
 ### Security
 
-- Two security fixes. Updating is recommended for everyone on 0.12.4. The
-  details are added here once the release is out.
+- In 0.12.4, opening a saved request that has its own token, password, client
+  secret or API key also wrote that value in plain text to Velvet's data
+  folder, even with "Secrets in your keychain" on. It is now kept in the
+  keychain like the rest, and 0.12.5 cleans the workspace files when it saves.
+  The copies in the `backups` folder are not cleaned, and the first launch of
+  0.12.5 can add one more. After opening 0.12.5 once, delete the files in
+  `backups` (settings menu, Data folder, Open), or replace the tokens. If
+  your data folder is synced or shared, replace the tokens.
+- Opening another data folder ("Use the data there") whose network settings
+  can't be applied, such as a certificate file that isn't on this computer,
+  no longer sends requests with the previous folder's settings, which could
+  go around the proxy. Nothing is sent, and a banner says why, until the
+  settings are fixed.
 
 ## 0.12.4
 
