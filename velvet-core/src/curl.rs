@@ -247,7 +247,9 @@ pub fn parse_curl(command: &str) -> Result<RequestState, String> {
     }
 
     let url = url.ok_or_else(|| "the curl command has no URL".to_string())?;
-    let url = if url.contains("://") {
+    // A URL that starts with a variable (`{{base_url}}/users`, as Copy as
+    // curl writes it) gets its scheme from the variable.
+    let url = if url.contains("://") || url.trim_start().starts_with("{{") {
         url
     } else {
         // curl assumes http:// for a bare host.
@@ -787,6 +789,14 @@ mod tests {
         assert_eq!(req.url, "http://x.dev");
         assert_eq!(req.body.body_type, BodyType::Binary);
         assert_eq!(req.body.binary_file_path, "body.bin");
+    }
+
+    #[test]
+    fn a_url_starting_with_a_variable_gets_no_scheme() {
+        let req = parse_curl("curl '{{base}}/users?a=1' -H 'X: y'").unwrap();
+        assert_eq!(req.url, "{{base}}/users?a=1");
+        let req = parse_curl("curl {{host}}:8080/x").unwrap();
+        assert_eq!(req.url, "{{host}}:8080/x");
     }
 
     #[test]

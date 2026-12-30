@@ -681,12 +681,25 @@ fn form_fields(text: &str, from_map: bool) -> Fallible<Vec<KeyValue>> {
 /// (or that as JSON text) and stays GraphQL. A form URL-encoded body takes a
 /// map or `a=1&b=2` text as its fields (fields that are off stay, off).
 /// Multipart and file bodies can't be set from text, so that is an error
-/// rather than a change that would not be sent.
-fn set_body_text(q: &mut RequestState, text: String, from_map: bool) -> Fallible<()> {
+/// rather than a change that would not be sent. A map or array sent as JSON
+/// (`as_json`) gets `Content-Type: application/json` unless the request
+/// already has a Content-Type.
+fn set_body_text(
+    q: &mut RequestState,
+    text: String,
+    from_map: bool,
+    as_json: bool,
+) -> Fallible<()> {
     match q.body.body_type {
         BodyType::None | BodyType::Raw => {
             q.body.raw_content = text;
             q.body.body_type = BodyType::Raw;
+            let has_type =
+                on_rows(&q.headers).any(|(k, _)| k.trim().eq_ignore_ascii_case("content-type"));
+            if as_json && !has_type {
+                q.headers
+                    .push(KeyValue::new("Content-Type", "application/json"));
+            }
             return Ok(());
         }
         BodyType::UrlEncoded => {
@@ -755,12 +768,13 @@ fn register_request(engine: &mut Engine) {
         .register_get("body", |r: &mut RequestApi| r.read(body_text))
         .register_set("body", |r: &mut RequestApi, body: Dynamic| {
             let from_map = body.is_map();
+            let as_json = from_map || body.is_array();
             let text = if body.is_string() {
                 body.to_string()
             } else {
                 to_text(&body)?
             };
-            r.write(|q| set_body_text(q, text, from_map))
+            r.write(|q| set_body_text(q, text, from_map, as_json))
         })
         .register_fn("json", |r: &mut RequestApi| {
             let body = r.read(body_text);
@@ -1320,7 +1334,23 @@ mod tests {
         assert_eq!(q.body.body_type, BodyType::Raw);
         let body: serde_json::Value = serde_json::from_str(&q.body.raw_content).unwrap();
         assert_eq!(body, serde_json::json!({"name": "Velvet", "tags": [1, 2]}));
+        assert_eq!(q.headers[2], ("Content-Type", "application/json"));
         assert_eq!(run.report.logs, vec!["text/plain"]);
+    }
+
+    #[test]
+    fn a_json_body_from_a_script_keeps_a_content_type_already_set() {
+        let run = pre(r#"
+            req.set_header("content-type", "application/vnd.api+json");
+            req.body = [1, 2];
+            req.body = "plain text";
+        "#);
+        assert!(!run.failed(), "{:?}", run.report.errors);
+        let types: Vec<_> = on_rows(&run.request.headers)
+            .filter(|(k, _)| k.eq_ignore_ascii_case("content-type"))
+            .collect();
+        assert_eq!(types.len(), 1);
+        assert_eq!(types[0].1, "application/vnd.api+json");
     }
 
     #[test]
