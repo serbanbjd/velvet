@@ -3,6 +3,13 @@
 What changed in each Velvet release. Downloads for every version are on the
 [releases page](https://github.com/serbanbjd/velvet/releases).
 
+## 0.12.5
+
+### Security
+
+- Two security fixes. Updating is recommended for everyone on 0.12.4. The
+  details are added here once the release is out.
+
 ## 0.12.4
 
 ### Fixed
